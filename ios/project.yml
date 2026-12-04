@@ -34,8 +34,9 @@ targets:
     info:
       path: Playbook/Info.plist
       properties:
-        CFBundleDisplayName: Playbook
-        UILaunchScreen: {}
+        CFBundleDisplayName: PlaySave
+        UILaunchScreen:
+          UIColorName: pbBackground
         ITSAppUsesNonExemptEncryption: false
         CFBundleURLTypes:
           - CFBundleURLSchemes:

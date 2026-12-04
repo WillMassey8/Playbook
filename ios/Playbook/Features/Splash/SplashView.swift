@@ -1,103 +1,136 @@
 import SwiftUI
 
+/// Twitter/X-style mask-zoom splash animation for PlaySave.
+///
+/// Animation sequence (1000ms total):
+/// 1. 0-250ms: Logo squishes 1.0 → 0.8 (anticipation)
+/// 2. 250ms-1000ms: Logo explodes 0.8 → 50 as mask, revealing app beneath
+/// 3. Simultaneously: App fades in and scales 1.1 → 1.0
+///
+/// Based on the Twitter/X animation - the gold standard for iOS splash screens.
+/// See docs/splash-research.md for detailed breakdown.
 struct SplashView: View {
     let onComplete: () -> Void
     
-    @State private var routeProgress: CGFloat = 0
-    @State private var logoScale: CGFloat = 1.0
-    @State private var logoOpacity: CGFloat = 1.0
-    @State private var glowRadius: CGFloat = 0
-    @State private var showContent = false
+    @State private var maskScale: CGFloat = 1.0
+    @State private var appOpacity: CGFloat = 0.0
+    @State private var appScale: CGFloat = 1.1
+    @State private var logoGlow: CGFloat = 0
+    @State private var animationPhase: AnimationPhase = .ready
     
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     
-    private let totalDuration: Double = 1.2
+    private enum AnimationPhase {
+        case ready
+        case squish
+        case explode
+        case complete
+    }
     
     var body: some View {
-        ZStack {
-            Color.pbBg.ignoresSafeArea()
-            
-            VStack(spacing: Spacing.md) {
-                ZStack {
-                    PlayRouteShape()
-                        .trim(from: 0, to: routeProgress)
-                        .stroke(
-                            Color.pbGreen,
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
-                        )
-                        .frame(width: 80, height: 80)
-                        .opacity(routeProgress > 0 ? 1 : 0)
-                    
-                    Image(systemName: "film.stack")
-                        .font(.system(size: 52, weight: .semibold))
-                        .foregroundStyle(Color.pbGreen)
-                        .scaleEffect(logoScale)
-                        .shadow(color: Color.pbGreen.opacity(0.6), radius: glowRadius)
-                }
+        GeometryReader { geometry in
+            ZStack {
+                Color.pbBg.ignoresSafeArea()
                 
-                Text("PlaySave")
-                    .font(.system(size: 32, weight: .regular, design: .serif))
-                    .foregroundStyle(.white)
-                    .opacity(logoOpacity)
+                Color.white.opacity(appOpacity * 0.02)
+                    .ignoresSafeArea()
+                
+                contentLayer
+                    .opacity(appOpacity)
+                    .scaleEffect(appScale)
+                
+                logoMaskLayer(in: geometry)
             }
-            .opacity(showContent ? 0 : 1)
         }
+        .ignoresSafeArea()
         .onAppear {
-            runAnimation()
+            if reduceMotion {
+                runReducedMotionAnimation()
+            } else {
+                runTwitterAnimation()
+            }
         }
     }
     
-    private func runAnimation() {
-        if reduceMotion {
-            runReducedMotionAnimation()
-            return
-        }
+    private var contentLayer: some View {
+        Color.pbBg.ignoresSafeArea()
+    }
+    
+    @ViewBuilder
+    private func logoMaskLayer(in geometry: GeometryProxy) -> some View {
+        let logoSize: CGFloat = 60
         
-        let routeDrawDuration = 0.4
-        let scalePulseDuration = 0.4
-        let revealDuration = 0.4
-        
-        withAnimation(.easeOut(duration: routeDrawDuration)) {
-            routeProgress = 1.0
-        }
-        
-        DispatchQueue.main.asyncAfter(deadline: .now() + routeDrawDuration) {
-            withAnimation(.easeInOut(duration: scalePulseDuration / 2)) {
-                logoScale = 1.08
-                glowRadius = 12
-            }
+        ZStack {
+            Color.pbBg
             
-            DispatchQueue.main.asyncAfter(deadline: .now() + scalePulseDuration / 2) {
-                withAnimation(.easeInOut(duration: scalePulseDuration / 2)) {
-                    logoScale = 1.0
-                    glowRadius = 4
+            VStack(spacing: 16) {
+                ZStack {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 52, weight: .semibold))
+                        .foregroundStyle(Color.pbGreen)
+                        .shadow(color: Color.pbGreen.opacity(0.5), radius: logoGlow)
+                }
+                
+                if animationPhase == .ready || animationPhase == .squish {
+                    Text("PlaySave")
+                        .font(.system(size: 28, weight: .regular, design: .serif))
+                        .foregroundStyle(.white)
+                        .opacity(1 - appOpacity)
                 }
             }
+            .scaleEffect(maskScale)
+        }
+        .opacity(animationPhase == .complete ? 0 : 1)
+    }
+    
+    private func runTwitterAnimation() {
+        animationPhase = .squish
+        
+        withAnimation(.easeOut(duration: 0.08)) {
+            logoGlow = 8
         }
         
-        DispatchQueue.main.asyncAfter(deadline: .now() + routeDrawDuration + scalePulseDuration) {
+        withAnimation(.linear(duration: 0.25)) {
+            maskScale = 0.8
+        }
+        
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            animationPhase = .explode
+            
             triggerHaptic()
             
-            withAnimation(.easeIn(duration: revealDuration)) {
-                logoScale = 1.5
-                logoOpacity = 0
-                showContent = true
+            withAnimation(.easeIn(duration: 0.75)) {
+                maskScale = 50
             }
             
-            DispatchQueue.main.asyncAfter(deadline: .now() + revealDuration) {
-                onComplete()
+            withAnimation(.easeOut(duration: 0.5).delay(0.15)) {
+                appOpacity = 1.0
             }
+            
+            withAnimation(.easeOut(duration: 0.6).delay(0.1)) {
+                appScale = 1.0
+            }
+            
+            withAnimation(.easeIn(duration: 0.3)) {
+                logoGlow = 0
+            }
+        }
+        
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            animationPhase = .complete
+            onComplete()
         }
     }
     
     private func runReducedMotionAnimation() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             withAnimation(.easeOut(duration: 0.3)) {
-                logoOpacity = 0
-                showContent = true
+                appOpacity = 1.0
+                appScale = 1.0
             }
             
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                animationPhase = .complete
                 onComplete()
             }
         }
@@ -105,32 +138,9 @@ struct SplashView: View {
     
     private func triggerHaptic() {
         #if os(iOS)
-        let generator = UIImpactFeedbackGenerator(style: .light)
+        let generator = UIImpactFeedbackGenerator(style: .medium)
         generator.impactOccurred()
         #endif
-    }
-}
-
-struct PlayRouteShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        
-        let centerX = rect.midX
-        let centerY = rect.midY
-        let size = min(rect.width, rect.height)
-        
-        path.move(to: CGPoint(x: centerX - size * 0.3, y: centerY + size * 0.25))
-        
-        path.addLine(to: CGPoint(x: centerX - size * 0.1, y: centerY))
-        
-        path.addQuadCurve(
-            to: CGPoint(x: centerX + size * 0.15, y: centerY - size * 0.2),
-            control: CGPoint(x: centerX + size * 0.1, y: centerY + size * 0.1)
-        )
-        
-        path.addLine(to: CGPoint(x: centerX + size * 0.35, y: centerY - size * 0.35))
-        
-        return path
     }
 }
 

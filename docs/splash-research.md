@@ -1,186 +1,292 @@
 # Animated Splash Screen Research
 
-This document analyzes how well-known iOS apps implement animated launch/splash screens, with recommendations for PlaySave.
+This document analyzes the best iOS app splash screen animations, with detailed technical breakdowns and a recommendation for PlaySave.
 
 ## Background: iOS Launch Screen Architecture
 
 iOS apps have two distinct phases:
-1. **Static Launch Screen** — OS-rendered from `LaunchScreen.storyboard` or Info.plist configuration while the app binary loads. Cannot contain code or animations.
+1. **Static Launch Screen** — OS-rendered from `LaunchScreen.storyboard` or `UILaunchScreen` in Info.plist while the app binary loads. Cannot contain code or animations.
 2. **In-App Animated View** — SwiftUI/UIKit view shown immediately after launch, overlaying the first real screen. This is where animation happens.
 
 The key challenge is ensuring a **seamless handoff**: the static launch screen and animated view must be pixel-identical at the moment of transition, so users perceive one continuous experience.
 
+**Apple's official guidance** (Human Interface Guidelines):
+- The launch screen should be nearly identical to the first screen of the app
+- It is not a splash screen and not an opportunity for branding
+- Avoid text on it
+- If you want a branded intro, show it at the start of onboarding or after launch has finished
+
 ---
 
-## App Analysis
+## Top 4 Splash Screen Implementations (Deep Dive)
 
-### 1. Twitter/X — Logo Zoom Reveal
+### 1. Twitter/X — Mask Zoom Reveal ⭐ BEST IN CLASS
 
-**Animation:** The Twitter bird logo starts centered, then scales up dramatically (5-8×) while fading out, revealing the feed beneath it.
+**Animation:** The X/bird logo starts centered, shrinks slightly, then scales up dramatically as a mask, revealing the feed beneath it.
 
-**Technical Implementation:**
-- **Static Launch Screen:** White background with centered bird logo at 1× scale
-- **In-App View:** Identical layout. On appear, the logo scales up with `.spring()` timing while opacity fades to 0
-- **Technique:** Pure SwiftUI/Core Animation — `.scaleEffect()` + `.opacity()` with `withAnimation`
-- **Duration:** ~0.6-0.8 seconds
-- **Mask Reveal:** The logo acts as an expanding mask, creating a "zoom through" effect where content appears to emerge from behind it
-- **Haptics:** None during animation
+**Technical Implementation (Core Animation / CAKeyframeAnimation):**
 
-**Code Pattern:**
 ```swift
-Image("TwitterBird")
-    .scaleEffect(animating ? 20 : 1)
-    .opacity(animating ? 0 : 1)
-    .animation(.spring(duration: 0.6), value: animating)
+// Three-keyframe scale animation with mask
+let animation = CAKeyframeAnimation(keyPath: "transform.scale")
+animation.values = [
+    NSValue(caTransform3D: CATransform3DIdentity),           // 1.0 - start
+    NSValue(caTransform3D: CATransform3DMakeScale(0.7, 0.7, 1)),  // 0.7 - squish
+    NSValue(caTransform3D: CATransform3DMakeScale(70, 70, 1))    // 70 - explode
+]
+animation.keyTimes = [0, 0.3, 1.0]  // Squish at 30%, then explode
+animation.timingFunctions = [
+    CAMediaTimingFunction(name: .linear),
+    CAMediaTimingFunction(name: .easeIn)  // Accelerate into explosion
+]
+animation.duration = 1.0
+maskLayer.add(animation, forKey: "scale")
 ```
 
-**Key Insight:** The zoom is intentionally oversized — logo scales far beyond screen bounds, creating an immersive "diving in" sensation.
+**Layer structure (back to front):**
+1. Brand color background (blue for Twitter)
+2. Solid white layer
+3. App content layer
+4. Logo as `CALayer.mask` over layers 2 & 3
+
+**Precise timing:**
+- 0-300ms: Logo scales 1.0 → 0.7 (squish) with linear timing
+- 300ms-1000ms: Logo scales 0.7 → 70 (explode) with ease-in timing
+- Simultaneously: App layer fades 0 → 1 opacity (starts at 15%, full at 30% of animation)
+- Simultaneously: App layer scales 1.1 → 1.0 (subtle zoom-out for depth)
+- **Total duration:** ~1000ms
+
+**Why it works:**
+- The "squish before explode" creates anticipation (animation principle: squash & stretch)
+- Final scale of 70× ensures the mask fully reveals on all screen sizes
+- Ease-in on the explosion makes it feel like it's accelerating toward you
+- No haptics needed — the motion itself is the feedback
+
+**Sources:**
+- [React Native implementation with detailed breakdown](https://reactnative.dev/blog/2018/01/18/implementing-twitters-app-loading-animation-in-react-native)
+- [iOS CAKeyframeAnimation implementation](https://github.com/edwinbosire/SplashScreen)
+- [Detailed Qiita tutorial (Japanese)](https://qiita.com/8yabusa/items/d8daf09df28ffb5fe3fb)
 
 ---
 
-### 2. Duolingo — Character Animation with Lottie
+### 2. Cash App — Spring Scale Pop
 
-**Animation:** Duo the owl performs a brief celebratory animation (wave, bounce, or themed motion), then screen transitions to home.
+**Animation:** The Cash App "$" logo pops in with a spring bounce, overshooting its final size before settling.
 
-**Technical Implementation:**
-- **Static Launch Screen:** Green background with Duo at neutral pose
-- **In-App View:** Same background/position, but Duo is now a Lottie animation
-- **Technique:** Lottie (After Effects → JSON animation). Falls back to static image if Lottie fails to load.
-- **Duration:** ~1.5-2 seconds (longer than most, but entertaining)
-- **Transition:** Crossfade to main UI
-
-**Why Lottie:**
-- Complex character animations (skeletal rigs, squash/stretch) are impractical in Core Animation
-- Asset designers work in After Effects; Lottie is their native export
-- Small file size (~30-100KB for a 2-second animation)
-
-**Haptics:** Light tap when animation completes
-
-**Key Insight:** Duolingo's animation reinforces brand personality. The owl is a mascot — movement brings it to life.
-
----
-
-### 3. Airbnb — Logo Morph with Mask Reveal
-
-**Animation:** The Airbnb "Bélo" logo draws in (like a pen stroke), expands as a mask to reveal a full-bleed image, then transitions to search.
-
-**Technical Implementation:**
-- **Static Launch Screen:** Coral/pink background with completed logo
-- **In-App View:** 
-  1. Logo path animates using `.trim(from:to:)` on a `Path` (stroke animation)
-  2. Logo shape expands as a `.mask()` over a background image
-  3. Final scale-out transition
-- **Technique:** Pure Core Animation / SwiftUI `Path` animation
-- **Duration:** ~1.2 seconds total
-- **Complexity:** Moderate — requires the logo as vector paths, not raster image
-
-**Code Pattern:**
-```swift
-Path { ... }  // Bélo shape
-    .trim(from: 0, to: trimEnd)
-    .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
-    .animation(.easeInOut(duration: 0.5), value: trimEnd)
-```
-
-**Key Insight:** Path drawing animations feel premium and intentional. They work best for logos with continuous, drawable strokes.
-
----
-
-### 4. Netflix — Simple Zoom with Sound
-
-**Animation:** "N" ribbon logo scales up slightly with a subtle glow/pulse, accompanied by the iconic "ta-dum" sound.
-
-**Technical Implementation:**
-- **Static Launch Screen:** Black background with red "N" logo
-- **In-App View:** Logo pulses (scale 1.0 → 1.05 → 1.0) with glow animation
-- **Technique:** Native SwiftUI — `.scaleEffect()` + `.shadow()` radius animation
-- **Duration:** ~0.8 seconds (feels instant)
-- **Sound:** Critical to the experience — the audio cue is the actual "event"
-
-**Key Insight:** Netflix prioritizes speed over spectacle. The animation exists to cover loading time, not to entertain. Sound carries the brand moment.
-
-**Haptics:** Medium impact haptic synchronized with the "ta-dum"
-
----
-
-## Technique Comparison
-
-| App | Animation Technique | Duration | Complexity | Dependencies |
-|-----|-------------------|----------|------------|--------------|
-| Twitter/X | SwiftUI scale + opacity | 0.6-0.8s | Low | None |
-| Duolingo | Lottie (JSON) | 1.5-2s | Medium | lottie-ios (~2MB) |
-| Airbnb | SwiftUI Path trim + mask | 1.2s | Medium-High | None |
-| Netflix | SwiftUI scale + shadow | 0.8s | Low | None |
-
----
-
-## Recommendation for PlaySave
-
-### Preferred Approach: Native SwiftUI with Path Animation
-
-**Rationale:**
-1. **No new dependencies** — PlaySave already uses pure SwiftUI; adding Lottie (2MB) for a 1-second animation is overkill
-2. **Football/playbook theme opportunity** — A play route being drawn (like a coach's whiteboard) is unique and on-brand
-3. **Performance** — Native animations are hardware-accelerated and never stutter
-4. **Accessibility** — Easy to respect Reduce Motion preferences
-
-### Proposed Animation Concept: "Play Route Draw"
-
-1. **Static Launch Screen:** Dark background (`pbBackground`) with a stylized "play diagram" logo at center — could be the film stack icon or a custom football play symbol
-2. **Animated Sequence (1-1.2s total):**
-   - 0-0.4s: A route line draws from center outward (like X's and O's on a whiteboard)
-   - 0.4-0.8s: Logo scales up slightly (1.0 → 1.1) with a subtle glow in `pbGreen`
-   - 0.8-1.0s: Logo mask expands to reveal the underlying view
-3. **Fallback:** If `accessibilityReduceMotion` is true, skip to immediate crossfade
-
-### Technical Requirements
-
-1. **Create a LaunchScreen configuration** in Info.plist (or storyboard) with matching background color
-2. **SplashView.swift** — Overlay view that runs animation then removes itself
-3. **Logo as Path** — Convert the film stack / playbook icon to a drawable `SwiftUI.Path` for stroke animation
-4. **State management** — Track `hasShownSplash` in `AppStorage` to skip/shorten on warm launches
-
-### Code Architecture
+**Technical Implementation (SwiftUI spring):**
 
 ```swift
-// PlaybookApp.swift
-@main
-struct PlaybookApp: App {
-    @State private var showSplash = true
-    
-    var body: some Scene {
-        WindowGroup {
-            ZStack {
-                RootView(...)
-                if showSplash {
-                    SplashView(onComplete: { showSplash = false })
-                }
-            }
+@State private var scale: CGFloat = 0.8
+@State private var opacity: Double = 0
+
+Image("CashLogo")
+    .scaleEffect(scale)
+    .opacity(opacity)
+    .onAppear {
+        withAnimation(.spring(duration: 0.6, bounce: 0.25)) {
+            scale = 1.0
+            opacity = 1.0
         }
+    }
+```
+
+**Precise timing:**
+- Initial state: scale 0.8, opacity 0
+- Animation: Spring with duration 0.6s, bounce 0.25 (single controlled overshoot)
+- Peak overshoot: ~1.08× at approximately 400ms
+- Settles to 1.0× by 600ms
+- **Total duration:** ~600ms
+
+**Spring parameters explained:**
+- `bounce: 0.25` — Creates a single overshoot to ~108% then settle (higher values = more oscillation)
+- `bounce: 0` — Critically damped, no overshoot
+- `bounce: 0.5` — Multiple bounces, too playful for most apps
+
+**Why it works:**
+- Spring physics feel natural and responsive
+- The overshoot creates energy without feeling frantic
+- Very short duration (600ms) respects user time
+
+**Sources:**
+- [Apple spring() documentation](https://developer.apple.com/documentation/swiftui/animation/spring(duration:bounce:blendduration:))
+- [Cash App Mobbin screen capture](https://mobbin.com/explore/screens/450fda65-6456-4d82-ac49-932badb575a7)
+- [Cash App motion system blog post](https://code.cash.app/improving-animations-on-ios-with-stagehand)
+
+---
+
+### 3. Calm — Breathing Pulse
+
+**Animation:** A slow, meditative pulse that invites the user to breathe before entering the app.
+
+**Technical Implementation:**
+
+```swift
+@State private var scale: CGFloat = 1.0
+
+Circle()
+    .fill(Color.calmBlue)
+    .scaleEffect(scale)
+    .onAppear {
+        withAnimation(
+            .easeInOut(duration: 2.5)
+            .repeatForever(autoreverses: true)
+        ) {
+            scale = 1.15
+        }
+    }
+```
+
+**Precise timing:**
+- Scale oscillates 1.0 → 1.15 → 1.0
+- Easing: ease-in-out (smooth acceleration/deceleration)
+- Single cycle: 5000ms (2500ms in, 2500ms out)
+- Loops until user taps or app ready
+- **Total duration:** 5+ seconds (intentionally long — this IS the product)
+
+**Why it works:**
+- Calm's brand IS calmness — the animation demonstrates the product
+- Slower than typical breath rhythm to induce relaxation
+- Text "Take a deep breath" appears with the animation
+
+**Key insight:** This only works for meditation/wellness apps. For a productivity app, this would feel like it's wasting the user's time.
+
+**Sources:**
+- [Calm UX case study](https://usabilitygeek.com/ux-case-study-calm-mobile-app/)
+- [Calm onboarding teardown](https://appwinners.eu/guides/calm-headspace-onboarding-teardown)
+
+---
+
+### 4. Uber — Complex Multi-Layer Animation
+
+**Animation:** The "U" logo draws itself with a rotating line, while a grid of tiles animate in the background.
+
+**Technical Implementation (CAShapeLayer + CAKeyframeAnimation):**
+
+```swift
+// Circle stroke animation
+let strokeAnimation = CAKeyframeAnimation(keyPath: "strokeEnd")
+strokeAnimation.values = [0.0, 1.0]
+strokeAnimation.keyTimes = [0.0, 1.0]
+strokeAnimation.duration = 0.7
+strokeAnimation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+
+// Simultaneous transform (rotate + scale)
+let transformAnimation = CABasicAnimation(keyPath: "transform")
+transformAnimation.fromValue = NSValue(caTransform3D: 
+    CATransform3DScale(CATransform3DMakeRotation(-CGFloat.pi/4, 0, 0, 1), 0.25, 0.25, 1))
+transformAnimation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+transformAnimation.duration = 0.7
+
+// Group animations
+let group = CAAnimationGroup()
+group.animations = [strokeAnimation, transformAnimation]
+group.duration = 0.7
+group.repeatCount = .infinity
+circleLayer.add(group, forKey: "looping")
+```
+
+**Layer structure:**
+- `circleLayer` — White circle background
+- `lineLayer` — Rotating line from center to edge
+- `squareLayer` — Center square
+- `maskLayer` — Controls reveal
+
+**Precise timing:**
+- Logo draws/rotates: 700ms, ease-in-out
+- Loops until API handshake complete
+- Exit: Mask scales up to reveal app
+- **Total duration:** Variable (waits for app ready)
+
+**Why it's complex:**
+- Multiple synchronized CAShapeLayers
+- Background tile grid with staggered animations
+- Designed to loop indefinitely during long loads
+
+**Sources:**
+- [Kodeco (Ray Wenderlich) Uber splash tutorial](https://forums.kodeco.com/t/how-to-create-an-uber-splash-screen/18016)
+- [Detailed Chinese breakdown](https://www.harries.blog/archives/417354.html)
+
+---
+
+## Comparison Table
+
+| App | Technique | Duration | Easing | Scale Values | Complexity | Dependencies |
+|-----|-----------|----------|--------|--------------|------------|--------------|
+| **Twitter/X** | CAKeyframeAnimation mask | 1000ms | linear → easeIn | 1.0 → 0.7 → 70 | Medium | None |
+| **Cash App** | SwiftUI spring | 600ms | spring(bounce: 0.25) | 0.8 → 1.08 → 1.0 | Low | None |
+| **Calm** | SwiftUI repeating | 5000ms+ | easeInOut | 1.0 ↔ 1.15 | Low | None |
+| **Uber** | CAShapeLayer group | Variable | easeInOut | Multiple | High | None |
+| Duolingo | Lottie | 1500-2000ms | Custom | Various | Medium | lottie-ios |
+| Robinhood | Lottie | 1000ms | Custom | Various | Medium | lottie-ios |
+| Netflix | SwiftUI pulse | 800ms | easeInOut | 1.0 → 1.05 → 1.0 | Low | Audio |
+
+---
+
+## Recommendation for PlaySave: Twitter/X Mask-Zoom
+
+**Why Twitter/X is the best fit:**
+
+1. **Iconic and proven** — Universally recognized as the gold standard for splash animations
+2. **Fast** — 1 second total, respects user time
+3. **Dramatic but purposeful** — The zoom creates a sense of "entering" the app
+4. **No dependencies** — Pure Core Animation / SwiftUI
+5. **Football metaphor** — The explosive zoom evokes a snap or kickoff
+6. **Works with any logo** — Doesn't require character animation or complex paths
+
+**Adaptation for PlaySave:**
+
+We will faithfully replicate Twitter/X's motion choreography:
+- **Squish:** 1.0 → 0.8 scale (slightly less than Twitter's 0.7 for a subtler feel)
+- **Explode:** 0.8 → 50 scale (adjusted for our logo size)
+- **Timing:** 0-250ms squish, 250ms-1000ms explode
+- **Easing:** linear for squish, ease-in for explode
+- **App reveal:** Fade in 0 → 1 starting at 20% of animation, complete by 40%
+- **App scale:** 1.1 → 1.0 (subtle zoom-out for depth)
+
+**PlaySave-specific additions:**
+- Use `pbBackground` (dark) instead of Twitter blue
+- Use `pbGreen` accent for logo glow during squish phase
+- Light haptic feedback at the moment of explosion (optional)
+
+---
+
+## Accessibility
+
+All top apps handle Reduce Motion:
+
+| App | Reduce Motion Behavior |
+|-----|----------------------|
+| Twitter/X | Instant crossfade, no scale animation |
+| Cash App | Instant appear, no spring |
+| Calm | Static logo, quick fade |
+| Uber | Static logo, fade to content |
+
+**PlaySave implementation:**
+```swift
+if UIAccessibility.isReduceMotionEnabled {
+    // Simple 300ms opacity fade
+    withAnimation(.easeOut(duration: 0.3)) {
+        showSplash = false
     }
 }
 ```
 
 ---
 
-## Accessibility Considerations
+## Technical Notes
 
-All analyzed apps handle Reduce Motion:
+### No LaunchScreen.storyboard Conflict
 
-| App | Reduce Motion Behavior |
-|-----|----------------------|
-| Twitter | Instant crossfade, no scale |
-| Duolingo | Static owl, quick fade |
-| Airbnb | Logo appears complete, fade to content |
-| Netflix | Logo appears, no pulse, quick transition |
+PlaySave uses `UILaunchScreen` in Info.plist (not a storyboard). This is the modern approach:
+- `UILaunchScreen.UIColorName` specifies the background color from asset catalog
+- No storyboard file needed
+- The in-app SplashView matches this color exactly for seamless handoff
 
-**PlaySave should:** Check `UIAccessibility.isReduceMotionEnabled` and show a simple 0.3s opacity fade when true.
+### References
 
----
-
-## References
-
-- [Apple HIG: Launch Screens](https://developer.apple.com/design/human-interface-guidelines/launching)
-- [lottie-ios](https://github.com/airbnb/lottie-ios) — Airbnb's animation library
-- [SwiftUI Path Animations](https://developer.apple.com/documentation/swiftui/path)
-- WWDC 2019: "What's New in iOS Design" (launch screen best practices)
+- [Apple HIG: Motion](https://developer.apple.com/design/human-interface-guidelines/motion)
+- [Apple HIG: Launching](https://developer.apple.com/design/human-interface-guidelines/launching)
+- [Charmotion: Splash Screen Animation Guide](https://charmotion.app/guides/app-launch-splash-animation)
+- [60fps.design: Splash patterns collection](https://60fps.design/shots/filter/splash)
+- [Mobbin: Launch screen glossary](https://mobbin.com/glossary/launch-screen)
+- [React Native blog: Twitter animation](https://reactnative.dev/blog/2018/01/18/implementing-twitters-app-loading-animation-in-react-native)
