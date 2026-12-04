@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - cursor/animated-splash-screen-f32e
+    paths:
+      - 'ios/**'
+      - '.github/workflows/splash-preview.yml'
 
 jobs:
   record-splash:
