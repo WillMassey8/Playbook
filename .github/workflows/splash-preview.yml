@@ -4,10 +4,11 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - cursor/animated-splash-screen-f32e
-    paths:
-      - 'ios/**'
-      - '.github/workflows/splash-preview.yml'
+      - 'cursor/animated-splash-screen-f32e'
+
+concurrency:
+  group: splash-preview-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   record-splash:
