@@ -5,31 +5,47 @@ struct PlaybookApp: App {
     @StateObject private var supabase = SupabaseService.shared
     @State private var pendingSharedURLs: [URL] = []
     @State private var showAddClip = false
+    @State private var showSplash = true
+    
+    @AppStorage("hasLaunchedBefore") private var hasLaunchedBefore = false
 
     var body: some Scene {
         WindowGroup {
-            RootView(
-                pendingSharedURLs: $pendingSharedURLs,
-                showAddClip: $showAddClip
-            )
-            .environmentObject(supabase)
-            .preferredColorScheme(.dark)
-            .onOpenURL { url in
-                if url.scheme == "playbook", url.host == "share" {
+            ZStack {
+                RootView(
+                    pendingSharedURLs: $pendingSharedURLs,
+                    showAddClip: $showAddClip
+                )
+                .environmentObject(supabase)
+                .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    if url.scheme == "playbook", url.host == "share" {
+                        let pending = SharedURLStore.consumePendingURLs()
+                        if !pending.isEmpty {
+                            pendingSharedURLs = pending
+                        }
+                    }
+                    // Supabase Apple OAuth callback (if using ASWebAuthenticationSession).
+                    if url.scheme == "playbook" {
+                        Task { try? await supabase.client.auth.session(from: url) }
+                    }
+                }
+                .onAppear {
                     let pending = SharedURLStore.consumePendingURLs()
                     if !pending.isEmpty {
                         pendingSharedURLs = pending
                     }
                 }
-                // Supabase Apple OAuth callback (if using ASWebAuthenticationSession).
-                if url.scheme == "playbook" {
-                    Task { try? await supabase.client.auth.session(from: url) }
-                }
-            }
-            .onAppear {
-                let pending = SharedURLStore.consumePendingURLs()
-                if !pending.isEmpty {
-                    pendingSharedURLs = pending
+                
+                if showSplash {
+                    SplashView(onComplete: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            showSplash = false
+                        }
+                        hasLaunchedBefore = true
+                    })
+                    .transition(.opacity)
+                    .zIndex(100)
                 }
             }
         }
