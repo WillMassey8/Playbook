@@ -1,0 +1,122 @@
+name: Splash Screen Preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cursor/animated-splash-screen-f32e
+
+jobs:
+  record-splash:
+    runs-on: macos-14
+    timeout-minutes: 30
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.1.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Resolve Swift Packages
+        working-directory: ios
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project Playbook.xcodeproj \
+            -scheme Playbook \
+            -clonedSourcePackagesDirPath ../DerivedData/SourcePackages
+
+      - name: Build for Simulator
+        working-directory: ios
+        run: |
+          xcodebuild build \
+            -project Playbook.xcodeproj \
+            -scheme Playbook \
+            -sdk iphonesimulator \
+            -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+            -configuration Debug \
+            -derivedDataPath ../DerivedData \
+            -clonedSourcePackagesDirPath ../DerivedData/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee build.log
+
+      - name: Upload Build Logs on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: ios/build.log
+
+      - name: Find Built App
+        id: find-app
+        working-directory: ios
+        run: |
+          APP_PATH=$(find ../DerivedData/Build/Products/Debug-iphonesimulator -name "*.app" -type d | head -1)
+          echo "app_path=$APP_PATH" >> $GITHUB_OUTPUT
+          echo "Found app at: $APP_PATH"
+
+      - name: Boot Simulator
+        run: |
+          # List available simulators
+          xcrun simctl list devices available
+          
+          # Boot iPhone 16 Pro
+          DEVICE_ID=$(xcrun simctl list devices available | grep "iPhone 16 Pro" | head -1 | grep -oE '[A-F0-9-]{36}')
+          if [ -z "$DEVICE_ID" ]; then
+            # Fallback to iPhone 15 Pro if 16 Pro not available
+            DEVICE_ID=$(xcrun simctl list devices available | grep "iPhone 15 Pro" | head -1 | grep -oE '[A-F0-9-]{36}')
+          fi
+          echo "Booting device: $DEVICE_ID"
+          xcrun simctl boot "$DEVICE_ID" || true
+          
+          # Wait for simulator to be ready
+          sleep 5
+          
+          # Open Simulator app
+          open -a Simulator
+          sleep 3
+
+      - name: Install and Record Splash
+        run: |
+          APP_PATH="${{ steps.find-app.outputs.app_path }}"
+          
+          # Install app
+          xcrun simctl install booted "$APP_PATH"
+          
+          # Start recording in background
+          xcrun simctl io booted recordVideo --codec h264 splash-recording.mp4 &
+          RECORD_PID=$!
+          
+          # Give recorder time to start
+          sleep 1
+          
+          # Launch app (splash plays on cold launch)
+          xcrun simctl launch booted com.playbook.app
+          
+          # Wait for splash animation + a bit more
+          sleep 6
+          
+          # Stop recording
+          kill -INT $RECORD_PID || true
+          sleep 2
+          
+          # Verify recording exists
+          ls -la splash-recording.mp4
+
+      - name: Upload Splash Video
+        uses: actions/upload-artifact@v4
+        with:
+          name: splash-preview
+          path: splash-recording.mp4
+          retention-days: 30
