@@ -25,6 +25,23 @@
       <li>How sharing works: open the app → Profile → How It Works</li>
       <li>Delete your account anytime: Profile → Delete Account</li>
     </ul>
+    <div id="report" hidden>
+      <h2 style="font-size:1.2rem;margin-top:2rem">Report a clip</h2>
+      <p>Tell us what's wrong with this clip and we'll review it.</p>
+      <p><a id="report-link" href="mailto:admin@noshotapp.io?subject=Report%20clip">Email a report about this clip</a></p>
+      <p class="meta" id="report-url"></p>
+    </div>
+    <script>
+      (function () {
+        var clip = new URLSearchParams(location.search).get("report");
+        if (!clip) return;
+        document.getElementById("report").hidden = false;
+        document.getElementById("report-url").textContent = clip;
+        document.getElementById("report-link").href =
+          "mailto:admin@noshotapp.io?subject=" + encodeURIComponent("Report clip") +
+          "&body=" + encodeURIComponent("Clip: " + clip + "\n\nWhat's wrong with it:\n");
+      })();
+    </script>
     <p>
       <a href="/privacy.html">Privacy Policy</a> ·
       <a href="/terms.html">Terms of Service</a>

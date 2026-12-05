@@ -120,6 +120,36 @@ const ThemeCtx = createContext<{ isDark:boolean; toggleTheme:()=>void }>({
 function useTheme() { return useContext(ThemeCtx); }
 
 // ─── Likes context ────────────────────────────────────────────────────────────
+const LIKES_KEY = "playbook.likes.v1";
+function loadLikes(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIKES_KEY) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+  } catch { return new Set(); }
+}
+function saveLikes(ids: Set<string>) {
+  try { localStorage.setItem(LIKES_KEY, JSON.stringify([...ids])); } catch { /* storage full / private mode */ }
+}
+/**
+ * Likes are keyed by the clip's canonical source URL, not its row id: the same
+ * clip is "global-…" in the feed and "user-…"/"remote-…" once the coach saves
+ * it, so id-keyed likes vanished from Liked Plays the moment a liked clip was
+ * saved to the playbook.
+ */
+function likeKey(p: { id: string; sourceUrl?: string }): string {
+  if (!p.sourceUrl) return p.id;
+  let u = p.sourceUrl;
+  try { u = canonicalizeSourceUrl(u); } catch { /* keep raw */ }
+  return "url:" + u.toLowerCase();
+}
+/** Every clip a like can point at: the coach's library plus the shared feed. */
+function likablePool(plays: UserPlayItem[], feed?: UserPlayItem[]): UserPlayItem[] {
+  const seen = new Set<string>();
+  return [...plays, ...(feed ?? [])].filter(p => {
+    const k = likeKey(p);
+    return seen.has(k) ? false : (seen.add(k), true);
+  });
+}
 const LikesCtx = createContext<{
   likedIds: Set<string>;
   toggleLike: (id:string) => void;
@@ -280,6 +310,22 @@ function useAffinity() { return useContext(AffinityCtx); }
 // ─── Toast context ────────────────────────────────────────────────────────────
 const ToastCtx = createContext<(msg: string) => void>(() => {});
 function useToast() { return useContext(ToastCtx); }
+
+/** Copy text to the clipboard; falls back to execCommand for older WebViews. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* fall through */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch { return false; }
+}
 
 function ToastProvider({ children }: { children: React.ReactNode }) {
   const [msg, setMsg] = useState<string | null>(null);
@@ -451,6 +497,8 @@ const FEED = [
   { id:"p9",  categoryId:"10", title:"Power O with TE kick – goal line",    platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/16",  savedAt:"Gap Schemes",  liked:false, views: 610, addedAt: new Date("2026-06-07"), gradient:["#2a1a0d","#0d0d0f"] },
 ];
 
+const SAMPLE_IDS = new Set<string>(FEED.map(p => p.id));
+
 // ─── User-imported plays (persisted to localStorage) ──────────────────────────
 type UserPlayItem = typeof FEED[number];
 const USER_PLAYS_KEY = "playbook.userPlays.v1";
@@ -474,6 +522,14 @@ function syncUserPlays(plays: UserPlayItem[]) { USER_PLAYS = plays; saveUserPlay
 function allPlays(): UserPlayItem[] { return [...USER_PLAYS, ...FEED]; }
 
 type SocialPlatform = "twitter" | "instagram" | "tiktok" | "facebook";
+
+/** True for links on a platform PlaySave can play (X, Instagram, TikTok, Facebook). */
+function isSupportedClipUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^(www|m|mobile|vm|vt)\./, "");
+    return /(^|\.)(x\.com|twitter\.com|instagram\.com|tiktok\.com|facebook\.com|fb\.watch|fb\.com)$/.test(host);
+  } catch { return false; }
+}
 
 function detectPlatform(url: string): SocialPlatform {
   if (/(?:twitter\.com|x\.com)/i.test(url)) return "twitter";
@@ -1099,6 +1155,29 @@ function IconX({ size = 16 }: { size?: number }) {
     </svg>
   );
 }
+function IconTikTok({ size = 17 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 17 17" fill="none">
+      <path d="M9.6 1.5v9.2a2.6 2.6 0 11-2.6-2.6" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5" strokeLinecap="round"/>
+      <path d="M9.6 1.5c.4 2 1.8 3.4 3.9 3.6" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5" strokeLinecap="round"/>
+    </svg>
+  );
+}
+function IconFB({ size = 17 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 17 17" fill="none">
+      <circle cx="8.5" cy="8.5" r="7.25" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5"/>
+      <path d="M9.4 15.5V9.3h2l.3-2.2H9.4V5.8c0-.6.2-1 1.1-1h1.2V2.9a14 14 0 00-1.7-.1c-1.7 0-2.8 1-2.8 2.9v1.4H5.3v2.2h1.9v6.2" fill="rgba(255,255,255,0.85)"/>
+    </svg>
+  );
+}
+/** Source-platform glyph (X / Instagram / TikTok / Facebook). */
+function PlatformIcon({ platform, size }: { platform: string; size?: number }) {
+  if (platform === "twitter") return <IconX size={size} />;
+  if (platform === "tiktok") return <IconTikTok size={size} />;
+  if (platform === "facebook") return <IconFB size={size} />;
+  return <IconIG size={size} />;
+}
 function IconIG({ size = 17 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 17 17" fill="none">
@@ -1291,9 +1370,31 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   const [copied, setCopied] = useState(false);
   const [shareCardOpen, setShareCardOpen] = useState(false);
 
-  function copyLink() {
+  const toast = useToast();
+  const shareUrl = play.sourceUrl;
+
+  async function copyLink() {
+    const ok = await copyText(shareUrl);
+    if (!ok) { toast("Couldn't copy the link"); return; }
     setCopied(true);
     setTimeout(() => { setCopied(false); onClose(); }, 1200);
+  }
+
+  // The app-icon row used to just close the sheet. Hand the link to the iOS
+  // share sheet (AirDrop, Messages, Mail, Instagram, X…), else copy it.
+  async function shareVia() {
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: play.title, url: shareUrl });
+        onClose();
+        return;
+      } catch (e) {
+        if ((e as DOMException)?.name === "AbortError") return; // user cancelled
+      }
+    }
+    if (await copyText(shareUrl)) toast("Link copied — paste it anywhere");
+    else toast("Couldn't share this clip");
+    onClose();
   }
 
   // Sheet always uses the app's surface color (white in light, dark in dark)
@@ -1424,7 +1525,9 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
         </svg>
       ),
       label: "Report Clip",
-      action: () => { window.open("mailto:admin@noshotapp.io?subject=Report%20clip", "_blank"); onClose(); },
+      // mailto: via window.open does nothing inside the iOS WebView shell, so
+      // open the hosted support page (in Safari) with a prefilled report link.
+      action: () => { openExternal(`${LEGAL_URLS.support}?report=${encodeURIComponent(shareUrl)}`); onClose(); },
       danger: true,
     },
   ];
@@ -1471,7 +1574,7 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
         <div style={{ display:"flex", gap:2, padding:"16px 10px 6px",
           overflowX:"auto" }} className="hide-scrollbar">
           {shareApps.map(a => (
-            <button key={a.label} onClick={onClose}
+            <button key={a.label} onClick={() => { void shareVia(); }} aria-label={`Share via ${a.label}`}
               style={{ background:"none", border:"none", cursor:"pointer",
                 display:"flex", flexDirection:"column", alignItems:"center", gap:6,
                 minWidth:66, padding:"0 4px" }}>
@@ -1545,7 +1648,7 @@ function FeedCard({ play, isActive, warm = false }:
   const { likedIds, toggleLike }        = useLikes();
   const { recordSave }                  = useStreak();
   const { track: trackSignal }          = useAffinity();
-  const liked                           = likedIds.has(play.id);
+  const liked                           = likedIds.has(likeKey(play));
   const [likeCount]                     = useState(Math.floor(Math.random() * 600) + 80);
   const [paused, setPaused]             = useState(false);
   const [doubleTapHeart, setDoubleTapHeart] = useState(false);
@@ -1575,7 +1678,7 @@ function FeedCard({ play, isActive, warm = false }:
         tapTimer.current = null;
       }
       if (!liked) {
-        toggleLike(play.id);
+        toggleLike(likeKey(play));
         recordSave();
         trackSignal(play.id, "like");
       }
@@ -1717,7 +1820,7 @@ function FeedCard({ play, isActive, warm = false }:
         flexDirection:"column", alignItems:"center", gap:22, zIndex:4 }}>
 
         {/* Like */}
-        <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(play.id); }}
+        <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play)); }}
           style={{ background:"none", border:"none",
             cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
           <div style={{ width:42, height:42, borderRadius:"50%",
@@ -1756,7 +1859,7 @@ function FeedCard({ play, isActive, warm = false }:
             border:"1px solid rgba(255,255,255,0.18)",
             display:"flex", alignItems:"center", justifyContent:"center",
             transition:"border-color .15s" }}>
-            {play.platform === "twitter" ? <IconX /> : <IconIG />}
+            <PlatformIcon platform={play.platform} />
           </div>
           <span style={{ fontSize:11, fontWeight:600, color:"rgba(255,255,255,0.7)",
             letterSpacing:"-0.01em" }}>
@@ -1776,9 +1879,7 @@ function FeedCard({ play, isActive, warm = false }:
           style={{ display:"inline-flex", alignItems:"center", gap:5,
             marginBottom:8, textDecoration:"none" }}>
           <span style={{ opacity:0.45, display:"flex", alignItems:"center" }}>
-            {play.platform === "twitter"
-              ? <IconX size={11} />
-              : <IconIG size={11} />}
+            <PlatformIcon platform={play.platform} size={11} />
           </span>
           <span style={{ fontSize:11, color:"rgba(255,255,255,0.45)",
             fontWeight:500, letterSpacing:"0.01em" }}>
@@ -1936,13 +2037,24 @@ function FeedScreen() {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    let height = el.clientHeight;
     const onScroll = () => {
-      if (!el.clientHeight) return;
+      // Mid-rotation the page height changes before scrollTop does; ignore
+      // those frames so the active clip isn't recomputed from a stale offset.
+      if (!el.clientHeight || el.clientHeight !== height) return;
       const idx = Math.round(el.scrollTop / el.clientHeight);
       setActiveIdx(Math.max(0, idx));
     };
+    // Rotating the phone (or any resize) left the feed parked between two
+    // clips. Re-snap to the clip that was playing.
+    const ro = new ResizeObserver(() => {
+      if (!el.clientHeight || el.clientHeight === height) return;
+      height = el.clientHeight;
+      el.scrollTop = activeIdxRef.current * height;
+    });
+    ro.observe(el);
     el.addEventListener("scroll", onScroll, { passive:true });
-    return () => el.removeEventListener("scroll", onScroll);
+    return () => { el.removeEventListener("scroll", onScroll); ro.disconnect(); };
   }, [feedOrder.length]);
 
   // ── Pull-to-refresh touch handlers ───────────────────────────────────────
@@ -2077,12 +2189,16 @@ function FeedScreen() {
 }
 
 // ─── Pressable row — proper React state, works on touch + mouse ───────────────
-function PressRow({ onClick, children, indent = 0 }:
-  { onClick:()=>void; children:React.ReactNode; indent?:number }) {
+function PressRow({ onClick, children, indent = 0, ariaLabel }:
+  { onClick:()=>void; children:React.ReactNode; indent?:number; ariaLabel?:string }) {
   const [pressed, setPressed] = useState(false);
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-label={ariaLabel}
       onClick={onClick}
+      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
       onMouseDown={() => setPressed(true)}
       onMouseUp={() => setPressed(false)}
       onMouseLeave={() => setPressed(false)}
@@ -2100,11 +2216,14 @@ function PressRow({ onClick, children, indent = 0 }:
 function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
-  const { plays } = usePlays();
+  const { plays, feed } = usePlays();
   const T = th(isDark);
-  const totalClips = plays.length;
-  const totalSaved = plays.filter(p => p.savedAt).length;
-  const likedCount = likedIds.size;
+  // Only the coach's own clips — the seeded sample FEED made an empty account
+  // read "11 clips · 4 saved".
+  const ownPlays = plays.filter(p => !SAMPLE_IDS.has(p.id));
+  const totalClips = ownPlays.length;
+  const totalSaved = ownPlays.filter(p => !isInboxPlay(p)).length;
+  const likedCount = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p))).length;
 
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%",
@@ -2118,7 +2237,7 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
           letterSpacing:"-0.03em", lineHeight:1.1, marginBottom:6 }}>Playbook</div>
         <div style={{ fontSize:13, color:T.textFaint,
           letterSpacing:"-0.009em", fontVariantNumeric:"tabular-nums" }}>
-          {totalClips} clips
+          {totalClips} clip{totalClips !== 1 ? "s" : ""}
           <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
           <span style={{ color:T.accent }}>{totalSaved} saved</span>
         </div>
@@ -2834,7 +2953,8 @@ function ClipPlayerScreen({ playId, from, navigate }:
   const { isDark } = useTheme();
   const T = th(isDark);
   // Imported plays live alongside the seeded ones, so look through both.
-  const { plays } = usePlays();
+  const { plays: libraryPlays, feed } = usePlays();
+  const plays = useMemo(() => likablePool(libraryPlays, feed), [libraryPlays, feed]);
   const { likedIds } = useLikes();
 
   // Opening a clip enters the whole set it came from, so a coach can keep
@@ -2843,7 +2963,7 @@ function ClipPlayerScreen({ playId, from, navigate }:
     const catId = (from as { catId?:string } | undefined)?.catId;
     const source: FeedPlay[] =
       from?.id === "liked"
-        ? (plays.filter(p => likedIds.has(p.id)) as FeedPlay[])
+        ? (plays.filter(p => likedIds.has(likeKey(p))) as FeedPlay[])
         : catId
         ? (playsInCat(catId) as FeedPlay[])
         : (plays as FeedPlay[]);
@@ -3214,8 +3334,9 @@ function ShareExtPreview({ navigate }: { navigate:(s:Screen)=>void }) {
 function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
+  const { plays, feed } = usePlays();
   const T = th(isDark);
-  const liked = FEED.filter(p => likedIds.has(p.id));
+  const liked = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p)));
   const thisScreen: Screen = { id:"liked" };
   const [filter, setFilter] = useState<GridFilter>("recent");
 
@@ -3337,7 +3458,7 @@ function SettingsRow({ iconBg, iconEl, label, value, last = false, onPress }:
   const T = th(isDark);
   return (
     <>
-      <PressRow onClick={onPress ?? (() => {})}>
+      <PressRow onClick={onPress ?? (() => {})} ariaLabel={value ? `${label}, ${value}` : label}>
         <div style={{ display:"flex", alignItems:"center", gap:12,
           padding:"11px 16px", minHeight:44 }}>
           <div style={{ width:30, height:30, borderRadius:8, background:iconBg,
@@ -3527,7 +3648,13 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
   const parents    = CATEGORIES.filter(c => c.parentId === null);
   const subs       = parentId ? CATEGORIES.filter(c => c.parentId === parentId) : [];
   const selectedId = subId !== "" ? subId : parentId;
-  const urlOk      = /^https?:\/\/.+\..+/i.test(url.trim());
+  const { tryConsumeSave } = useSaveGate();
+  const { plays: library } = usePlays();
+  const toast = useToast();
+  const looksLikeUrl = /^https?:\/\/.+\..+/i.test(url.trim());
+  // Only links PlaySave can actually play — any other URL used to be accepted
+  // and filed as an "Instagram" clip that could never load.
+  const urlOk      = looksLikeUrl && isSupportedClipUrl(url.trim());
   // Sub-category is optional — a play with only a top-level pick files under it.
   const canSave    = parentId !== "";
   const platform   = detectPlatform(url.trim());
@@ -3579,14 +3706,23 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
   }
 
   function save() {
-    if (!canSave) return;
+    if (!canSave || step !== "questions") return;
+    let sourceUrl = url.trim();
+    try { sourceUrl = canonicalizeSourceUrl(sourceUrl); } catch { /* keep raw */ }
+    if (library.some(p => !SAMPLE_IDS.has(p.id) && p.sourceUrl === sourceUrl && !isInboxPlay(p))) {
+      toast("That clip is already in your playbook");
+      onClose();
+      return;
+    }
+    // Same 5-free-saves gate as every other save path (import used to skip it).
+    if (!tryConsumeSave()) { onClose(); return; }
     const catName = CATEGORIES.find(c => c.id === selectedId)?.name ?? "Playbook";
     const play: UserPlayItem = {
       id: `user-${Date.now()}`,
       categoryId: selectedId,
       title: title.trim() || `${catName} clip`,
       platform,
-      sourceUrl: url.trim(),
+      sourceUrl,
       savedAt: catName,
       liked: false,
       views: 0,
@@ -3594,6 +3730,8 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
       gradient: ["#1a2440", "#0d0d0f"],
     };
     onImported(play);
+    // Persist to the coach's account so imports survive reinstall / new device.
+    void ingestPlayToAccount(sourceUrl, null, play.title, catName);
     setStep("done");
     setTimeout(onClose, 1100);
   }
@@ -3691,6 +3829,11 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
               )}
             </div>
 
+            {looksLikeUrl && !urlOk && (
+              <div style={{ padding:"10px 20px 0", fontSize:12, color: T.textFaint }}>
+                PlaySave can import links from X, Instagram, TikTok and Facebook.
+              </div>
+            )}
             <div style={{ padding:"16px 20px 0" }}>
               {primaryBtn("Continue", () => setStep("questions"), urlOk)}
             </div>
@@ -4917,7 +5060,12 @@ function GlowButton({ label, onPress, accent = false, disabled = false }:
   { label:string; onPress:()=>void; accent?:boolean; disabled?:boolean }) {
   return (
     <div
+      role="button"
+      aria-label={label}
+      aria-disabled={disabled || undefined}
+      tabIndex={disabled ? -1 : 0}
       onClick={disabled ? undefined : onPress}
+      onKeyDown={e => { if (!disabled && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onPress(); } }}
       style={{
         background: disabled ? STEEP.dove : STEEP.ink,
         borderRadius:999,
@@ -5256,6 +5404,7 @@ function PaywallPlanCard({
 
 function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()=>void }) {
   const [stepIdx, setStepIdx] = useState(0);
+  const [purchasing, setPurchasing] = useState(false);
   const [answers, setAnswers] = useState<OnboardingAnswers>({
     userType: null, level: null, staff: null,
     pain: null, volume: null,
@@ -5272,6 +5421,9 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
       // Paid plan on a real device → trigger the native Apple purchase and wait
       // for the result before advancing. Free plan / browser preview → proceed.
       if (answers.plan !== "free" && NativeBridge.available) {
+        // One App Store sheet at a time — repeat taps used to queue extra purchases.
+        if (purchasing) return;
+        setPurchasing(true);
         NativeBridge.purchase(answers.plan);
         return;
       }
@@ -5286,6 +5438,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
   // Advance once a native purchase (or restore) succeeds.
   useEffect(() => {
     const onResult = (e: Event) => {
+      setPurchasing(false);
       if ((e as CustomEvent).detail?.success) onComplete();
     };
     window.addEventListener("pb-purchase-result", onResult as EventListener);
@@ -5321,14 +5474,16 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
     if (step === "preview") return "See your plan";
     if (step === "paywall") {
       if (answers.plan === "free") return "Continue for free";
-      return "Get Unlimited";
+      return purchasing ? "Opening App Store…" : "Get Unlimited";
     }
     return "Continue";
   })();
 
 
   // Total steps shown to user = real steps - 1 (building screen hidden from count)
-  const displaySteps = steps.filter(s => s !== "building");
+  // Before "coach or fan" is answered, show the full coach path — the bare
+  // ["who"] list made the first screen read "1/1".
+  const displaySteps = (answers.userType ? steps : onboardingSteps("coach")).filter(s => s !== "building");
   const displayIdx = Math.min(displaySteps.length - 1,
     steps.slice(0, stepIdx + 1).filter(s => s !== "building").length - 1);
 
@@ -5874,6 +6029,7 @@ function SharedClipIntakeOverlay({
             </button>
           </div>
         ) : (
+        <>
         <button onClick={save} disabled={!canSave || saving}
           style={{
             width:"100%", padding:"15px", borderRadius:999, border:"none",
@@ -5883,6 +6039,15 @@ function SharedClipIntakeOverlay({
           }}>
           {saving ? "Saving…" : "Save to Playbook"}
         </button>
+        {/* Way out: the overlay hides the tab bar, so without this a coach who
+            declined the paywall (or just wanted to look later) was stuck. The
+            clip stays in the feed as "New shared clip" to file later. */}
+        <button onClick={onSkip} disabled={saving}
+          style={{ width:"100%", padding:"12px 0 0", border:"none", background:"none",
+            color:"rgba(255,255,255,0.6)", fontSize:14, fontWeight:500, cursor:"pointer" }}>
+          Not now
+        </button>
+        </>
         )}
       </div>
     </div>
@@ -5948,6 +6113,7 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
   }, [onDone]);
 
   async function submitEmail() {
+    if (loading) return; // ignore repeat taps while a request is in flight
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) { setAuthErr("Enter a valid email address."); return; }
     if (pass.length < 6) { setAuthErr("Password needs at least 6 characters."); return; }
     setLoading(true);
@@ -5973,6 +6139,13 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
       // If sign-up fails because the user exists, the original sign-in error
       // (wrong password) is the useful message.
       setAuthErr(friendlyAuthError(signIn.error?.message ?? signUp.error.message));
+      return;
+    }
+    // Supabase answers sign-up for an existing email with an obfuscated user
+    // that has no identities. That means the password was simply wrong — not
+    // a new account waiting for confirmation.
+    if (!signUp.data.session && signUp.data.user && (signUp.data.user.identities?.length ?? 0) === 0) {
+      setAuthErr(friendlyAuthError(signIn.error?.message ?? "Invalid login credentials"));
       return;
     }
     if (signUp.data.session) {
@@ -6102,6 +6275,7 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
           )}
           <GlowButton accent
             label={loading ? "…" : "Continue"}
+            disabled={loading}
             onPress={submitEmail} />
         </div>
       </div>
@@ -6258,6 +6432,7 @@ function TabBar({ active, onTab }: { active:string; onTab:(t:string)=>void }) {
           const isActive = active === id;
           return (
             <button key={id} onClick={() => onTab(id)}
+              aria-label={label} aria-current={isActive ? "page" : undefined}
               style={{
                 display:"flex", alignItems:"center",
                 gap: isActive ? 6 : 0,
@@ -6336,9 +6511,10 @@ export default function App() {
   const isDark                = theme === "dark";
   const toggleTheme           = () => setTheme(t => t === "dark" ? "light" : "dark");
 
-  const [likedIds, setLikedIds] = useState<Set<string>>(
-    () => new Set(FEED.filter(p => p.liked).map(p => p.id))
-  );
+  // Likes start empty for every coach (no seeded sample likes) and survive
+  // relaunches; they're cleared on sign-out / account deletion.
+  const [likedIds, setLikedIds] = useState<Set<string>>(loadLikes);
+  useEffect(() => { saveLikes(likedIds); }, [likedIds]);
   const toggleLike = (id: string) =>
     setLikedIds(prev => {
       const next = new Set(prev);
@@ -6783,6 +6959,7 @@ export default function App() {
                         onSignOut={async () => {
                           await signOutAccount();
                           setUserPlays([]);
+                          setLikedIds(new Set());
                           setAuthed(false);
                         }}
                         onDeleteAccount={async () => {
@@ -6792,6 +6969,7 @@ export default function App() {
                             return;
                           }
                           setUserPlays([]);
+                          setLikedIds(new Set());
                           setAuthed(false);
                         }}
                       />
