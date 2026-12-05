@@ -2189,12 +2189,16 @@ function FeedScreen() {
 }
 
 // ─── Pressable row — proper React state, works on touch + mouse ───────────────
-function PressRow({ onClick, children, indent = 0 }:
-  { onClick:()=>void; children:React.ReactNode; indent?:number }) {
+function PressRow({ onClick, children, indent = 0, ariaLabel }:
+  { onClick:()=>void; children:React.ReactNode; indent?:number; ariaLabel?:string }) {
   const [pressed, setPressed] = useState(false);
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-label={ariaLabel}
       onClick={onClick}
+      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
       onMouseDown={() => setPressed(true)}
       onMouseUp={() => setPressed(false)}
       onMouseLeave={() => setPressed(false)}
@@ -3454,7 +3458,7 @@ function SettingsRow({ iconBg, iconEl, label, value, last = false, onPress }:
   const T = th(isDark);
   return (
     <>
-      <PressRow onClick={onPress ?? (() => {})}>
+      <PressRow onClick={onPress ?? (() => {})} ariaLabel={value ? `${label}, ${value}` : label}>
         <div style={{ display:"flex", alignItems:"center", gap:12,
           padding:"11px 16px", minHeight:44 }}>
           <div style={{ width:30, height:30, borderRadius:8, background:iconBg,
