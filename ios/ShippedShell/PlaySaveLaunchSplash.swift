@@ -15,12 +15,13 @@ import UIKit
 ///  0.00–0.10  Field green only; identical to the launch screen colour (no flash)
 ///  0.10–0.57  O, X, O, X draw in as chalk strokes, 0.26s each, 0.07s stagger, ease-out
 ///  0.48–0.58  Anticipation: the huddle tightens to 92% (Google dots squash 0.10s)
-///  0.58–1.20  Huddle breaks centre-out (0.045s stagger): each letter's outline is a
-///             256-point contour interpolated from its mark (O rings -> P/a/a/e with
-///             their counters, X's -> l/y/S/v), ease-in-out 0.40s; letter centres ride a
-///             spring (response 0.50, damping 0.80, ~1.5% overshoot). Haptic at 0.98s.
-///  1.04–1.30  Orange route (the one accent) draws under "Save" with an arrowhead
-///  1.42+      Hand-off as soon as the web view is ready: overlay fades out over 0.30s
+///  0.58–1.25  Letters peel off the huddle left to right (0.03s stagger). Each letter first
+///             travels on a spring (response 0.42, damping 0.80, ~1.5% overshoot), then its
+///             256-point outline interpolates from its mark (O rings -> P/a/a/e with their
+///             counters, X's -> l/y/S/v) over 0.36s ease-in-out, starting 0.10s after it
+///             leaves. Soft haptic at 1.14s as the last letters land.
+///  1.16–1.40  Orange route (the one accent) draws under "Save" with an arrowhead
+///  1.50+      Hand-off as soon as the web view is ready: overlay fades out over 0.30s
 ///             (ease-out). If the web isn't ready the wordmark simply holds (cap: maxWait).
 /// Reduce Motion: the finished wordmark fades in (0.2s) and fades out at hand-off.
 struct PlaySaveLaunchSplash: View {
@@ -110,16 +111,17 @@ enum SplashTiming {
     static let anticipationDur: Double = 0.10
     static let squashTo: CGFloat  = 0.92
     static let morph: Double      = 0.58
-    static let morphStagger: Double = 0.045
-    static let staggerRank: [Double] = [3, 2, 1, 0, 0, 1, 2, 3]  // centre-out
-    static let shapeDur: Double   = 0.40
-    static let settle: Double     = 0.62   // letter drawn from its exact outline after this
-    static let springResponse: Double = 0.50
+    static let morphStagger: Double = 0.03
+    static let staggerRank: [Double] = [0, 1, 2, 3, 4, 5, 6, 7]  // left to right, like Google's dots
+    static let shapeDur: Double   = 0.36
+    static let shapeLag: Double   = 0.10   // letters travel first, then change shape
+    static let settle: Double     = 0.70   // letter drawn from its exact outline after this
+    static let springResponse: Double = 0.42
     static let springDamping: Double  = 0.80
-    static let route: Double      = 1.04
-    static let routeDur: Double   = 0.26
-    static let handoff: Double    = 1.42
-    static let haptic: Double     = 0.98
+    static let route: Double      = 1.16
+    static let routeDur: Double   = 0.24
+    static let handoff: Double    = 1.50
+    static let haptic: Double     = 1.14
     static let reducedHandoff: Double = 0.35
     static func fade(_ reduced: Bool) -> Double { reduced ? 0.20 : 0.30 }
     static func maxHandoffCap(_ maxWait: Double) -> Double { maxWait }
@@ -365,7 +367,7 @@ enum SplashRenderer {
                     ctx.fill(exactPath(letter), with: .color(.white), style: FillStyle(eoFill: true))
                     continue
                 }
-                let e = CGFloat(SplashEase.inOut3(tl / SplashTiming.shapeDur))
+                let e = CGFloat(SplashEase.inOut3((tl - SplashTiming.shapeLag) / SplashTiming.shapeDur))
                 let f = CGFloat(SplashEase.spring(tl))
                 var path = Path()
                 for (src, tgt, cs, ct) in letter.pairs {

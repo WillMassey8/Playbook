@@ -91,7 +91,7 @@ struct WebView: UIViewRepresentable {
 
 ## How it behaves
 
-- **Fast network:** animation lands at ~1.2 s, hand-off starts at 1.42 s, gone at 1.72 s.
+- **Fast network:** animation lands at ~1.25 s, hand-off starts at 1.50 s, gone at 1.80 s.
 - **Slow network:** the wordmark holds (static) until `didFinish` fires, up to 6 s, then fades anyway.
 - **Offline:** `didFailProvisionalNavigation` releases it as soon as the wordmark has landed.
 - **Touches:** the overlay ignores touches once it has finished. The web view is live underneath the whole time,
