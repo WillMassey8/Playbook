@@ -6045,6 +6045,7 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
   }, [onDone]);
 
   async function submitEmail() {
+    if (loading) return; // ignore repeat taps while a request is in flight
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) { setAuthErr("Enter a valid email address."); return; }
     if (pass.length < 6) { setAuthErr("Password needs at least 6 characters."); return; }
     setLoading(true);
@@ -6070,6 +6071,13 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
       // If sign-up fails because the user exists, the original sign-in error
       // (wrong password) is the useful message.
       setAuthErr(friendlyAuthError(signIn.error?.message ?? signUp.error.message));
+      return;
+    }
+    // Supabase answers sign-up for an existing email with an obfuscated user
+    // that has no identities. That means the password was simply wrong — not
+    // a new account waiting for confirmation.
+    if (!signUp.data.session && signUp.data.user && (signUp.data.user.identities?.length ?? 0) === 0) {
+      setAuthErr(friendlyAuthError(signIn.error?.message ?? "Invalid login credentials"));
       return;
     }
     if (signUp.data.session) {
@@ -6199,6 +6207,7 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
           )}
           <GlowButton accent
             label={loading ? "…" : "Continue"}
+            disabled={loading}
             onPress={submitEmail} />
         </div>
       </div>
