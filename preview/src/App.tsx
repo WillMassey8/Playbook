@@ -281,6 +281,22 @@ function useAffinity() { return useContext(AffinityCtx); }
 const ToastCtx = createContext<(msg: string) => void>(() => {});
 function useToast() { return useContext(ToastCtx); }
 
+/** Copy text to the clipboard; falls back to execCommand for older WebViews. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* fall through */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch { return false; }
+}
+
 function ToastProvider({ children }: { children: React.ReactNode }) {
   const [msg, setMsg] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1291,9 +1307,31 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   const [copied, setCopied] = useState(false);
   const [shareCardOpen, setShareCardOpen] = useState(false);
 
-  function copyLink() {
+  const toast = useToast();
+  const shareUrl = play.sourceUrl;
+
+  async function copyLink() {
+    const ok = await copyText(shareUrl);
+    if (!ok) { toast("Couldn't copy the link"); return; }
     setCopied(true);
     setTimeout(() => { setCopied(false); onClose(); }, 1200);
+  }
+
+  // The app-icon row used to just close the sheet. Hand the link to the iOS
+  // share sheet (AirDrop, Messages, Mail, Instagram, X…), else copy it.
+  async function shareVia() {
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: play.title, url: shareUrl });
+        onClose();
+        return;
+      } catch (e) {
+        if ((e as DOMException)?.name === "AbortError") return; // user cancelled
+      }
+    }
+    if (await copyText(shareUrl)) toast("Link copied — paste it anywhere");
+    else toast("Couldn't share this clip");
+    onClose();
   }
 
   // Sheet always uses the app's surface color (white in light, dark in dark)
@@ -1424,7 +1462,9 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
         </svg>
       ),
       label: "Report Clip",
-      action: () => { window.open("mailto:admin@noshotapp.io?subject=Report%20clip", "_blank"); onClose(); },
+      // mailto: via window.open does nothing inside the iOS WebView shell, so
+      // open the hosted support page (in Safari) with a prefilled report link.
+      action: () => { openExternal(`${LEGAL_URLS.support}?report=${encodeURIComponent(shareUrl)}`); onClose(); },
       danger: true,
     },
   ];
@@ -1471,7 +1511,7 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
         <div style={{ display:"flex", gap:2, padding:"16px 10px 6px",
           overflowX:"auto" }} className="hide-scrollbar">
           {shareApps.map(a => (
-            <button key={a.label} onClick={onClose}
+            <button key={a.label} onClick={() => { void shareVia(); }} aria-label={`Share via ${a.label}`}
               style={{ background:"none", border:"none", cursor:"pointer",
                 display:"flex", flexDirection:"column", alignItems:"center", gap:6,
                 minWidth:66, padding:"0 4px" }}>
