@@ -508,6 +508,14 @@ function allPlays(): UserPlayItem[] { return [...USER_PLAYS, ...FEED]; }
 
 type SocialPlatform = "twitter" | "instagram" | "tiktok" | "facebook";
 
+/** True for links on a platform PlaySave can play (X, Instagram, TikTok, Facebook). */
+function isSupportedClipUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^(www|m|mobile|vm|vt)\./, "");
+    return /(^|\.)(x\.com|twitter\.com|instagram\.com|tiktok\.com|facebook\.com|fb\.watch|fb\.com)$/.test(host);
+  } catch { return false; }
+}
+
 function detectPlatform(url: string): SocialPlatform {
   if (/(?:twitter\.com|x\.com)/i.test(url)) return "twitter";
   if (/tiktok\.com|vm\.tiktok/i.test(url)) return "tiktok";
@@ -3589,7 +3597,13 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
   const parents    = CATEGORIES.filter(c => c.parentId === null);
   const subs       = parentId ? CATEGORIES.filter(c => c.parentId === parentId) : [];
   const selectedId = subId !== "" ? subId : parentId;
-  const urlOk      = /^https?:\/\/.+\..+/i.test(url.trim());
+  const { tryConsumeSave } = useSaveGate();
+  const { plays: library } = usePlays();
+  const toast = useToast();
+  const looksLikeUrl = /^https?:\/\/.+\..+/i.test(url.trim());
+  // Only links PlaySave can actually play — any other URL used to be accepted
+  // and filed as an "Instagram" clip that could never load.
+  const urlOk      = looksLikeUrl && isSupportedClipUrl(url.trim());
   // Sub-category is optional — a play with only a top-level pick files under it.
   const canSave    = parentId !== "";
   const platform   = detectPlatform(url.trim());
@@ -3641,14 +3655,23 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
   }
 
   function save() {
-    if (!canSave) return;
+    if (!canSave || step !== "questions") return;
+    let sourceUrl = url.trim();
+    try { sourceUrl = canonicalizeSourceUrl(sourceUrl); } catch { /* keep raw */ }
+    if (library.some(p => !SAMPLE_IDS.has(p.id) && p.sourceUrl === sourceUrl && !isInboxPlay(p))) {
+      toast("That clip is already in your playbook");
+      onClose();
+      return;
+    }
+    // Same 5-free-saves gate as every other save path (import used to skip it).
+    if (!tryConsumeSave()) { onClose(); return; }
     const catName = CATEGORIES.find(c => c.id === selectedId)?.name ?? "Playbook";
     const play: UserPlayItem = {
       id: `user-${Date.now()}`,
       categoryId: selectedId,
       title: title.trim() || `${catName} clip`,
       platform,
-      sourceUrl: url.trim(),
+      sourceUrl,
       savedAt: catName,
       liked: false,
       views: 0,
@@ -3656,6 +3679,8 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
       gradient: ["#1a2440", "#0d0d0f"],
     };
     onImported(play);
+    // Persist to the coach's account so imports survive reinstall / new device.
+    void ingestPlayToAccount(sourceUrl, null, play.title, catName);
     setStep("done");
     setTimeout(onClose, 1100);
   }
@@ -3753,6 +3778,11 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
               )}
             </div>
 
+            {looksLikeUrl && !urlOk && (
+              <div style={{ padding:"10px 20px 0", fontSize:12, color: T.textFaint }}>
+                PlaySave can import links from X, Instagram, TikTok and Facebook.
+              </div>
+            )}
             <div style={{ padding:"16px 20px 0" }}>
               {primaryBtn("Continue", () => setStep("questions"), urlOk)}
             </div>
