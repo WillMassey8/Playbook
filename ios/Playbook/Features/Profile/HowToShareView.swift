@@ -5,8 +5,8 @@ struct HowToShareView: View {
 
     private let steps: [(icon: String, title: String, detail: String)] = [
         ("1.circle.fill", "Find a clip on X, TikTok, Instagram, or Facebook", "Open any post with a play you want to save."),
-        ("2.circle.fill", "Tap Share → Playbook", "You’ll see Saved to Playbook ✓ — no questions in the share sheet."),
-        ("3.circle.fill", "Open Playbook", "The clip pops full-screen with the video playing."),
+        ("2.circle.fill", "Tap Share → PlaySave", "You’ll see Saved to PlaySave ✓ — no questions in the share sheet."),
+        ("3.circle.fill", "Open PlaySave", "The clip pops full-screen with the video playing."),
         ("4.circle.fill", "Categorize it", "Pick a play type so it lands in your playbook."),
     ]
 
@@ -18,7 +18,7 @@ struct HowToShareView: View {
                         .font(.pbTitle)
                         .foregroundStyle(.white)
 
-                    Text("Share from X, TikTok, Instagram, or Facebook — Playbook saves it instantly. Categorize when you’re back in the app.")
+                    Text("Share from X, TikTok, Instagram, or Facebook — PlaySave saves it instantly. Categorize when you’re back in the app.")
                         .font(.pbCallout)
                         .foregroundStyle(.white.opacity(0.7))
 

@@ -25,7 +25,7 @@ struct PlaybookView: View {
                         ContentUnavailableView(
                             "Playbook is empty",
                             systemImage: "folder",
-                            description: Text("Start sharing clips from Twitter/X or Instagram.")
+                            description: Text("Start sharing clips from X or Instagram.")
                         )
                     } else {
                         categoryList

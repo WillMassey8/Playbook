@@ -101,16 +101,13 @@ jobs:
           xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
           mkdir -p theme
 
-          # --- Splash video: start recorder, wait until it is really recording, then cold launch twice
+          # --- Splash video: wait until the recorder is actually writing, then one cold launch
+          xcrun simctl terminate booted "$BUNDLE_ID" || true
           xcrun simctl io booted recordVideo --codec h264 --force splash-preview.mp4 > record.log 2>&1 &
           RECORD_PID=$!
-          sleep 4
-          for i in 1 2; do
-            xcrun simctl terminate booted "$BUNDLE_ID" || true
-            sleep 1
-            xcrun simctl launch booted "$BUNDLE_ID"
-            sleep 4
-          done
+          sleep 5
+          xcrun simctl launch booted "$BUNDLE_ID"
+          sleep 5
           kill -INT $RECORD_PID || true
           wait $RECORD_PID || true
           sleep 2

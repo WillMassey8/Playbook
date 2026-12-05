@@ -3,11 +3,12 @@ import UIKit
 
 /// Coach's-diagram splash for PlaySave (~1.85s).
 ///
-///  0.00–0.45s  X's and O's pop into formation on a green field with white yard lines
-///  0.45–0.85s  An orange route arrow draws from an O
-///  0.85–1.05s  The diagram clears and the PlaySave logo appears
-///  1.05–1.25s  Logo squishes 1.0 → 0.8 (anticipation)
-///  1.25–1.85s  Logo zooms 0.8 → 50 as a mask hole, revealing the app (haptic on release)
+///  0.00–0.50s  X's and O's pop in left-to-right: I-formation vs a 4-3
+///  0.50–0.90s  An orange post route draws from the right WR, then the arrowhead
+///  0.90–1.15s  Diagram fades, leaving clean turf (yard lines stay)
+///  1.18–1.38s  PlaySave logo appears on the empty field
+///  1.38–1.58s  Logo squishes 1.0 → 0.8 (anticipation)
+///  1.58–2.05s  Logo zooms 0.8 → 50 as a mask hole, revealing the app (haptic on release)
 ///
 /// Reduce Motion: a short fade (logo on field, then fade out). See docs/splash-research.md.
 struct SplashView: View {
@@ -17,7 +18,7 @@ struct SplashView: View {
     @State private var popped = false
     @State private var routeProgress: CGFloat = 0
     @State private var arrowVisible = false
-    @State private var diagramOpacity: Double = 1
+    @State private var playOpacity: Double = 1
 
     // Logo / mask state
     @State private var logoStarted = false
@@ -64,9 +65,9 @@ struct SplashView: View {
         ZStack {
             LinearGradient(colors: [fieldTop, fieldBottom], startPoint: .top, endPoint: .bottom)
             if !reduceMotion {
-                yardLines(in: size).opacity(diagramOpacity)
-                formation(in: size).opacity(diagramOpacity)
-                route(in: size).opacity(diagramOpacity)
+                yardLines(in: size)
+                formation(in: size).opacity(playOpacity)
+                route(in: size).opacity(playOpacity)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -109,29 +110,43 @@ struct SplashView: View {
 
     private var players: [Player] {
         var list: [Player] = []
-        func add(_ isX: Bool, _ x: CGFloat, _ y: CGFloat) { list.append(Player(id: list.count, isX: isX, x: x, y: y)) }
-        // Offense (O) — line, QB, RB, TE, receivers
-        for i in -2...2 { add(false, 0.5 + CGFloat(i) * 0.105, 0.60) }
-        add(false, 0.50, 0.68)   // QB
-        add(false, 0.50, 0.75)   // RB
-        add(false, 0.815, 0.62)  // TE
-        add(false, 0.07, 0.60)   // WR
-        add(false, 0.93, 0.60)   // WR (route starts here)
-        add(false, 0.24, 0.64)   // slot
-        // Defense (X)
-        for x in [0.35, 0.45, 0.55, 0.65] { add(true, CGFloat(x), 0.50) }
-        for x in [0.34, 0.50, 0.66] { add(true, CGFloat(x), 0.42) }
-        add(true, 0.07, 0.49)
-        add(true, 0.93, 0.49)
-        add(true, 0.30, 0.31)
-        add(true, 0.70, 0.31)
+        func add(_ isX: Bool, _ x: CGFloat, _ y: CGFloat) {
+            list.append(Player(id: list.count, isX: isX, x: x, y: y))
+        }
+
+        // I-formation vs a 4-3, 11 on 11, centered on a midfield LOS.
+        let los: CGFloat = 0.50
+        let olY = los + 0.055
+
+        // Offense (O), below the LOS: 5 OL, TE (right), 2 WR, QB, FB, RB
+        for x in [0.34, 0.42, 0.50, 0.58, 0.66] { add(false, x, olY) } // LT LG C RG RT
+        add(false, 0.16, olY)            // WR (X), left
+        add(false, 0.84, olY)            // WR (Z), right — route starts here
+        add(false, 0.74, olY)            // TE, right
+        add(false, 0.50, los + 0.13)     // QB
+        add(false, 0.50, los + 0.205)    // FB
+        add(false, 0.50, los + 0.28)     // RB
+
+        // Defense (X), above the LOS: 4-3 front, 2 CBs, 2 safeties
+        let dlY = los - 0.05
+        add(true, 0.30, dlY)             // LDE
+        add(true, 0.42, dlY)             // LDT
+        add(true, 0.58, dlY)             // RDT
+        add(true, 0.70, dlY)             // RDE
+        let lbY = los - 0.13
+        add(true, 0.34, lbY)             // WILL
+        add(true, 0.50, lbY)             // MIKE
+        add(true, 0.66, lbY)             // SAM
+        add(true, 0.16, los - 0.055)     // LCB, over the left WR
+        add(true, 0.84, los - 0.055)     // RCB, over the right WR
+        add(true, 0.38, los - 0.22)      // FS
+        add(true, 0.62, los - 0.22)      // SS
         return list
     }
 
-    private let routeStart = CGPoint(x: 0.93, y: 0.60)
-
     private func routePoints(in size: CGSize) -> [CGPoint] {
-        [CGPoint(x: 0.93, y: 0.575), CGPoint(x: 0.93, y: 0.40), CGPoint(x: 0.60, y: 0.22)]
+        // Post from the right WR: stem up the sideline, then break inside.
+        [CGPoint(x: 0.84, y: 0.525), CGPoint(x: 0.84, y: 0.36), CGPoint(x: 0.64, y: 0.20)]
             .map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
     }
 
@@ -143,8 +158,8 @@ struct SplashView: View {
                     .opacity(popped ? 1 : 0)
                     .position(x: p.x * size.width, y: p.y * size.height)
                     .animation(
-                        .spring(response: 0.28, dampingFraction: 0.55)
-                            .delay(Double(p.id) * 0.02),
+                        .spring(response: 0.28, dampingFraction: 0.62)
+                            .delay(Double((p.x - 0.16) / 0.68) * 0.36),
                         value: popped
                     )
             }
@@ -229,35 +244,39 @@ struct SplashView: View {
     // MARK: Sequences
 
     private func runDiagramSequence() {
-        // 0.00: players pop in
+        // 0.00: players pop in, left to right
         popped = true
 
-        // 0.45: route draws
-        withAnimation(.easeInOut(duration: 0.4).delay(0.45)) { routeProgress = 1 }
-        withAnimation(.spring(response: 0.2, dampingFraction: 0.6).delay(0.82)) { arrowVisible = true }
+        // 0.50: post route draws from the right WR
+        withAnimation(.easeInOut(duration: 0.38).delay(0.50)) { routeProgress = 1 }
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.65).delay(0.86)) { arrowVisible = true }
 
-        // 0.85: diagram clears, logo appears
-        after(0.85) {
+        // 0.95: clear X's, O's and the route first; yard lines stay
+        after(0.95) {
+            withAnimation(.easeOut(duration: 0.22)) { playOpacity = 0 }
+        }
+
+        // 1.18: logo appears only after the diagram is gone
+        after(1.18) {
             var t = Transaction(animation: nil)
             t.disablesAnimations = true
             withTransaction(t) { logoStarted = true; logoScale = 0.6; logoOpacity = 0 }
-            withAnimation(.easeOut(duration: 0.2)) { diagramOpacity = 0 }
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.65)) { logoScale = 1.0; logoOpacity = 1 }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.7)) { logoScale = 1.0; logoOpacity = 1 }
         }
 
-        // 1.05: squish
-        after(1.05) {
-            withAnimation(.linear(duration: 0.2)) { logoScale = 0.8 }
+        // 1.38: squish
+        after(1.38) {
+            withAnimation(.linear(duration: 0.20)) { logoScale = 0.8 }
         }
 
-        // 1.25: zoom through the logo
-        after(1.25) {
+        // 1.58: zoom through the logo
+        after(1.58) {
             haptic()
-            withAnimation(.easeIn(duration: 0.6)) { logoScale = 50 }
+            withAnimation(.easeIn(duration: 0.50)) { logoScale = 50 }
             withAnimation(.easeOut(duration: 0.12)) { logoOpacity = 0; wordmarkOpacity = 0 }
         }
 
-        after(1.87) { finish() }
+        after(2.08) { finish() }
     }
 
     private func runReducedMotion() {

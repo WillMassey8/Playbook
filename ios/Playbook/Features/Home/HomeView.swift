@@ -38,7 +38,7 @@ struct HomeView: View {
     private var headerSection: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Playbook")
+                Text("PlaySave")
                     .font(.pbLargeTitle)
                     .foregroundStyle(.white)
                 Text("Your film library")
@@ -142,7 +142,7 @@ struct HomeView: View {
             Text("No clips yet")
                 .font(.pbTitle2)
                 .foregroundStyle(.white)
-            Text("Share a play from Twitter/X or Instagram,\nor tap + to paste a link.")
+            Text("Share a play from X or Instagram,\nor tap + to paste a link.")
                 .font(.pbCallout)
                 .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)

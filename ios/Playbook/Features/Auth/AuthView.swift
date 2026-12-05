@@ -41,7 +41,7 @@ struct AuthView: View {
                             .foregroundStyle(Color.pbAccent)
                             .padding(.bottom, Spacing.sm)
 
-                        Text("Playbook")
+                        Text("PlaySave")
                             .font(.pbLargeTitle)
                             .foregroundStyle(.white)
 

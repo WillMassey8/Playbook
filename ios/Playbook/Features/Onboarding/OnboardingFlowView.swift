@@ -1021,7 +1021,7 @@ private struct ValueRevealStep: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(blueprint.identityLine.uppercased())
                     .font(OB.sans(11, weight: .semibold)).foregroundStyle(.white.opacity(0.55))
-                Text("Playbook").font(OB.serif(22)).foregroundStyle(.white).padding(.bottom, 6)
+                Text("Your playbook").font(OB.serif(22)).foregroundStyle(.white).padding(.bottom, 6)
                 ForEach(blueprint.folders) { folder in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(folder.name).font(OB.sans(14, weight: .semibold)).foregroundStyle(.white)

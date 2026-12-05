@@ -46,7 +46,7 @@ struct ProfileView: View {
                         settingsRow(
                             icon: "square.and.arrow.up",
                             title: "How to share clips",
-                            subtitle: "Share from Twitter/X or Instagram",
+                            subtitle: "Share from X or Instagram",
                             color: Color.pbAccent,
                             showChevron: true
                         ) {
@@ -93,7 +93,7 @@ struct ProfileView: View {
 
                         settingsRow(
                             icon: "star",
-                            title: "Rate Playbook",
+                            title: "Rate PlaySave",
                             subtitle: "Leave a review on the App Store",
                             color: Color(red: 1.0, green: 0.80, blue: 0.25),
                             showChevron: true
@@ -147,7 +147,7 @@ struct ProfileView: View {
                 Spacer(minLength: Spacing.xxl)
             }
         }
-        .confirmationDialog("Sign out of Playbook?", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
+        .confirmationDialog("Sign out of PlaySave?", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) {
                 Task { await vm.signOut() }
             }

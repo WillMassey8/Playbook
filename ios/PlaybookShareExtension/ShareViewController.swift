@@ -89,7 +89,7 @@ class ShareViewController: UIViewController {
     }
 
     private func succeedAndClose() {
-        setStatus("Saved to Playbook ✓", systemImage: "checkmark.circle.fill",
+        setStatus("Saved to PlaySave ✓", systemImage: "checkmark.circle.fill",
                   tint: UIColor(red: 0.18, green: 0.65, blue: 0.31, alpha: 1))
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)

@@ -71,7 +71,7 @@ struct AuthLandingView: View {
                     }
                     .buttonStyle(SecondaryButtonStyle())
 
-                    Text("Onboarding → Sign in with Apple → your playbook.")
+                    Text("Save a play the moment you see it.")
                         .font(.pbCaption)
                         .foregroundStyle(.white.opacity(0.7))
                         .multilineTextAlignment(.center)
