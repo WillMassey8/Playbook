@@ -1140,6 +1140,29 @@ function IconX({ size = 16 }: { size?: number }) {
     </svg>
   );
 }
+function IconTikTok({ size = 17 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 17 17" fill="none">
+      <path d="M9.6 1.5v9.2a2.6 2.6 0 11-2.6-2.6" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5" strokeLinecap="round"/>
+      <path d="M9.6 1.5c.4 2 1.8 3.4 3.9 3.6" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5" strokeLinecap="round"/>
+    </svg>
+  );
+}
+function IconFB({ size = 17 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 17 17" fill="none">
+      <circle cx="8.5" cy="8.5" r="7.25" stroke="rgba(255,255,255,0.85)" strokeWidth="1.5"/>
+      <path d="M9.4 15.5V9.3h2l.3-2.2H9.4V5.8c0-.6.2-1 1.1-1h1.2V2.9a14 14 0 00-1.7-.1c-1.7 0-2.8 1-2.8 2.9v1.4H5.3v2.2h1.9v6.2" fill="rgba(255,255,255,0.85)"/>
+    </svg>
+  );
+}
+/** Source-platform glyph (X / Instagram / TikTok / Facebook). */
+function PlatformIcon({ platform, size }: { platform: string; size?: number }) {
+  if (platform === "twitter") return <IconX size={size} />;
+  if (platform === "tiktok") return <IconTikTok size={size} />;
+  if (platform === "facebook") return <IconFB size={size} />;
+  return <IconIG size={size} />;
+}
 function IconIG({ size = 17 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 17 17" fill="none">
@@ -1821,7 +1844,7 @@ function FeedCard({ play, isActive, warm = false }:
             border:"1px solid rgba(255,255,255,0.18)",
             display:"flex", alignItems:"center", justifyContent:"center",
             transition:"border-color .15s" }}>
-            {play.platform === "twitter" ? <IconX /> : <IconIG />}
+            <PlatformIcon platform={play.platform} />
           </div>
           <span style={{ fontSize:11, fontWeight:600, color:"rgba(255,255,255,0.7)",
             letterSpacing:"-0.01em" }}>
@@ -1841,9 +1864,7 @@ function FeedCard({ play, isActive, warm = false }:
           style={{ display:"inline-flex", alignItems:"center", gap:5,
             marginBottom:8, textDecoration:"none" }}>
           <span style={{ opacity:0.45, display:"flex", alignItems:"center" }}>
-            {play.platform === "twitter"
-              ? <IconX size={11} />
-              : <IconIG size={11} />}
+            <PlatformIcon platform={play.platform} size={11} />
           </span>
           <span style={{ fontSize:11, color:"rgba(255,255,255,0.45)",
             fontWeight:500, letterSpacing:"0.01em" }}>
