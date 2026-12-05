@@ -1,4 +1,4 @@
-# Adding the X's-and-O's splash to the shipping PlaySave app
+# Adding the X's-and-O's → PlaySave wordmark splash (v2) to the shipping PlaySave app
 
 **What ships:** the WebView shell at `~/Desktop/Playbook/Playbook.xcodeproj` on Will's Mac
 (bundle `com.wymas.Playbook`, 1.0 build 9, share extension `com.wymas.Playbook.PlaySave`).
@@ -80,21 +80,24 @@ struct WebView: UIViewRepresentable {
         }
 ```
 
-3. Optional: set the launch-screen background to field green so the system launch screen
-   matches the splash's first frame. Use build setting
-   `INFOPLIST_KEY_UILaunchScreen_Generation = YES` and add `UILaunchScreen › UIColorName`
-   pointing to a `LaunchBackground` color set at `#1A7338` (the splash field top).
-4. Build and run. On cold launch you get a field with X's and O's, then the route, then the logo.
-   The logo holds until the page has loaded (6 s cap), then squishes and zooms through to the web app.
-   With Reduce Motion on, you get a short fade.
+3. **Launch-screen colour (needed, prevents a black/white flash).** In Assets, add a Color Set
+   named `LaunchBackground`, sRGB `#1A7338` (Any + Dark both). Then target › Info › add
+   `Launch Screen` (UILaunchScreen) › `Background color` (UIColorName) = `LaunchBackground`.
+   The splash's first frame is exactly that colour, so system launch screen → splash is seamless.
+4. Build and run. On cold launch: field green, two X's over two O's draw in, the huddle
+   breaks and morphs into the PlaySave wordmark, an orange route draws under "Save", then the
+   overlay fades onto the web landing page, whose own "PlaySave" title sits on the same pixels.
+   With Reduce Motion on, the finished wordmark fades in and out.
 
 ## How it behaves
 
-- **Fast network:** the full animation is about 2.4 s.
-- **Slow network:** the logo holds on clean turf until `didFinish` fires, up to 6 s, then the splash reveals anyway.
-- **Offline:** `didFailProvisionalNavigation` releases it right away after the logo settles.
+- **Fast network:** animation lands at ~1.2 s, hand-off starts at 1.42 s, gone at 1.72 s.
+- **Slow network:** the wordmark holds (static) until `didFinish` fires, up to 6 s, then fades anyway.
+- **Offline:** `didFailProvisionalNavigation` releases it as soon as the wordmark has landed.
 - **Touches:** the overlay ignores touches once it has finished. The web view is live underneath the whole time,
   so share-extension imports and entitlement injection are unaffected.
+- **Matched hand-off:** the wordmark position assumes the themed web landing (`theme/field-colors`, PR #8)
+  with the 44px Playfair title. On the current production landing (light theme) the hand-off is a plain fade.
 
 CI proof: `.github/workflows/shell-splash.yml` builds this file inside a harness that copies
 the shell's launch path (`ios/ShippedShell/project.yml`) and records it on a macOS runner.

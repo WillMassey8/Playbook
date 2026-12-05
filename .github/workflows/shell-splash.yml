@@ -82,6 +82,7 @@ jobs:
           mkdir -p out
           # warm the web cache once so the recorded launch reflects a returning user
           xcrun simctl launch booted "$BID" -webURL "$WEB_URL"; sleep 8
+          xcrun simctl io booted screenshot out/web-landing.png
           xcrun simctl terminate booted "$BID" || true
           xcrun simctl io booted recordVideo --codec h264 --force out/shell-splash.mp4 > out/record.log 2>&1 &
           REC=$!
