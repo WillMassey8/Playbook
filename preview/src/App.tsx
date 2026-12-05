@@ -120,6 +120,21 @@ const ThemeCtx = createContext<{ isDark:boolean; toggleTheme:()=>void }>({
 function useTheme() { return useContext(ThemeCtx); }
 
 // ─── Likes context ────────────────────────────────────────────────────────────
+const LIKES_KEY = "playbook.likes.v1";
+function loadLikes(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIKES_KEY) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+  } catch { return new Set(); }
+}
+function saveLikes(ids: Set<string>) {
+  try { localStorage.setItem(LIKES_KEY, JSON.stringify([...ids])); } catch { /* storage full / private mode */ }
+}
+/** Every clip a like can point at: the coach's library plus the shared feed. */
+function likablePool(plays: UserPlayItem[], feed?: UserPlayItem[]): UserPlayItem[] {
+  const seen = new Set<string>();
+  return [...plays, ...(feed ?? [])].filter(p => (seen.has(p.id) ? false : (seen.add(p.id), true)));
+}
 const LikesCtx = createContext<{
   likedIds: Set<string>;
   toggleLike: (id:string) => void;
@@ -466,6 +481,8 @@ const FEED = [
   { id:"p8",  categoryId:"16", title:"Bubble RPO – TE flat, slot arc",      platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/15",  savedAt:null,          liked:true,  views:1430, addedAt: new Date("2026-06-08"), gradient:["#0d2a1a","#0d0d0f"] },
   { id:"p9",  categoryId:"10", title:"Power O with TE kick – goal line",    platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/16",  savedAt:"Gap Schemes",  liked:false, views: 610, addedAt: new Date("2026-06-07"), gradient:["#2a1a0d","#0d0d0f"] },
 ];
+
+const SAMPLE_IDS = new Set<string>(FEED.map(p => p.id));
 
 // ─── User-imported plays (persisted to localStorage) ──────────────────────────
 type UserPlayItem = typeof FEED[number];
@@ -2140,11 +2157,14 @@ function PressRow({ onClick, children, indent = 0 }:
 function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
-  const { plays } = usePlays();
+  const { plays, feed } = usePlays();
   const T = th(isDark);
-  const totalClips = plays.length;
-  const totalSaved = plays.filter(p => p.savedAt).length;
-  const likedCount = likedIds.size;
+  // Only the coach's own clips — the seeded sample FEED made an empty account
+  // read "11 clips · 4 saved".
+  const ownPlays = plays.filter(p => !SAMPLE_IDS.has(p.id));
+  const totalClips = ownPlays.length;
+  const totalSaved = ownPlays.filter(p => !isInboxPlay(p)).length;
+  const likedCount = likablePool(plays, feed).filter(p => likedIds.has(p.id)).length;
 
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%",
@@ -2874,7 +2894,8 @@ function ClipPlayerScreen({ playId, from, navigate }:
   const { isDark } = useTheme();
   const T = th(isDark);
   // Imported plays live alongside the seeded ones, so look through both.
-  const { plays } = usePlays();
+  const { plays: libraryPlays, feed } = usePlays();
+  const plays = useMemo(() => likablePool(libraryPlays, feed), [libraryPlays, feed]);
   const { likedIds } = useLikes();
 
   // Opening a clip enters the whole set it came from, so a coach can keep
@@ -3254,8 +3275,9 @@ function ShareExtPreview({ navigate }: { navigate:(s:Screen)=>void }) {
 function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
+  const { plays, feed } = usePlays();
   const T = th(isDark);
-  const liked = FEED.filter(p => likedIds.has(p.id));
+  const liked = likablePool(plays, feed).filter(p => likedIds.has(p.id));
   const thisScreen: Screen = { id:"liked" };
   const [filter, setFilter] = useState<GridFilter>("recent");
 
@@ -6382,9 +6404,10 @@ export default function App() {
   const isDark                = theme === "dark";
   const toggleTheme           = () => setTheme(t => t === "dark" ? "light" : "dark");
 
-  const [likedIds, setLikedIds] = useState<Set<string>>(
-    () => new Set(FEED.filter(p => p.liked).map(p => p.id))
-  );
+  // Likes start empty for every coach (no seeded sample likes) and survive
+  // relaunches; they're cleared on sign-out / account deletion.
+  const [likedIds, setLikedIds] = useState<Set<string>>(loadLikes);
+  useEffect(() => { saveLikes(likedIds); }, [likedIds]);
   const toggleLike = (id: string) =>
     setLikedIds(prev => {
       const next = new Set(prev);
@@ -6829,6 +6852,7 @@ export default function App() {
                         onSignOut={async () => {
                           await signOutAccount();
                           setUserPlays([]);
+                          setLikedIds(new Set());
                           setAuthed(false);
                         }}
                         onDeleteAccount={async () => {
@@ -6838,6 +6862,7 @@ export default function App() {
                             return;
                           }
                           setUserPlays([]);
+                          setLikedIds(new Set());
                           setAuthed(false);
                         }}
                       />
