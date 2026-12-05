@@ -70,7 +70,7 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
     <button type="button" onClick={() => setPlan(id)} style={{
       width:"100%", textAlign:"left", cursor:"pointer", borderRadius:14, padding:"13px 15px",
       background: plan === id ? STEEP.apricotWash : STEEP.white,
-      border:`1.5px solid ${plan === id ? STEEP.rust : "rgba(167,170,175,0.35)"}`,
+      border:`1.5px solid ${plan === id ? STEEP.rust : "rgba(143,168,152,0.35)"}`,
       display:"flex", justifyContent:"space-between", alignItems:"center", fontFamily:STEEP.sans }}>
       <span><div style={{ fontSize:15, fontWeight:600, color:STEEP.ink }}>{name}</div>
         <div style={{ fontSize:12, color:STEEP.graphite, marginTop:2 }}>{sub}</div></span>
@@ -94,7 +94,7 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
           <Row id="weekly" name="Weekly" price={`${nativePrice("weekly", "$4.99")}/wk`} sub="Unlimited saves · billed weekly" />
         </div>
         <button type="button" onClick={buy} disabled={busy} style={{ width:"100%", marginTop:16,
-          padding:15, borderRadius:999, border:"none", background:STEEP.ink, color:"#fff",
+          padding:15, borderRadius:999, border:"none", background:STEEP.orange, color:STEEP.turf,
           fontSize:16, fontWeight:600, cursor:"pointer" }}>{busy ? "Opening App Store…" : "Upgrade"}</button>
         <button type="button" onClick={onClose} style={{ width:"100%", background:"none", border:"none",
           padding:"12px 0 4px", fontSize:14, color:STEEP.graphite, cursor:"pointer" }}>Not now</button>
@@ -362,39 +362,44 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
 // ─── Steep design tokens ─────────────────────────────────────────────────────
 const STEEP = {
   // Core palette
-  ink:          "#17191c",
+  // Football-field palette: turf green, chalk white, orange accent.
+  ink:          "#0B2414",   // deep turf (primary text / primary buttons)
   white:        "#ffffff",
-  fog:          "#f7f7f8",
-  ash:          "#4c4c4c",
-  graphite:     "#777b86",
-  dove:         "#a3a6af",
-  rust:         "#5d2a1a",
-  apricotWash:  "#fbe1d1",
-  skyWash:      "#d3e3fc",
+  fog:          "#F3F8F1",   // chalk-tinted page background
+  ash:          "#3E5A47",   // secondary text (7.1:1 on fog)
+  graphite:     "#55705E",   // faint text (5.0:1 on fog)
+  dove:         "#8FA898",   // borders / disabled
+  rust:         "#B84400",   // accent on light surfaces (orange, AA 5.4:1 on white)
+  orange:       "#FF8B2E",   // brand accent fill / accent on turf (7.0:1 vs turf)
+  turf:         "#0B2414",
+  turf2:        "#10301C",
+  field:        "#1A7338",
+  apricotWash:  "#FFEBDC",
+  skyWash:      "#DDEFE1",
   // Fonts
   serif:        "'Playfair Display', 'Georgia', serif",
   sans:         "'Inter', system-ui, -apple-system, sans-serif",
   // Shadow
-  cardShadow:   "rgba(4,23,43,0.06) 0px 0px 0px 1px, rgba(0,0,0,0.08) 0px 20px 25px -5px, rgba(0,0,0,0.06) 0px 8px 10px -6px",
+  cardShadow:   "rgba(11,36,20,0.06) 0px 0px 0px 1px, rgba(0,0,0,0.08) 0px 20px 25px -5px, rgba(0,0,0,0.06) 0px 8px 10px -6px",
 };
 
 // ─── Theme-aware color helper ─────────────────────────────────────────────────
 function th(isDark: boolean) {
   const d = (dark: string, light: string) => isDark ? dark : light;
   return {
-    bg:              d("#0d0d0f",           STEEP.fog),
-    bg2:             d("#111114",           STEEP.white),
+    bg:              d(STEEP.turf,          STEEP.fog),
+    bg2:             d(STEEP.turf2,         STEEP.white),
     text:            d("rgba(255,255,255,0.95)", STEEP.ink),
     textSec:         d("rgba(255,255,255,0.50)", STEEP.ash),
     textFaint:       d("rgba(255,255,255,0.28)", STEEP.graphite),
-    divider:         d("rgba(255,255,255,0.07)", `rgba(167,170,175,0.25)`),
+    divider:         d("rgba(255,255,255,0.08)", `rgba(143,168,152,0.30)`),
     card:            d("rgba(255,255,255,0.06)", STEEP.white),
     cardBorder:      d("rgba(255,255,255,0.10)", "transparent"),
     cardShadow:      d("none",                   STEEP.cardShadow),
-    accent:          d("#33D67D",               STEEP.rust),
-    accentFg:        d("#000",                  STEEP.white),
-    warm:            d("rgba(253,225,200,0.12)", STEEP.apricotWash),
-    cool:            d("rgba(180,210,255,0.12)", STEEP.skyWash),
+    accent:          d(STEEP.orange,            STEEP.rust),
+    accentFg:        d(STEEP.turf,              STEEP.white),
+    warm:            d("rgba(255,139,46,0.14)", STEEP.apricotWash),
+    cool:            d("rgba(26,115,56,0.22)", STEEP.skyWash),
     // Typography
     serif:           STEEP.serif,
     sans:            STEEP.sans,
@@ -405,12 +410,12 @@ function th(isDark: boolean) {
     glassBR:         d("rgba(255,255,255,0.08)", "transparent"),
     glassBB:         d("rgba(255,255,255,0.05)", "transparent"),
     // Tab bar
-    tabPill:         d("rgba(14,14,18,0.90)",    STEEP.white),
-    tabBorder:       d("rgba(255,255,255,0.12)", `rgba(167,170,175,0.30)`),
+    tabPill:         d("rgba(11,36,20,0.92)",    STEEP.white),
+    tabBorder:       d("rgba(255,255,255,0.12)", `rgba(143,168,152,0.35)`),
     tabText:         d("rgba(255,255,255,0.90)", STEEP.ink),
     tabIcon:         d("rgba(255,255,255,0.30)", STEEP.graphite),
-    tabActiveBg:     d("rgba(255,255,255,0.14)", STEEP.ink),
-    tabActiveFg:     d("rgba(255,255,255,0.95)", STEEP.white),
+    tabActiveBg:     d(STEEP.orange,            STEEP.ink),
+    tabActiveFg:     d(STEEP.turf,              STEEP.white),
     navBackText:     d("rgba(255,255,255,0.40)", STEEP.graphite),
     sectionLabel:    d("rgba(255,255,255,0.30)", STEEP.graphite),
   };
@@ -418,11 +423,11 @@ function th(isDark: boolean) {
 
 // ─── Design tokens ────────────────────────────────────────────────────────────
 const C = {
-  bg:        "#0d0d0f",
-  surface:   "#1a1a1f",
-  card:      "#1e1e23",
+  bg:        "#0B2414",
+  surface:   "#123A22",
+  card:      "#154027",
   accent:    STEEP.rust,
-  accentDim: "rgba(93,42,26,0.12)",
+  accentDim: "rgba(184,68,0,0.12)",
   white:     "#FFFFFF",
   muted:     "rgba(255,255,255,0.45)",
   faint:     "rgba(255,255,255,0.15)",
@@ -484,17 +489,17 @@ const CATEGORIES = [
 ];
 
 const FEED = [
-  { id:"p-new1", categoryId:"12", title:"Direct Snap Sweep – Fake Reverse",  platform:"twitter", sourceUrl:"https://x.com/CoachDanCasey/status/2069447298044620972", savedAt:null, liked:false, views:30500, addedAt: new Date("2026-06-23T15:47:00"), gradient:["#2a1a0d","#0d0d0f"] },
-  { id:"p-new2", categoryId:"14", title:"Freeze Option – Under Center",     platform:"twitter", sourceUrl:"https://x.com/CoachDanCasey/status/2069095673417318780", savedAt:null, liked:false, views:65200, addedAt: new Date("2026-06-22T16:30:00"), gradient:["#2a180d","#0d0d0f"] },
-  { id:"p1",  categoryId:"4",  title:"Screen Pass – Bubble Concept",        platform:"twitter",   sourceUrl:"https://x.com/CoachDanCasey/status/1980441997854011558", savedAt:"Screen Game", liked:true, views:1840, addedAt: new Date("2026-06-23"), gradient:["#1a2440","#0d0d0f"] },
-  { id:"p2",  categoryId:"4",  title:"Tunnel Screen to TE vs. Press",       platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/9",   savedAt:null,          liked:false, views:1550, addedAt: new Date("2026-06-14"), gradient:["#1a2440","#0d0d0f"] },
-  { id:"p3",  categoryId:"6",  title:"Fade vs. Cover 2 – Back Pylon",       platform:"instagram", sourceUrl:"https://www.instagram.com/p/ghi789/",   savedAt:"Shot Plays",  liked:true,  views: 890, addedAt: new Date("2026-06-13"), gradient:["#1a2440","#0d0d0f"] },
-  { id:"p4",  categoryId:"3",  title:"Speed Out Rub – Trips Bunch",         platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/11",  savedAt:null,          liked:false, views:2750, addedAt: new Date("2026-06-12"), gradient:["#1a2440","#0d0d0f"] },
-  { id:"p5",  categoryId:"8",  title:"IZ Slice – H-back kicks down EMOL",   platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/12",  savedAt:null,          liked:false, views: 330, addedAt: new Date("2026-06-11"), gradient:["#2a1a0d","#0d0d0f"] },
-  { id:"p6",  categoryId:"17", title:"Glance RPO vs. Cover 3 – LB conflict",platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/13",  savedAt:"Glance RPO",  liked:true,  views:1080, addedAt: new Date("2026-06-10"), gradient:["#0d2a1a","#0d0d0f"] },
-  { id:"p7",  categoryId:"4",  title:"Bubble Screen – Crack & Wrap",        platform:"instagram", sourceUrl:"https://www.instagram.com/p/jkl012/",   savedAt:null,          liked:false, views: 720, addedAt: new Date("2026-06-09"), gradient:["#1a2440","#0d0d0f"] },
-  { id:"p8",  categoryId:"16", title:"Bubble RPO – TE flat, slot arc",      platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/15",  savedAt:null,          liked:true,  views:1430, addedAt: new Date("2026-06-08"), gradient:["#0d2a1a","#0d0d0f"] },
-  { id:"p9",  categoryId:"10", title:"Power O with TE kick – goal line",    platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/16",  savedAt:"Gap Schemes",  liked:false, views: 610, addedAt: new Date("2026-06-07"), gradient:["#2a1a0d","#0d0d0f"] },
+  { id:"p-new1", categoryId:"12", title:"Direct Snap Sweep – Fake Reverse",  platform:"twitter", sourceUrl:"https://x.com/CoachDanCasey/status/2069447298044620972", savedAt:null, liked:false, views:30500, addedAt: new Date("2026-06-23T15:47:00"), gradient:["#2a1a0d","#0B2414"] },
+  { id:"p-new2", categoryId:"14", title:"Freeze Option – Under Center",     platform:"twitter", sourceUrl:"https://x.com/CoachDanCasey/status/2069095673417318780", savedAt:null, liked:false, views:65200, addedAt: new Date("2026-06-22T16:30:00"), gradient:["#2a180d","#0B2414"] },
+  { id:"p1",  categoryId:"4",  title:"Screen Pass – Bubble Concept",        platform:"twitter",   sourceUrl:"https://x.com/CoachDanCasey/status/1980441997854011558", savedAt:"Screen Game", liked:true, views:1840, addedAt: new Date("2026-06-23"), gradient:["#174A2A","#0B2414"] },
+  { id:"p2",  categoryId:"4",  title:"Tunnel Screen to TE vs. Press",       platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/9",   savedAt:null,          liked:false, views:1550, addedAt: new Date("2026-06-14"), gradient:["#174A2A","#0B2414"] },
+  { id:"p3",  categoryId:"6",  title:"Fade vs. Cover 2 – Back Pylon",       platform:"instagram", sourceUrl:"https://www.instagram.com/p/ghi789/",   savedAt:"Shot Plays",  liked:true,  views: 890, addedAt: new Date("2026-06-13"), gradient:["#174A2A","#0B2414"] },
+  { id:"p4",  categoryId:"3",  title:"Speed Out Rub – Trips Bunch",         platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/11",  savedAt:null,          liked:false, views:2750, addedAt: new Date("2026-06-12"), gradient:["#174A2A","#0B2414"] },
+  { id:"p5",  categoryId:"8",  title:"IZ Slice – H-back kicks down EMOL",   platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/12",  savedAt:null,          liked:false, views: 330, addedAt: new Date("2026-06-11"), gradient:["#2a1a0d","#0B2414"] },
+  { id:"p6",  categoryId:"17", title:"Glance RPO vs. Cover 3 – LB conflict",platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/13",  savedAt:"Glance RPO",  liked:true,  views:1080, addedAt: new Date("2026-06-10"), gradient:["#0d2a1a","#0B2414"] },
+  { id:"p7",  categoryId:"4",  title:"Bubble Screen – Crack & Wrap",        platform:"instagram", sourceUrl:"https://www.instagram.com/p/jkl012/",   savedAt:null,          liked:false, views: 720, addedAt: new Date("2026-06-09"), gradient:["#174A2A","#0B2414"] },
+  { id:"p8",  categoryId:"16", title:"Bubble RPO – TE flat, slot arc",      platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/15",  savedAt:null,          liked:true,  views:1430, addedAt: new Date("2026-06-08"), gradient:["#0d2a1a","#0B2414"] },
+  { id:"p9",  categoryId:"10", title:"Power O with TE kick – goal line",    platform:"twitter",   sourceUrl:"https://x.com/CoachSample/status/16",  savedAt:"Gap Schemes",  liked:false, views: 610, addedAt: new Date("2026-06-07"), gradient:["#2a1a0d","#0B2414"] },
 ];
 
 const SAMPLE_IDS = new Set<string>(FEED.map(p => p.id));
@@ -553,7 +558,7 @@ function makeCategorizedPlay(url: string, categoryId: string, categoryName?: str
     liked: false,
     views: 0,
     addedAt: new Date(),
-    gradient: ["#1a2440", "#0d0d0f"],
+    gradient: ["#174A2A", "#0B2414"],
   };
 }
 
@@ -571,7 +576,7 @@ function makeUncategorizedPlay(url: string): UserPlayItem {
     liked: false,
     views: 0,
     addedAt: new Date(),
-    gradient: ["#1a2440", "#0d0d0f"],
+    gradient: ["#174A2A", "#0B2414"],
   };
 }
 
@@ -1073,7 +1078,7 @@ function PlaybookClipPreview({ play }: { play: FeedPlay }) {
   };
   return (
     <div style={{ position:"absolute", inset:0,
-      background:`linear-gradient(160deg, ${brand[play.platform] ?? play.gradient[0]} 0%, #0d0d0f 100%)`,
+      background:`linear-gradient(160deg, ${brand[play.platform] ?? play.gradient[0]} 0%, #0B2414 100%)`,
       display:"flex", alignItems:"center", justifyContent:"center" }}>
       <span style={{ color:"rgba(255,255,255,0.55)", fontSize:11, fontWeight:600,
         letterSpacing:"0.04em", textTransform:"uppercase" }}>
@@ -1234,7 +1239,7 @@ function AddToPlaybookSheet({ play, onClose, onSaved }:
     setTimeout(() => { onSaved(catName); }, 800);
   }
 
-  const sheetBg   = isDark ? "#111114" : STEEP.white;
+  const sheetBg   = isDark ? "#10301C" : STEEP.white;
   const handleCol = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.13)";
   const inputBg   = isDark ? "rgba(255,255,255,0.06)" : STEEP.fog;
   const inputBdr  = isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)";
@@ -1276,7 +1281,7 @@ function AddToPlaybookSheet({ play, onClose, onSaved }:
           <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
             justifyContent:"center", gap:14, padding:"32px 24px 24px" }}>
             <div style={{ width:56, height:56, borderRadius:"50%",
-              background: isDark ? "rgba(93,42,26,0.18)" : STEEP.apricotWash,
+              background: isDark ? "rgba(184,68,0,0.18)" : STEEP.apricotWash,
               display:"flex", alignItems:"center", justifyContent:"center" }}>
               <svg width="24" height="20" viewBox="0 0 24 20" fill="none">
                 <path d="M2 10l7 7L22 2" stroke={STEEP.rust} strokeWidth="2.5"
@@ -1398,7 +1403,7 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   }
 
   // Sheet always uses the app's surface color (white in light, dark in dark)
-  const sheetBg     = isDark ? "#111114" : STEEP.white;
+  const sheetBg     = isDark ? "#10301C" : STEEP.white;
   const handleCol   = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.13)";
   const rowBorder   = T.divider;
   const actionBg    = isDark ? "rgba(255,255,255,0.06)" : STEEP.fog;
@@ -1752,7 +1757,7 @@ function FeedCard({ play, isActive, warm = false }:
 
   return (
     <div style={{ width:"100%", height:"100%", position:"relative",
-      overflow:"hidden", background:"#0d0d0f" }}
+      overflow:"hidden", background:"#0B2414" }}
       onClick={autoplaySrc ? handleTap : undefined}>
 
       <PlayMediaBackdrop play={{ ...(play as FeedPlay), thumbnailUrl: poster || (play as FeedPlay).thumbnailUrl }} />
@@ -1923,7 +1928,7 @@ function FeedCard({ play, isActive, warm = false }:
           <button onClick={() => setShowSheet(true)}
             style={{ width:"100%", border:"none", borderRadius:14,
               padding:"14px 16px", cursor:"pointer",
-              background: STEEP.white,
+              background: STEEP.orange,
               boxShadow:"0 4px 24px rgba(0,0,0,0.3)",
               display:"flex", alignItems:"center", justifyContent:"center", gap:8,
               fontFamily: STEEP.sans }}>
@@ -2440,7 +2445,7 @@ function CategoryScreen({ catId, navigate, from, highlightId }: { catId:string; 
               display:"flex", alignItems:"center", gap:14,
             }}>
               <div style={{ width:40, height:40, borderRadius:"50%",
-                background: isDark ? `${col}25` : "rgba(93,42,26,0.12)",
+                background: isDark ? `${col}25` : "rgba(184,68,0,0.12)",
                 display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
                 <svg width="14" height="16" viewBox="0 0 14 16" fill={isDark ? col : STEEP.rust}>
                   <path d="M2 1.5l10 6.5L2 14.5V1.5z"/>
@@ -2546,7 +2551,7 @@ function CategoryScreen({ catId, navigate, from, highlightId }: { catId:string; 
                     className={p.id === highlightId ? "pb-just-saved" : undefined}
                     onClick={() => navigate({ id:"clip", playId:p.id, from: from ?? { id:"category", catId } })}
                     style={{ aspectRatio:"2/3",
-                      background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #111114 100%)`,
+                      background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #10301C 100%)`,
                       cursor:"pointer", position:"relative", overflow:"hidden" }}>
 
                     <PlaybookClipPreview play={p as FeedPlay} />
@@ -2612,12 +2617,12 @@ function SimilarPlaysCard({ inCategoryId, navigate }:
             background:isDark ? "rgba(255,214,150,0.15)" : STEEP.apricotWash,
             display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
             <svg width="11" height="11" viewBox="0 0 11 11" fill="none">
-              <path d="M5.5 1v9M1 5.5h9" stroke={isDark ? "#ffbb7d" : STEEP.rust}
+              <path d="M5.5 1v9M1 5.5h9" stroke={isDark ? STEEP.orange : STEEP.rust}
                 strokeWidth="1.8" strokeLinecap="round"/>
             </svg>
           </div>
           <div style={{ fontSize:11, fontWeight:600,
-            color: isDark ? "#ffbb7d" : STEEP.rust,
+            color: isDark ? STEEP.orange : STEEP.rust,
             letterSpacing:"0.06em", textTransform:"uppercase" }}>
             Recommended
           </div>
@@ -2644,7 +2649,7 @@ function SimilarPlaysCard({ inCategoryId, navigate }:
               }}>
                 <div style={{ width:44, height:44, borderRadius:8, flexShrink:0,
                   overflow:"hidden", position:"relative",
-                  background: `linear-gradient(135deg, ${play.gradient?.[0] || "#1a2440"}, ${play.gradient?.[1] || "#0d0d0f"})`,
+                  background: `linear-gradient(135deg, ${play.gradient?.[0] || "#174A2A"}, ${play.gradient?.[1] || "#0B2414"})`,
                 }}>
                   <div style={{ position:"absolute", inset:0,
                     display:"flex", alignItems:"center", justifyContent:"center" }}>
@@ -2670,7 +2675,7 @@ function SimilarPlaysCard({ inCategoryId, navigate }:
                   </div>
                 </div>
                 <div style={{ width:26, height:26, borderRadius:"50%",
-                  background: isDark ? "rgba(255,255,255,0.06)" : "rgba(93,42,26,0.08)",
+                  background: isDark ? "rgba(255,255,255,0.06)" : "rgba(184,68,0,0.08)",
                   display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
                   <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
                     <path d="M5 1v8M1 5h8" stroke={isDark ? "rgba(255,255,255,0.6)" : STEEP.rust}
@@ -2802,7 +2807,7 @@ function GridScreen({ catId, label, navigate }: { catId:string; label:string; na
               <div key={p.id}
                 onClick={() => navigate({ id:"clip", playId:p.id, from:{ id:"grid", catId, label } })}
                 style={{ aspectRatio:"2/3",
-                  background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #111114 100%)`,
+                  background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #10301C 100%)`,
                   cursor:"pointer", position:"relative", overflow:"hidden" }}>
 
                 <PlaybookClipPreview play={p as FeedPlay} />
@@ -3106,7 +3111,7 @@ function ShareExtPreview({ navigate }: { navigate:(s:Screen)=>void }) {
     : "Link";
 
   // Sheet background: white in light, dark surface in dark
-  const sheetBg    = isDark ? "#111114" : STEEP.white;
+  const sheetBg    = isDark ? "#10301C" : STEEP.white;
   const handleCol  = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.14)";
   const labelCol   = isDark ? "rgba(255,255,255,0.28)" : STEEP.graphite;
   const chipInactive = isDark ? "rgba(255,255,255,0.07)" : STEEP.fog;
@@ -3216,7 +3221,7 @@ function ShareExtPreview({ navigate }: { navigate:(s:Screen)=>void }) {
             <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
               justifyContent:"center", padding:"44px 0", gap:14 }}>
               <div style={{ width:40, height:40, borderRadius:"50%",
-                border:`3px solid ${isDark ? "rgba(93,42,26,0.25)" : STEEP.apricotWash}`,
+                border:`3px solid ${isDark ? "rgba(184,68,0,0.25)" : STEEP.apricotWash}`,
                 borderTop:`3px solid ${STEEP.rust}`,
                 animation:"spin 0.8s linear infinite" }} />
               <span style={{ fontSize:15, color: T.textSec }}>Saving clip…</span>
@@ -3228,7 +3233,7 @@ function ShareExtPreview({ navigate }: { navigate:(s:Screen)=>void }) {
             <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
               justifyContent:"center", padding:"44px 0", gap:12 }}>
               <div style={{ width:56, height:56, borderRadius:"50%",
-                background: isDark ? "rgba(93,42,26,0.18)" : STEEP.apricotWash,
+                background: isDark ? "rgba(184,68,0,0.18)" : STEEP.apricotWash,
                 display:"flex", alignItems:"center", justifyContent:"center" }}>
                 <svg width="26" height="20" viewBox="0 0 26 20" fill="none">
                   <path d="M2 10l7.5 7.5L24 2" stroke={STEEP.rust} strokeWidth="2.5"
@@ -3417,7 +3422,7 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
             <div key={p.id}
               onClick={() => navigate({ id:"clip", playId:p.id, from:thisScreen })}
               style={{ aspectRatio:"2/3",
-                background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #111114 100%)`,
+                background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #10301C 100%)`,
                 cursor:"pointer", position:"relative", overflow:"hidden" }}>
               <PlaybookClipPreview play={p as FeedPlay} />
               <div style={{ position:"absolute", top:6, right:7 }}>
@@ -3593,7 +3598,7 @@ function ImportClipPreview({ url, platformLabel, shortUrl }:
     liked: false,
     views: 0,
     addedAt: new Date(),
-    gradient: ["#1a2440", "#0d0d0f"] as string[],
+    gradient: ["#174A2A", "#0B2414"] as string[],
   }), [url, platform]);
   const streamSrc = useTwitterAutoplay(play as unknown as FeedPlay, true);
   const embedUrl = !streamSrc ? officialEmbedUrl(play as unknown as FeedPlay) : null;
@@ -3666,7 +3671,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
   const shortUrl   = prettyUrl.length > 40 ? prettyUrl.slice(0, 40) + "…" : prettyUrl;
   const OK         = "#2fae6a";
 
-  const sheetBg   = isDark ? "#111114" : STEEP.white;
+  const sheetBg   = isDark ? "#10301C" : STEEP.white;
   const handleCol = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.13)";
   const inputBg   = isDark ? "rgba(255,255,255,0.06)" : STEEP.fog;
   const inputBdr  = isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)";
@@ -3727,7 +3732,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
       liked: false,
       views: 0,
       addedAt: new Date(),
-      gradient: ["#1a2440", "#0d0d0f"],
+      gradient: ["#174A2A", "#0B2414"],
     };
     onImported(play);
     // Persist to the coach's account so imports survive reinstall / new device.
@@ -4049,8 +4054,8 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
                 {isPro ? (
                   <span style={{ fontSize:13, color:planColor, fontWeight:500 }}>Manage</span>
                 ) : (
-                  <div style={{ background:STEEP.ink, borderRadius:999, padding:"5px 12px" }}>
-                    <span style={{ fontSize:12, fontWeight:500, color:"#fff" }}>Upgrade</span>
+                  <div style={{ background:STEEP.orange, borderRadius:999, padding:"5px 12px" }}>
+                    <span style={{ fontSize:12, fontWeight:600, color:STEEP.turf }}>Upgrade</span>
                   </div>
                 )}
               </div>
@@ -4371,7 +4376,7 @@ function XsAndOsAnimation() {
 
         {/* ── Post route (draws 0.7s–2.5s, holds, resets) ── */}
         <path d="M 174 107 L 174 56 L 124 22"
-          fill="none" stroke="#33D67D" strokeWidth="1.8"
+          fill="none" stroke="#FF8B2E" strokeWidth="1.8"
           strokeLinecap="round" strokeLinejoin="round"
           strokeDasharray={DASH_LEN} strokeDashoffset={DASH_LEN}>
           <animate attributeName="stroke-dashoffset"
@@ -4382,7 +4387,7 @@ function XsAndOsAnimation() {
 
         {/* Endpoint glow ring */}
         <circle cx={124} cy={22} r={10}
-          fill="none" stroke="#33D67D" strokeWidth="0.9" opacity="0">
+          fill="none" stroke="#FF8B2E" strokeWidth="0.9" opacity="0">
           <animate attributeName="opacity"
             values="0;0;0;0.50;0.50;0"
             keyTimes="0;0.14;0.50;0.56;0.80;1"
@@ -4396,7 +4401,7 @@ function XsAndOsAnimation() {
 
         {/* "POST" label */}
         <text x="124" y="13" textAnchor="middle" fontSize="7"
-          fill="#33D67D" fontFamily="Inter,sans-serif" fontWeight="700"
+          fill="#FF8B2E" fontFamily="Inter,sans-serif" fontWeight="700"
           letterSpacing="0.07em" opacity="0">
           {"POST"}
           <animate attributeName="opacity"
@@ -4407,7 +4412,7 @@ function XsAndOsAnimation() {
 
         {/* ── DEFENSE (O's — blue) ─────────────────────────────── */}
         {/* DL1 — rushes into blockers at snap */}
-        <circle r={8} fill="#070709" stroke={O_COLOR} strokeWidth="2">
+        <circle r={8} fill="#0B2414" stroke={O_COLOR} strokeWidth="2">
           <animate attributeName="cx" values="68;68;68;68;68"
             keyTimes={DL_KT} dur={DUR} repeatCount="indefinite"/>
           <animate attributeName="cy" values="78;78;97;97;78"
@@ -4415,7 +4420,7 @@ function XsAndOsAnimation() {
             calcMode="spline" keySplines={DL_KS}/>
         </circle>
         {/* DL2 — rushes into blockers */}
-        <circle r={8} fill="#070709" stroke={O_COLOR} strokeWidth="2">
+        <circle r={8} fill="#0B2414" stroke={O_COLOR} strokeWidth="2">
           <animate attributeName="cx" values="98;98;98;98;98"
             keyTimes={DL_KT} dur={DUR} repeatCount="indefinite"/>
           <animate attributeName="cy" values="76;76;97;97;76"
@@ -4423,7 +4428,7 @@ function XsAndOsAnimation() {
             calcMode="spline" keySplines={DL_KS}/>
         </circle>
         {/* DL3 — rushes into blockers */}
-        <circle r={8} fill="#070709" stroke={O_COLOR} strokeWidth="2">
+        <circle r={8} fill="#0B2414" stroke={O_COLOR} strokeWidth="2">
           <animate attributeName="cx" values="128;128;128;128;128"
             keyTimes={DL_KT} dur={DUR} repeatCount="indefinite"/>
           <animate attributeName="cy" values="78;78;97;97;78"
@@ -4437,7 +4442,7 @@ function XsAndOsAnimation() {
             values="174,78; 174,78; 173,52; 160,36; 160,36; 174,78"
             keyTimes={KT6} dur={DUR} repeatCount="indefinite"
             calcMode="spline" keySplines={KS5}/>
-          <circle r={8} fill="#070709" stroke={O_COLOR} strokeWidth="2"/>
+          <circle r={8} fill="#0B2414" stroke={O_COLOR} strokeWidth="2"/>
         </g>
 
         {/* ── OFFENSE (X's — white) ─────────────────────────── */}
@@ -4518,7 +4523,7 @@ function StreakCard() {
         display:"flex", alignItems:"center", justifyContent:"center",
         flexShrink:0,
       }}>
-        <FlameIcon size={22} color={hasStreak ? (isDark ? "#ff9366" : STEEP.rust) : T.textFaint} />
+        <FlameIcon size={22} color={hasStreak ? (isDark ? STEEP.orange : STEEP.rust) : T.textFaint} />
       </div>
       <div style={{ flex:1, minWidth:0 }}>
         <div style={{ display:"flex", alignItems:"baseline", gap:6 }}>
@@ -4643,7 +4648,7 @@ function MilestoneModal({ count, onClose }: { count:number; onClose:()=>void }) 
             <div style={{
               background:"#f6f0e8", borderRadius:12, padding:"10px 14px",
               display:"flex", alignItems:"center", gap:8, marginBottom:20,
-              border:"1px solid rgba(93,42,26,0.1)",
+              border:"1px solid rgba(184,68,0,0.1)",
             }}>
               <span style={{ fontSize:16 }}>❄️</span>
               <span style={{ fontSize:12.5, color:STEEP.ink,
@@ -4943,7 +4948,7 @@ function ShareCardModal({ play, onClose }: {
           aspectRatio:"4/5", width:"100%", maxHeight:420,
           background: STEEP.fog,
           borderRadius:18, overflow:"hidden", position:"relative",
-          border:`1px solid rgba(167,170,175,0.25)`,
+          border:`1px solid rgba(143,168,152,0.25)`,
           marginBottom:16,
         }}>
           {/* Apricot washes */}
@@ -5030,7 +5035,7 @@ function ShareCardModal({ play, onClose }: {
             disabled={busy}
             style={{
               width:52, background:STEEP.fog, borderRadius:14,
-              padding:"14px 0", border:`1px solid rgba(167,170,175,0.35)`,
+              padding:"14px 0", border:`1px solid rgba(143,168,152,0.35)`,
               cursor: busy ? "default" : "pointer", opacity: busy ? 0.5 : 1,
               display:"flex", alignItems:"center", justifyContent:"center",
             }}>
@@ -5067,7 +5072,7 @@ function GlowButton({ label, onPress, accent = false, disabled = false }:
       onClick={disabled ? undefined : onPress}
       onKeyDown={e => { if (!disabled && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onPress(); } }}
       style={{
-        background: disabled ? STEEP.dove : STEEP.ink,
+        background: disabled ? STEEP.dove : STEEP.orange,
         borderRadius:999,
         padding:"15px 0",
         textAlign:"center",
@@ -5075,7 +5080,7 @@ function GlowButton({ label, onPress, accent = false, disabled = false }:
         boxShadow: disabled ? "none" : STEEP.cardShadow,
         opacity: disabled ? 0.55 : 1,
       }}>
-      <span style={{ fontSize:16, fontWeight:500, color:"#fff",
+      <span style={{ fontSize:16, fontWeight:600, color: disabled ? "#fff" : STEEP.turf,
         letterSpacing:"-0.009em" }}>{label}</span>
     </div>
   );
@@ -5133,7 +5138,7 @@ function OnboardingOption({
       style={{
         width:"100%", textAlign:"left",
         background: selected ? STEEP.apricotWash : STEEP.white,
-        border:`1.5px solid ${selected ? STEEP.rust : "rgba(167,170,175,0.35)"}`,
+        border:`1.5px solid ${selected ? STEEP.rust : "rgba(143,168,152,0.35)"}`,
         borderRadius:16, padding:"16px 18px",
         cursor:"pointer", transition:"border-color .15s, background .15s",
         display:"flex", alignItems:"flex-start", justifyContent:"space-between", gap:14,
@@ -5236,7 +5241,7 @@ function BuildingPlaybookStep({ onDone, userType }:
         <svg width="120" height="120" viewBox="0 0 120 120"
           style={{ transform:"rotate(-90deg)" }}>
           <circle cx="60" cy="60" r="52" fill="none"
-            stroke="rgba(167,170,175,0.25)" strokeWidth="4"/>
+            stroke="rgba(143,168,152,0.25)" strokeWidth="4"/>
           <circle cx="60" cy="60" r="52" fill="none"
             stroke={STEEP.rust} strokeWidth="4" strokeLinecap="round"
             strokeDasharray={`${2 * Math.PI * 52}`}
@@ -5367,7 +5372,7 @@ function PaywallPlanCard({
       style={{
         textAlign:"left", cursor:"pointer", width:"100%",
         background: selected ? STEEP.apricotWash : STEEP.white,
-        border:`1.5px solid ${selected ? STEEP.rust : "rgba(167,170,175,0.35)"}`,
+        border:`1.5px solid ${selected ? STEEP.rust : "rgba(143,168,152,0.35)"}`,
         borderRadius:20, padding:"16px 18px", position:"relative",
         transition:"border-color .15s, background .15s",
       }}>
@@ -5639,7 +5644,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
             {/* Social proof */}
             <div style={{
               background: STEEP.white,
-              border:`1px solid rgba(167,170,175,0.25)`,
+              border:`1px solid rgba(143,168,152,0.25)`,
               borderRadius:14, padding:"12px 14px",
               display:"flex", alignItems:"center", gap:10, marginBottom:4,
             }}>
@@ -5739,7 +5744,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
       {!hideTopBar && (
         <div style={{ flexShrink:0,
           padding:`16px ${OB_PAD}px calc(24px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))`,
-          borderTop:`1px solid rgba(167,170,175,0.18)`,
+          borderTop:`1px solid rgba(143,168,152,0.18)`,
           background: STEEP.white }}>
           <GlowButton label={continueLabel} onPress={goNext} disabled={!canContinue} />
           {step === "paywall" && answers.plan !== "free" && (
@@ -5971,7 +5976,7 @@ function SharedClipIntakeOverlay({
       </div>
 
       <div style={{
-        background:"linear-gradient(180deg, rgba(0,0,0,0.2), #0d0d0f 30%)",
+        background:"linear-gradient(180deg, rgba(0,0,0,0.2), #0B2414 30%)",
         padding:"18px 18px calc(22px + env(safe-area-inset-bottom))",
       }}>
         <div style={{ fontSize:20, fontWeight:600, color:"#fff", marginBottom:6,
@@ -6286,13 +6291,17 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
   return (
     <div style={{
       height:"100%", display:"flex", flexDirection:"column",
-      background: STEEP.white,
+      // Turf hero: matches the native launch splash, which fades into this screen.
+      background: `linear-gradient(180deg, ${STEEP.field} 0%, #134D2A 45%, ${STEEP.turf} 100%)`,
       position:"relative", overflow:"hidden",
     }}>
-      {/* Warm glow — hero context only */}
+      {/* Chalk yard lines */}
+      <div style={{ position:"absolute", inset:0, pointerEvents:"none",
+        backgroundImage:"repeating-linear-gradient(180deg, transparent 0, transparent 87px, rgba(255,255,255,0.07) 87px, rgba(255,255,255,0.07) 89px)" }} />
+      {/* Orange glow — hero context only */}
       <div style={{ position:"absolute", top:-80, left:"50%", transform:"translateX(-50%)",
         width:300, height:300, borderRadius:"50%",
-        background:`radial-gradient(circle, ${STEEP.apricotWash} 0%, transparent 70%)`,
+        background:`radial-gradient(circle, rgba(255,139,46,0.28) 0%, transparent 70%)`,
         opacity:0.8, pointerEvents:"none" }} />
 
       {/* Center: Playbook + tagline */}
@@ -6300,14 +6309,14 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
         alignItems:"center", justifyContent:"center", textAlign:"center",
         padding:"0 28px" }}>
 
-        <div style={{ fontSize:44, fontWeight:400, color:STEEP.ink,
+        <div style={{ fontSize:44, fontWeight:400, color:STEEP.white,
           fontFamily:STEEP.serif,
           letterSpacing:"-0.66px", lineHeight:1.1,
           marginBottom:16 }}>
           PlaySave
         </div>
 
-        <div style={{ fontSize:16, color:STEEP.ash, lineHeight:1.5,
+        <div style={{ fontSize:16, color:"rgba(255,255,255,0.78)", lineHeight:1.5,
           maxWidth:240, letterSpacing:"-0.009em" }}>
           Gameplanning, made smarter.
         </div>
@@ -6320,11 +6329,11 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
         <GlowButton label="Get Started" onPress={() => setPhase("onboarding")} />
 
         <div style={{ textAlign:"center" }}>
-          <span style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em" }}>
+          <span style={{ fontSize:14, color:"rgba(255,255,255,0.72)", letterSpacing:"-0.009em" }}>
             Already have an account?{" "}
           </span>
           <span onClick={() => setSheet("open")}
-            style={{ fontSize:14, color:STEEP.ink,
+            style={{ fontSize:14, color:STEEP.orange,
               fontWeight:500, cursor:"pointer", letterSpacing:"-0.009em" }}>
             Sign In
           </span>
@@ -6564,7 +6573,7 @@ export default function App() {
             liked: false,
             views: 0,
             addedAt: new Date(row.created_at),
-            gradient: ["#1a2440", "#0d0d0f"],
+            gradient: ["#174A2A", "#0B2414"],
             ...(row.thumbnail_url ? { thumbnailUrl: row.thumbnail_url } : {}),
           } as UserPlayItem);
         }
@@ -6604,7 +6613,7 @@ export default function App() {
       liked: false,
       views: 0,
       addedAt: new Date(r.created_at),
-      gradient: ["#1a2440", "#0d0d0f"],
+      gradient: ["#174A2A", "#0B2414"],
       ...(r.thumbnail_url ? { thumbnailUrl: r.thumbnail_url } : {}),
     } as UserPlayItem)));
   };
