@@ -4917,7 +4917,12 @@ function GlowButton({ label, onPress, accent = false, disabled = false }:
   { label:string; onPress:()=>void; accent?:boolean; disabled?:boolean }) {
   return (
     <div
+      role="button"
+      aria-label={label}
+      aria-disabled={disabled || undefined}
+      tabIndex={disabled ? -1 : 0}
       onClick={disabled ? undefined : onPress}
+      onKeyDown={e => { if (!disabled && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onPress(); } }}
       style={{
         background: disabled ? STEEP.dove : STEEP.ink,
         borderRadius:999,
@@ -6258,6 +6263,7 @@ function TabBar({ active, onTab }: { active:string; onTab:(t:string)=>void }) {
           const isActive = active === id;
           return (
             <button key={id} onClick={() => onTab(id)}
+              aria-label={label} aria-current={isActive ? "page" : undefined}
               style={{
                 display:"flex", alignItems:"center",
                 gap: isActive ? 6 : 0,
