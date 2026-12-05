@@ -240,7 +240,7 @@ struct PBButtonStyle: ButtonStyle {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 52)
-        .background(Color.pbGreen.opacity(configuration.isPressed ? 0.8 : 1))
+        .background(Color.pbAccent.opacity(configuration.isPressed ? 0.8 : 1))
         .clipShape(RoundedRectangle(cornerRadius: Radius.md))
         .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
@@ -250,10 +250,10 @@ struct SecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.pbHeadline)
-            .foregroundStyle(Color.pbGreen)
+            .foregroundStyle(Color.pbAccent)
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .background(Color.pbGreen.opacity(0.12))
+            .background(Color.pbAccent.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: Radius.md))
             .opacity(configuration.isPressed ? 0.7 : 1)
     }

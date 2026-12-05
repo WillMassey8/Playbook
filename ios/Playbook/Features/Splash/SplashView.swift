@@ -204,17 +204,25 @@ struct SplashView: View {
                 .trim(from: 0, to: routeProgress)
                 .stroke(routeOrange, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
                 .shadow(color: routeOrange.opacity(0.6), radius: 6)
-            Path { p in
-                p.move(to: CGPoint(x: 0, y: 0))
-                p.addLine(to: CGPoint(x: -22, y: -13))
-                p.addLine(to: CGPoint(x: -22, y: 13))
-                p.closeSubpath()
-            }
-            .fill(routeOrange)
-            .rotationEffect(angle)
-            .position(pts[2])
-            .scaleEffect(arrowVisible ? 1 : 0.001, anchor: .center)
-            .opacity(arrowVisible ? 1 : 0)
+            ArrowHead()
+                .fill(routeOrange)
+                .frame(width: 26, height: 30)
+                .rotationEffect(angle)
+                .scaleEffect(arrowVisible ? 1 : 0.001, anchor: .center)
+                .opacity(arrowVisible ? 1 : 0)
+                .position(x: pts[2].x, y: pts[2].y)
+        }
+    }
+
+    /// Triangle pointing right (+x), so rotation by the segment angle aims it along the route.
+    private struct ArrowHead: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: rect.maxX, y: rect.midY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            p.closeSubpath()
+            return p
         }
     }
 
