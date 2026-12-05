@@ -276,7 +276,12 @@ struct SplashView: View {
             withAnimation(.easeOut(duration: 0.12)) { logoOpacity = 0; wordmarkOpacity = 0 }
         }
 
-        after(2.08) { finish() }
+        // 2.05: fade the field off so the landing is fully visible, then dismiss
+        after(2.05) {
+            withAnimation(.easeOut(duration: 0.18)) { fadeOut = true }
+        }
+
+        after(2.28) { finish() }
     }
 
     private func runReducedMotion() {
