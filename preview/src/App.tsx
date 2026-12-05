@@ -5978,6 +5978,7 @@ function SharedClipIntakeOverlay({
             </button>
           </div>
         ) : (
+        <>
         <button onClick={save} disabled={!canSave || saving}
           style={{
             width:"100%", padding:"15px", borderRadius:999, border:"none",
@@ -5987,6 +5988,15 @@ function SharedClipIntakeOverlay({
           }}>
           {saving ? "Saving…" : "Save to Playbook"}
         </button>
+        {/* Way out: the overlay hides the tab bar, so without this a coach who
+            declined the paywall (or just wanted to look later) was stuck. The
+            clip stays in the feed as "New shared clip" to file later. */}
+        <button onClick={onSkip} disabled={saving}
+          style={{ width:"100%", padding:"12px 0 0", border:"none", background:"none",
+            color:"rgba(255,255,255,0.6)", fontSize:14, fontWeight:500, cursor:"pointer" }}>
+          Not now
+        </button>
+        </>
         )}
       </div>
     </div>
