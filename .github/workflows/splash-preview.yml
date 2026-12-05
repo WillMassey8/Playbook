@@ -21,6 +21,9 @@ jobs:
 
       - name: List Xcode versions and simulators
         run: |
+          # Prefer newest installed Xcode 26.x so simulator runtime matches SDK
+          X=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | grep -v '\.[0-9]*\.[0-9]*\.app' | sort -V | tail -1 || true)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
           sw_vers
           ls /Applications | grep -i xcode || true
           xcodebuild -version

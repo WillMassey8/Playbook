@@ -147,8 +147,3 @@ struct SplashView: View {
 #Preview("Splash Animation") {
     SplashView(onComplete: {})
 }
-
-#Preview("Reduced Motion") {
-    SplashView(onComplete: {})
-        .environment(\.accessibilityReduceMotion, true)
-}
