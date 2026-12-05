@@ -5353,6 +5353,7 @@ function PaywallPlanCard({
 
 function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()=>void }) {
   const [stepIdx, setStepIdx] = useState(0);
+  const [purchasing, setPurchasing] = useState(false);
   const [answers, setAnswers] = useState<OnboardingAnswers>({
     userType: null, level: null, staff: null,
     pain: null, volume: null,
@@ -5369,6 +5370,9 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
       // Paid plan on a real device → trigger the native Apple purchase and wait
       // for the result before advancing. Free plan / browser preview → proceed.
       if (answers.plan !== "free" && NativeBridge.available) {
+        // One App Store sheet at a time — repeat taps used to queue extra purchases.
+        if (purchasing) return;
+        setPurchasing(true);
         NativeBridge.purchase(answers.plan);
         return;
       }
@@ -5383,6 +5387,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
   // Advance once a native purchase (or restore) succeeds.
   useEffect(() => {
     const onResult = (e: Event) => {
+      setPurchasing(false);
       if ((e as CustomEvent).detail?.success) onComplete();
     };
     window.addEventListener("pb-purchase-result", onResult as EventListener);
@@ -5418,14 +5423,16 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
     if (step === "preview") return "See your plan";
     if (step === "paywall") {
       if (answers.plan === "free") return "Continue for free";
-      return "Get Unlimited";
+      return purchasing ? "Opening App Store…" : "Get Unlimited";
     }
     return "Continue";
   })();
 
 
   // Total steps shown to user = real steps - 1 (building screen hidden from count)
-  const displaySteps = steps.filter(s => s !== "building");
+  // Before "coach or fan" is answered, show the full coach path — the bare
+  // ["who"] list made the first screen read "1/1".
+  const displaySteps = (answers.userType ? steps : onboardingSteps("coach")).filter(s => s !== "building");
   const displayIdx = Math.min(displaySteps.length - 1,
     steps.slice(0, stepIdx + 1).filter(s => s !== "building").length - 1);
 
