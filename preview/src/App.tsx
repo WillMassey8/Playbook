@@ -2037,13 +2037,24 @@ function FeedScreen() {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    let height = el.clientHeight;
     const onScroll = () => {
-      if (!el.clientHeight) return;
+      // Mid-rotation the page height changes before scrollTop does; ignore
+      // those frames so the active clip isn't recomputed from a stale offset.
+      if (!el.clientHeight || el.clientHeight !== height) return;
       const idx = Math.round(el.scrollTop / el.clientHeight);
       setActiveIdx(Math.max(0, idx));
     };
+    // Rotating the phone (or any resize) left the feed parked between two
+    // clips. Re-snap to the clip that was playing.
+    const ro = new ResizeObserver(() => {
+      if (!el.clientHeight || el.clientHeight === height) return;
+      height = el.clientHeight;
+      el.scrollTop = activeIdxRef.current * height;
+    });
+    ro.observe(el);
     el.addEventListener("scroll", onScroll, { passive:true });
-    return () => el.removeEventListener("scroll", onScroll);
+    return () => { el.removeEventListener("scroll", onScroll); ro.disconnect(); };
   }, [feedOrder.length]);
 
   // ── Pull-to-refresh touch handlers ───────────────────────────────────────
