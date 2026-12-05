@@ -2186,7 +2186,7 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
           letterSpacing:"-0.03em", lineHeight:1.1, marginBottom:6 }}>Playbook</div>
         <div style={{ fontSize:13, color:T.textFaint,
           letterSpacing:"-0.009em", fontVariantNumeric:"tabular-nums" }}>
-          {totalClips} clips
+          {totalClips} clip{totalClips !== 1 ? "s" : ""}
           <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
           <span style={{ color:T.accent }}>{totalSaved} saved</span>
         </div>
