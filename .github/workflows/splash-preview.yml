@@ -12,115 +12,109 @@ concurrency:
 
 jobs:
   record-splash:
-    runs-on: macos-14
-    timeout-minutes: 30
-    
+    runs-on: macos-15
+    timeout-minutes: 40
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select Xcode
+      - name: List Xcode versions and simulators
         run: |
-          sudo xcode-select -s /Applications/Xcode_16.1.app/Contents/Developer
+          sw_vers
+          ls /Applications | grep -i xcode || true
           xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Xcode Project
+      - name: Create Info.plist from example (gitignored; publishable keys only)
         working-directory: ios
-        run: xcodegen generate
+        run: cp Playbook/Info.plist.example Playbook/Info.plist
 
-      - name: Resolve Swift Packages
-        working-directory: ios
+      - name: Pick simulator
+        id: sim
         run: |
-          xcodebuild -resolvePackageDependencies \
-            -project Playbook.xcodeproj \
-            -scheme Playbook \
-            -clonedSourcePackagesDirPath ../DerivedData/SourcePackages
+          # Pick the first available iPhone (prefer a "Pro" model) on the newest iOS runtime.
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, subprocess
+          d = json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","-j"]))["devices"]
+          def ver(k):
+              try: return tuple(int(x) for x in k.split("iOS-")[1].split("-"))
+              except Exception: return (0,)
+          best=None
+          for rt in sorted([k for k in d if "iOS" in k], key=ver, reverse=True):
+              phones=[x for x in d[rt] if x["name"].startswith("iPhone")]
+              pro=[x for x in phones if "Pro" in x["name"] and "Max" not in x["name"]]
+              pick=(pro or phones or [None])[0]
+              if pick: best=pick; break
+          assert best, "no iPhone simulator found"
+          print(f"udid={best['udid']}")
+          print(f"name={best['name']}")
+          PY
+          cat "$GITHUB_OUTPUT"
 
       - name: Build for Simulator
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild build \
             -project Playbook.xcodeproj \
             -scheme Playbook \
             -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
             -configuration Debug \
             -derivedDataPath ../DerivedData \
-            -clonedSourcePackagesDirPath ../DerivedData/SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
-            2>&1 | tee build.log
+            2>&1 | tee ../build.log
 
-      - name: Upload Build Logs on Failure
+      - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-logs
-          path: ios/build.log
+          path: build.log
 
-      - name: Find Built App
-        id: find-app
-        working-directory: ios
+      - name: Boot simulator
         run: |
-          APP_PATH=$(find ../DerivedData/Build/Products/Debug-iphonesimulator -name "*.app" -type d | head -1)
-          echo "app_path=$APP_PATH" >> $GITHUB_OUTPUT
-          echo "Found app at: $APP_PATH"
-
-      - name: Boot Simulator
-        run: |
-          # List available simulators
-          xcrun simctl list devices available
-          
-          # Boot iPhone 16 Pro
-          DEVICE_ID=$(xcrun simctl list devices available | grep "iPhone 16 Pro" | head -1 | grep -oE '[A-F0-9-]{36}')
-          if [ -z "$DEVICE_ID" ]; then
-            # Fallback to iPhone 15 Pro if 16 Pro not available
-            DEVICE_ID=$(xcrun simctl list devices available | grep "iPhone 15 Pro" | head -1 | grep -oE '[A-F0-9-]{36}')
-          fi
-          echo "Booting device: $DEVICE_ID"
-          xcrun simctl boot "$DEVICE_ID" || true
-          
-          # Wait for simulator to be ready
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
           sleep 5
-          
-          # Open Simulator app
-          open -a Simulator
-          sleep 3
 
-      - name: Install and Record Splash
+      - name: Install, record and launch
         run: |
-          APP_PATH="${{ steps.find-app.outputs.app_path }}"
-          
-          # Install app
+          APP_PATH=$(find DerivedData/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" -type d | head -1)
+          echo "App: $APP_PATH"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
+          echo "Bundle id: $BUNDLE_ID"
           xcrun simctl install booted "$APP_PATH"
-          
-          # Start recording in background
-          xcrun simctl io booted recordVideo --codec h264 splash-recording.mp4 &
+          xcrun simctl terminate booted "$BUNDLE_ID" || true
+          xcrun simctl io booted recordVideo --codec h264 --force splash-preview.mp4 > record.log 2>&1 &
           RECORD_PID=$!
-          
-          # Give recorder time to start
-          sleep 1
-          
-          # Launch app (splash plays on cold launch)
-          xcrun simctl launch booted com.playbook.app
-          
-          # Wait for splash animation + a bit more
-          sleep 6
-          
-          # Stop recording
-          kill -INT $RECORD_PID || true
           sleep 2
-          
-          # Verify recording exists
-          ls -la splash-recording.mp4
+          xcrun simctl launch booted "$BUNDLE_ID"
+          sleep 6
+          kill -INT $RECORD_PID || true
+          wait $RECORD_PID || true
+          sleep 2
+          ls -la splash-preview.mp4
+          cat record.log || true
 
-      - name: Upload Splash Video
+      - name: Upload splash video
         uses: actions/upload-artifact@v4
         with:
           name: splash-preview
-          path: splash-recording.mp4
+          path: splash-preview.mp4
           retention-days: 30
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-logs
+          path: |
+            record.log
+            build.log
+          if-no-files-found: ignore
