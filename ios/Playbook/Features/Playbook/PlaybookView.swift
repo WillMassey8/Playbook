@@ -104,14 +104,14 @@ struct CategoryRow: View {
                 HStack(spacing: Spacing.xs) {
                     Text("\(playCount) clip\(playCount == 1 ? "" : "s")")
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(.white.opacity(0.7))
 
                     if !children.isEmpty {
                         Text("·")
-                            .foregroundStyle(.white.opacity(0.3))
+                            .foregroundStyle(.white.opacity(0.7))
                         Text("\(children.count) sub\(children.count == 1 ? "category" : "categories")")
                             .font(.pbCaption)
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(.white.opacity(0.7))
                     }
                 }
             }
@@ -137,7 +137,7 @@ struct CategoryRow: View {
 
             Image(systemName: "chevron.right")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.3))
+                .foregroundStyle(.white.opacity(0.7))
         }
         .padding(Spacing.md)
         .background(Color.pbCard)
@@ -233,7 +233,7 @@ struct CategoryDetailView: View {
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
             .font(.pbHeadline)
-            .foregroundStyle(.white.opacity(0.55))
+            .foregroundStyle(.white.opacity(0.7))
             .padding(.horizontal, Spacing.md)
     }
 
@@ -248,10 +248,10 @@ struct CategoryDetailView: View {
             Spacer()
             Text("\(vm.playCount(for: child))")
                 .font(.pbCaption)
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.7))
             Image(systemName: "chevron.right")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.3))
+                .foregroundStyle(.white.opacity(0.7))
         }
         .padding(.horizontal, Spacing.md)
         .padding(.vertical, 14)
@@ -267,7 +267,7 @@ struct CategoryDetailView: View {
                 .foregroundStyle(category.accentColor.opacity(0.5))
             Text("No clips in \(category.name) yet")
                 .font(.pbCallout)
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.7))
         }
         .frame(maxWidth: .infinity)
         .padding(.top, Spacing.xxl)

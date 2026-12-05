@@ -5,7 +5,7 @@ struct PlaybookApp: App {
     @StateObject private var supabase = SupabaseService.shared
     @State private var pendingSharedURLs: [URL] = []
     @State private var showAddClip = false
-    @State private var showSplash = true
+    @State private var showSplash = !DebugPreview.skipSplash
     
     @AppStorage("hasLaunchedBefore") private var hasLaunchedBefore = false
 
@@ -64,7 +64,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Group {
-                if supabase.session == nil {
+                if supabase.session == nil && !DebugPreview.mainTabs {
                     AuthLandingView()
                 } else {
                     MainTabView(showAddClip: $showAddClip)
@@ -95,25 +95,44 @@ struct RootView: View {
 
 // MARK: - Main tab view
 
+/// Launch-argument hooks used only by CI screenshot runs (compiled out of Release builds).
+enum DebugPreview {
+    #if DEBUG
+    static var mainTabs: Bool { UserDefaults.standard.bool(forKey: "previewMainTabs") }
+    static var tab: Int { UserDefaults.standard.integer(forKey: "previewTab") }
+    static var phase: String? { UserDefaults.standard.string(forKey: "previewPhase") }
+    static var skipSplash: Bool { UserDefaults.standard.bool(forKey: "previewSkipSplash") }
+    #else
+    static var mainTabs: Bool { false }
+    static var tab: Int { 0 }
+    static var phase: String? { nil }
+    static var skipSplash: Bool { false }
+    #endif
+}
+
 struct MainTabView: View {
     @Binding var showAddClip: Bool
+    @State private var selection = DebugPreview.tab
 
     var body: some View {
-        TabView {
+        TabView(selection: $selection) {
             HomeView(showAdd: $showAddClip)
                 .tabItem {
                     Label("Home", systemImage: "house.fill")
                 }
+                .tag(0)
 
             PlaybookView()
                 .tabItem {
                     Label("Playbook", systemImage: "book.pages.fill")
                 }
+                .tag(1)
 
             ProfileView()
                 .tabItem {
                     Label("Profile", systemImage: "person.fill")
                 }
+                .tag(2)
         }
         .tint(Color.pbAccent)
         .sheet(isPresented: $showAddClip) {

@@ -25,7 +25,7 @@ struct AuthView: View {
                                     Text("Back")
                                 }
                                 .font(.pbCallout)
-                                .foregroundStyle(.white.opacity(0.5))
+                                .foregroundStyle(.white.opacity(0.7))
                             }
                             .buttonStyle(.plain)
                             Spacer()
@@ -49,7 +49,7 @@ struct AuthView: View {
                              ? "Create your account to start your trial"
                              : "Your football film library")
                             .font(.pbCallout)
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(.white.opacity(0.7))
                     }
                     .padding(.top, Spacing.xxl)
                     .padding(.bottom, Spacing.xl)
@@ -151,7 +151,7 @@ struct AuthView: View {
                     if vm.mode == .signUp {
                         Text("A confirmation email may be sent if required by your auth settings.")
                             .font(.pbCaption)
-                            .foregroundStyle(.white.opacity(0.4))
+                            .foregroundStyle(.white.opacity(0.7))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, Spacing.xl)
                             .padding(.top, Spacing.md)

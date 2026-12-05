@@ -199,7 +199,7 @@ struct ProfileView: View {
             }
             Text(plan.displayName)
                 .font(.pbCallout)
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.7))
         }
         .padding(.top, Spacing.xxl)
     }
@@ -217,7 +217,7 @@ struct ProfileView: View {
                          ? "Personal playbook"
                          : "Free tier")
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
                 Spacer()
                 Text(plan.priceLabel)
@@ -230,12 +230,12 @@ struct ProfileView: View {
 
             Text("\(clipsUsed) of \(plan.clipLimit) clips")
                 .font(.pbCaption)
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.7))
 
             if plan == .free {
                 Text("Upgrade to Individual or Team anytime.")
                     .font(.pbCaption)
-                    .foregroundStyle(.white.opacity(0.35))
+                    .foregroundStyle(.white.opacity(0.7))
             }
         }
         .padding(Spacing.md)
@@ -250,7 +250,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title.uppercased())
                 .font(.pbCaption)
-                .foregroundStyle(.white.opacity(0.35))
+                .foregroundStyle(.white.opacity(0.7))
                 .padding(.horizontal, Spacing.md)
                 .padding(.bottom, Spacing.xs)
 
@@ -285,7 +285,7 @@ struct ProfileView: View {
                         .foregroundStyle(.white)
                     Text(subtitle)
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
 
                 Spacer()
@@ -293,7 +293,7 @@ struct ProfileView: View {
                 if showChevron {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.25))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
             }
             .padding()

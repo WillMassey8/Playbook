@@ -20,7 +20,7 @@ struct HowToShareView: View {
 
                     Text("Share from X, TikTok, Instagram, or Facebook — Playbook saves it instantly. Categorize when you’re back in the app.")
                         .font(.pbCallout)
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(0.7))
 
                     VStack(spacing: Spacing.sm) {
                         ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
@@ -35,7 +35,7 @@ struct HowToShareView: View {
                                         .foregroundStyle(.white)
                                     Text(step.detail)
                                         .font(.pbCallout)
-                                        .foregroundStyle(.white.opacity(0.5))
+                                        .foregroundStyle(.white.opacity(0.7))
                                 }
                             }
                             .padding(Spacing.md)

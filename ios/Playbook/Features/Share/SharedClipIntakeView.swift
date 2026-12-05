@@ -48,7 +48,7 @@ struct SharedClipIntakeView: View {
 
                     Text(sourceURL.host ?? "Shared clip")
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(1)
 
                     ScrollView(.horizontal, showsIndicators: false) {

@@ -18,7 +18,7 @@ struct PlayReelView: View {
 
             if plays.isEmpty {
                 Text("No clips to show")
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.7))
             } else {
                 reelPager
             }
@@ -148,7 +148,7 @@ struct PlayReelView: View {
 
                     Text(play.createdAt, style: .relative)
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
             }
             .padding(.horizontal, Spacing.md)

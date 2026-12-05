@@ -89,26 +89,58 @@ jobs:
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
           sleep 5
 
-      - name: Install, record and launch
+      - name: Install, record splash and capture theme screenshots
         run: |
           APP_PATH=$(find DerivedData/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" -type d | head -1)
-          echo "App: $APP_PATH"
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
-          echo "Bundle id: $BUNDLE_ID"
-          # Share extension fails to install unsigned ("Invalid placeholder attributes"); not needed for splash
+          echo "App: $APP_PATH  Bundle id: $BUNDLE_ID"
+          # Share extension fails to install unsigned ("Invalid placeholder attributes"); not needed here
           rm -rf "$APP_PATH/PlugIns"
           xcrun simctl install booted "$APP_PATH"
-          xcrun simctl terminate booted "$BUNDLE_ID" || true
+          xcrun simctl ui booted appearance dark || true
+          xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          mkdir -p theme
+
+          # --- Splash video: start recorder, wait until it is really recording, then cold launch twice
           xcrun simctl io booted recordVideo --codec h264 --force splash-preview.mp4 > record.log 2>&1 &
           RECORD_PID=$!
-          sleep 2
-          xcrun simctl launch booted "$BUNDLE_ID"
-          sleep 6
+          sleep 4
+          for i in 1 2; do
+            xcrun simctl terminate booted "$BUNDLE_ID" || true
+            sleep 1
+            xcrun simctl launch booted "$BUNDLE_ID"
+            sleep 4
+          done
           kill -INT $RECORD_PID || true
           wait $RECORD_PID || true
           sleep 2
           ls -la splash-preview.mp4
           cat record.log || true
+
+          # --- Theme screenshots (DEBUG-only launch args; splash skipped)
+          shot() { # name, args...
+            name=$1; shift
+            xcrun simctl terminate booted "$BUNDLE_ID" || true
+            sleep 1
+            xcrun simctl launch booted "$BUNDLE_ID" -previewSkipSplash YES "$@"
+            sleep 5
+            xcrun simctl io booted screenshot "theme/$name.png"
+          }
+          shot 01-landing
+          shot 02-onboarding -previewPhase onboarding
+          shot 03-signin -previewPhase signIn
+          shot 04-home -previewMainTabs YES -previewTab 0
+          shot 05-playbook -previewMainTabs YES -previewTab 1
+          shot 06-profile -previewMainTabs YES -previewTab 2
+          ls -la theme
+
+      - name: Upload theme screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-screenshots
+          path: theme
+          if-no-files-found: ignore
 
       - name: Upload splash video
         uses: actions/upload-artifact@v4

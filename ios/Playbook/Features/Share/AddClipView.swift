@@ -85,7 +85,7 @@ struct AddClipView: View {
                 if !vm.urlText.isEmpty {
                     Button { vm.urlText = "" } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.white.opacity(0.3))
+                            .foregroundStyle(.white.opacity(0.7))
                     }
                 }
             }
@@ -100,7 +100,7 @@ struct AddClipView: View {
                         .foregroundStyle(Color.pbAccent)
                     Text(hint)
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -120,7 +120,7 @@ struct AddClipView: View {
                     ProgressView().tint(Color.pbAccent)
                     Text("Loading categories…")
                         .font(.pbCallout)
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)

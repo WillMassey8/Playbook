@@ -43,7 +43,7 @@ struct HomeView: View {
                     .foregroundStyle(.white)
                 Text("Your film library")
                     .font(.pbCallout)
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.white.opacity(0.7))
             }
             Spacer()
             Button {
@@ -144,7 +144,7 @@ struct HomeView: View {
                 .foregroundStyle(.white)
             Text("Share a play from Twitter/X or Instagram,\nor tap + to paste a link.")
                 .font(.pbCallout)
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
             Button("Add a Clip") { showAdd = true }
                 .buttonStyle(PBButtonStyle())

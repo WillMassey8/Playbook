@@ -7,7 +7,13 @@ enum UnauthPhase {
 }
 
 struct AuthLandingView: View {
-    @State private var phase: UnauthPhase = .landing
+    @State private var phase: UnauthPhase = {
+        switch DebugPreview.phase {
+        case "onboarding": return .onboarding
+        case "signIn": return .signIn
+        default: return .landing
+        }
+    }()
 
     var body: some View {
         Group {
@@ -47,7 +53,7 @@ struct AuthLandingView: View {
 
                     Text("Gameplanning, made smarter.")
                         .font(.pbCallout)
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(0.7))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, Spacing.xl)
                 }
@@ -67,7 +73,7 @@ struct AuthLandingView: View {
 
                     Text("Onboarding → Sign in with Apple → your playbook.")
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.35))
+                        .foregroundStyle(.white.opacity(0.7))
                         .multilineTextAlignment(.center)
                 }
                 .padding(.horizontal, Spacing.lg)
