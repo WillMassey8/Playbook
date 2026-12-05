@@ -95,6 +95,8 @@ jobs:
           echo "App: $APP_PATH"
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
           echo "Bundle id: $BUNDLE_ID"
+          # Share extension fails to install unsigned ("Invalid placeholder attributes"); not needed for splash
+          rm -rf "$APP_PATH/PlugIns"
           xcrun simctl install booted "$APP_PATH"
           xcrun simctl terminate booted "$BUNDLE_ID" || true
           xcrun simctl io booted recordVideo --codec h264 --force splash-preview.mp4 > record.log 2>&1 &
