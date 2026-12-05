@@ -313,7 +313,16 @@ enum SplashRenderer {
                      handoffAt: Double, reduceMotion: Bool) {
         let alpha = 1 - SplashEase.out3((t - handoffAt) / SplashTiming.fade(reduceMotion))
         guard alpha > 0 else { return }
+        // Fade the splash as ONE layer, so during the hand-off the white wordmark stays
+        // white (per-shape opacity would let the green show through the letters).
         ctx.opacity = alpha
+        ctx.drawLayer { layer in
+            drawContent(&layer, size: size, geo: geo, t: t, reduceMotion: reduceMotion)
+        }
+    }
+
+    private static func drawContent(_ ctx: inout GraphicsContext, size: CGSize, geo: SplashGeometry,
+                                    t: Double, reduceMotion: Bool) {
         let rect = CGRect(origin: .zero, size: size)
 
         // Background: launch colour -> the web landing's turf gradient, yard lines, glow.
@@ -321,7 +330,7 @@ enum SplashRenderer {
                              : SplashEase.inOut3((t - SplashTiming.hold) / 0.8)
         ctx.fill(Path(rect), with: .color(launchGreen))
         var bg = ctx
-        bg.opacity = alpha * g
+        bg.opacity = g
         bg.fill(Path(rect), with: .linearGradient(
             Gradient(stops: [
                 .init(color: Color(red: 0x1A / 255, green: 0x73 / 255, blue: 0x38 / 255), location: 0),
@@ -342,7 +351,7 @@ enum SplashRenderer {
 
         if reduceMotion {
             var w = ctx
-            w.opacity = alpha * SplashEase.out3(t / 0.2)
+            w.opacity = SplashEase.out3(t / 0.2)
             for letter in geo.letters { w.fill(exactPath(letter), with: .color(.white), style: FillStyle(eoFill: true)) }
             return
         }
