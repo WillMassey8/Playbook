@@ -130,10 +130,25 @@ function loadLikes(): Set<string> {
 function saveLikes(ids: Set<string>) {
   try { localStorage.setItem(LIKES_KEY, JSON.stringify([...ids])); } catch { /* storage full / private mode */ }
 }
+/**
+ * Likes are keyed by the clip's canonical source URL, not its row id: the same
+ * clip is "global-…" in the feed and "user-…"/"remote-…" once the coach saves
+ * it, so id-keyed likes vanished from Liked Plays the moment a liked clip was
+ * saved to the playbook.
+ */
+function likeKey(p: { id: string; sourceUrl?: string }): string {
+  if (!p.sourceUrl) return p.id;
+  let u = p.sourceUrl;
+  try { u = canonicalizeSourceUrl(u); } catch { /* keep raw */ }
+  return "url:" + u.toLowerCase();
+}
 /** Every clip a like can point at: the coach's library plus the shared feed. */
 function likablePool(plays: UserPlayItem[], feed?: UserPlayItem[]): UserPlayItem[] {
   const seen = new Set<string>();
-  return [...plays, ...(feed ?? [])].filter(p => (seen.has(p.id) ? false : (seen.add(p.id), true)));
+  return [...plays, ...(feed ?? [])].filter(p => {
+    const k = likeKey(p);
+    return seen.has(k) ? false : (seen.add(k), true);
+  });
 }
 const LikesCtx = createContext<{
   likedIds: Set<string>;
@@ -1633,7 +1648,7 @@ function FeedCard({ play, isActive, warm = false }:
   const { likedIds, toggleLike }        = useLikes();
   const { recordSave }                  = useStreak();
   const { track: trackSignal }          = useAffinity();
-  const liked                           = likedIds.has(play.id);
+  const liked                           = likedIds.has(likeKey(play));
   const [likeCount]                     = useState(Math.floor(Math.random() * 600) + 80);
   const [paused, setPaused]             = useState(false);
   const [doubleTapHeart, setDoubleTapHeart] = useState(false);
@@ -1663,7 +1678,7 @@ function FeedCard({ play, isActive, warm = false }:
         tapTimer.current = null;
       }
       if (!liked) {
-        toggleLike(play.id);
+        toggleLike(likeKey(play));
         recordSave();
         trackSignal(play.id, "like");
       }
@@ -1805,7 +1820,7 @@ function FeedCard({ play, isActive, warm = false }:
         flexDirection:"column", alignItems:"center", gap:22, zIndex:4 }}>
 
         {/* Like */}
-        <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(play.id); }}
+        <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play)); }}
           style={{ background:"none", border:"none",
             cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
           <div style={{ width:42, height:42, borderRadius:"50%",
@@ -2193,7 +2208,7 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const ownPlays = plays.filter(p => !SAMPLE_IDS.has(p.id));
   const totalClips = ownPlays.length;
   const totalSaved = ownPlays.filter(p => !isInboxPlay(p)).length;
-  const likedCount = likablePool(plays, feed).filter(p => likedIds.has(p.id)).length;
+  const likedCount = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p))).length;
 
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%",
@@ -2933,7 +2948,7 @@ function ClipPlayerScreen({ playId, from, navigate }:
     const catId = (from as { catId?:string } | undefined)?.catId;
     const source: FeedPlay[] =
       from?.id === "liked"
-        ? (plays.filter(p => likedIds.has(p.id)) as FeedPlay[])
+        ? (plays.filter(p => likedIds.has(likeKey(p))) as FeedPlay[])
         : catId
         ? (playsInCat(catId) as FeedPlay[])
         : (plays as FeedPlay[]);
@@ -3306,7 +3321,7 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { likedIds } = useLikes();
   const { plays, feed } = usePlays();
   const T = th(isDark);
-  const liked = likablePool(plays, feed).filter(p => likedIds.has(p.id));
+  const liked = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p)));
   const thisScreen: Screen = { id:"liked" };
   const [filter, setFilter] = useState<GridFilter>("recent");
 
