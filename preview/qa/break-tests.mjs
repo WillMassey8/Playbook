@@ -196,7 +196,8 @@ await test("onboarding: first screen reads 1/7; Get Unlimited sends one purchase
   const s = await session({ signedIn: false });
   const p = s.page;
   await p.getByRole("button", { name: "Get Started" }).click(); await p.waitForTimeout(600);
-  expect((await s.body()).startsWith("1/7"), "first-screen counter wrong");
+  const first = await s.body();
+  expect(first.includes("1/7") && !first.includes("1/1"), `first-screen counter wrong: ${first.slice(0, 40)}`);
   const pick = async t => { await p.getByText(t, { exact: true }).click(); await p.getByRole("button", { name: "Continue" }).click(); await p.waitForTimeout(600); };
   await pick("I'm a coach"); await pick("High school"); await pick("No — just me");
   await p.getByText("I know I saved it", { exact: false }).click(); await p.getByRole("button", { name: "Continue" }).click(); await p.waitForTimeout(600);
