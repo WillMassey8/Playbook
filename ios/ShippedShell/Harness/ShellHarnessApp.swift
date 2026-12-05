@@ -8,7 +8,9 @@ import WebKit
 @main
 struct ShellHarnessApp: App {
     var body: some Scene {
-        WindowGroup { HarnessContentView() }
+        WindowGroup {
+            if UserDefaults.standard.bool(forKey: "exportFrames") { FrameExportView() } else { HarnessContentView() }
+        }
     }
 }
 
