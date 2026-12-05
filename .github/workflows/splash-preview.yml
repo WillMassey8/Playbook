@@ -33,9 +33,6 @@ jobs:
       - name: Generate Xcode project (committed pbxproj is stale; project.yml is the source)
         working-directory: ios
         run: |
-          # App code targets an older supabase-swift API (realtime channel.on); pin for CI only
-          sed -i '' 's|from: 2.0.0|exactVersion: 2.26.1|' project.yml
-          grep -n -B1 -A1 exactVersion project.yml
           brew install xcodegen
           xcodegen generate
 
