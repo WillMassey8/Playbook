@@ -69,9 +69,9 @@ struct PlayCard: View {
     @ViewBuilder
     private var fallbackBackground: some View {
         if play.status == .ready || play.status == .processing {
-            Color(red: 0.15, green: 0.15, blue: 0.18)
+            Color.pbGreen.opacity(0.35)
         } else {
-            Color(red: 0.22, green: 0.10, blue: 0.10)
+            Color(red: 0.25, green: 0.12, blue: 0.08)
         }
     }
 }

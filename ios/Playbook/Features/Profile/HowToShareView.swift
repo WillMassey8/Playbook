@@ -27,7 +27,7 @@ struct HowToShareView: View {
                             HStack(alignment: .top, spacing: Spacing.md) {
                                 Image(systemName: step.icon)
                                     .font(.system(size: 22))
-                                    .foregroundStyle(Color.pbGreen)
+                                    .foregroundStyle(Color.pbAccent)
                                     .frame(width: 28)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(step.title)
@@ -53,7 +53,7 @@ struct HowToShareView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
-                        .foregroundStyle(Color.pbGreen)
+                        .foregroundStyle(Color.pbAccent)
                 }
             }
             .toolbarBackground(Color.pbBg, for: .navigationBar)

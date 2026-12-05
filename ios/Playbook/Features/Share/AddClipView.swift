@@ -44,7 +44,7 @@ struct AddClipView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                        .foregroundStyle(Color.pbGreen)
+                        .foregroundStyle(Color.pbAccent)
                 }
             }
             .task {
@@ -97,7 +97,7 @@ struct AddClipView: View {
             if let hint = platformHint {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.pbGreen)
+                        .foregroundStyle(Color.pbAccent)
                     Text(hint)
                         .font(.pbCaption)
                         .foregroundStyle(.white.opacity(0.5))
@@ -117,7 +117,7 @@ struct AddClipView: View {
 
             if isLoadingCategories {
                 HStack {
-                    ProgressView().tint(Color.pbGreen)
+                    ProgressView().tint(Color.pbAccent)
                     Text("Loading categories…")
                         .font(.pbCallout)
                         .foregroundStyle(.white.opacity(0.4))
@@ -160,7 +160,7 @@ struct AddClipView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(selected ? Color.pbGreen : Color.pbCard)
+            .background(selected ? Color.pbAccent : Color.pbCard)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.sm)
@@ -187,14 +187,14 @@ struct AddClipView: View {
             VStack(spacing: Spacing.sm) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 40))
-                    .foregroundStyle(Color.pbGreen)
+                    .foregroundStyle(Color.pbAccent)
                 Text(play.status == .ready ? "Clip saved!" : "Saved — processing video…")
                     .font(.pbHeadline)
                     .foregroundStyle(.white)
             }
             .frame(maxWidth: .infinity)
             .padding(Spacing.lg)
-            .background(Color.pbGreen.opacity(0.08))
+            .background(Color.pbAccent.opacity(0.08))
             .clipShape(RoundedRectangle(cornerRadius: Radius.md))
             .transition(.scale.combined(with: .opacity))
 
@@ -202,14 +202,14 @@ struct AddClipView: View {
             VStack(spacing: Spacing.md) {
                 HStack(spacing: Spacing.sm) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.pbAccent)
                     Text(message)
                         .font(.pbCallout)
                         .foregroundStyle(.white.opacity(0.8))
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.1))
+                .background(Color.pbAccent.opacity(0.1))
                 .clipShape(RoundedRectangle(cornerRadius: Radius.md))
 
                 Button("Try Again") {

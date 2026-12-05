@@ -14,15 +14,15 @@ private extension Color {
 
 private enum OB {
     // Palette
-    static let ink         = Color(hex: 0x17191C)
+    static let ink         = Color(hex: 0x0B2414)
     static let white       = Color.white
-    static let fog         = Color(hex: 0xF7F7F8)
-    static let ash         = Color(hex: 0x4C4C4C)
-    static let graphite    = Color(hex: 0x777B86)
-    static let dove        = Color(hex: 0xA3A6AF)
-    static let rust        = Color(hex: 0x5D2A1A)
-    static let apricotWash = Color(hex: 0xFBE1D1)
-    static let hairline    = Color(red: 167/255, green: 170/255, blue: 175/255).opacity(0.35)
+    static let fog         = Color(hex: 0xF3F8F1)
+    static let ash         = Color(hex: 0x3E5A47)
+    static let graphite    = Color(hex: 0x4F6B58)
+    static let dove        = Color(hex: 0x8FA898)
+    static let rust        = Color(hex: 0x8A3A00)
+    static let apricotWash = Color(hex: 0xFFE2CC)
+    static let hairline    = Color(red: 11/255, green: 36/255, blue: 20/255).opacity(0.18)
 
     // Typography
     static func serif(_ size: CGFloat, medium: Bool = false) -> Font {

@@ -39,7 +39,7 @@ struct AuthLandingView: View {
                 VStack(spacing: Spacing.md) {
                     Image(systemName: "film.stack")
                         .font(.system(size: 52, weight: .semibold))
-                        .foregroundStyle(Color.pbGreen)
+                        .foregroundStyle(Color.pbAccent)
 
                     Text("PlaySave")
                         .font(.system(size: 40, weight: .regular, design: .serif))

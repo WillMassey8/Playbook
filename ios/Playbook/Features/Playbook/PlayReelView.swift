@@ -174,7 +174,7 @@ struct PlayReelView: View {
                 case .success(let image):
                     image.resizable().scaledToFill()
                 default:
-                    Color(red: 0.12, green: 0.12, blue: 0.14)
+                    Color.pbCard
                 }
             }
             .ignoresSafeArea()
@@ -196,7 +196,7 @@ struct PlayReelView: View {
                     Label(openLabel(for: play.sourcePlatform), systemImage: "arrow.up.right.square")
                         .font(.pbCaptionBold)
                 }
-                .foregroundStyle(Color.pbGreen)
+                .foregroundStyle(Color.pbAccent)
             }
         }
         .padding(.horizontal, Spacing.xl)
@@ -232,7 +232,7 @@ struct PlayReelView: View {
             VStack(spacing: Spacing.md) {
                 ProgressView()
                     .scaleEffect(1.4)
-                    .tint(Color.pbGreen)
+                    .tint(Color.pbAccent)
                 Text("Processing clip…")
                     .font(.pbCallout)
                     .foregroundStyle(.white.opacity(0.6))

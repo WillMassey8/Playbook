@@ -115,7 +115,7 @@ struct MainTabView: View {
                     Label("Profile", systemImage: "person.fill")
                 }
         }
-        .tint(Color.pbGreen)
+        .tint(Color.pbAccent)
         .sheet(isPresented: $showAddClip) {
             AddClipView(prefillURL: nil) {
                 showAddClip = false

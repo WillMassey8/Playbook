@@ -53,7 +53,7 @@ struct HomeView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.black)
                     .frame(width: 40, height: 40)
-                    .background(Color.pbGreen)
+                    .background(Color.pbAccent)
                     .clipShape(Circle())
             }
         }
@@ -88,7 +88,7 @@ struct HomeView: View {
         HStack(spacing: Spacing.sm) {
             ProgressView()
                 .scaleEffect(0.75)
-                .tint(Color.pbGreen)
+                .tint(Color.pbAccent)
             Text("\(vm.processingPlays.count) clip\(vm.processingPlays.count == 1 ? "" : "s") processing…")
                 .font(.pbCallout)
                 .foregroundStyle(.white.opacity(0.7))
@@ -96,7 +96,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, Spacing.md)
         .padding(.vertical, Spacing.sm)
-        .background(Color.pbGreen.opacity(0.08))
+        .background(Color.pbAccent.opacity(0.08))
     }
 
     private var recentSection: some View {
@@ -138,7 +138,7 @@ struct HomeView: View {
         VStack(spacing: Spacing.md) {
             Image(systemName: "film.stack")
                 .font(.system(size: 48))
-                .foregroundStyle(Color.pbGreen.opacity(0.6))
+                .foregroundStyle(Color.pbAccent.opacity(0.6))
             Text("No clips yet")
                 .font(.pbTitle2)
                 .foregroundStyle(.white)

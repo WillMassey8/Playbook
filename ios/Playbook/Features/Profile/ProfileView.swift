@@ -47,7 +47,7 @@ struct ProfileView: View {
                             icon: "square.and.arrow.up",
                             title: "How to share clips",
                             subtitle: "Share from Twitter/X or Instagram",
-                            color: Color.pbGreen,
+                            color: Color.pbAccent,
                             showChevron: true
                         ) {
                             showHowToShare = true
@@ -59,7 +59,7 @@ struct ProfileView: View {
                             icon: "hand.raised",
                             title: "Privacy Policy",
                             subtitle: "How we handle your data",
-                            color: Color(red: 0.5, green: 0.4, blue: 1.0),
+                            color: Color.pbAccent,
                             showChevron: true
                         ) {
                             openURL(AppURLs.privacyPolicy)
@@ -83,7 +83,7 @@ struct ProfileView: View {
                             icon: "envelope",
                             title: "Send Feedback",
                             subtitle: "Report a bug or suggest a feature",
-                            color: Color(red: 0.36, green: 0.61, blue: 1.0),
+                            color: Color(red: 0.62, green: 0.86, blue: 0.45),
                             showChevron: true
                         ) {
                             openURL(AppURLs.feedback)
@@ -95,7 +95,7 @@ struct ProfileView: View {
                             icon: "star",
                             title: "Rate Playbook",
                             subtitle: "Leave a review on the App Store",
-                            color: Color(red: 1, green: 0.78, blue: 0.2),
+                            color: Color(red: 1.0, green: 0.80, blue: 0.25),
                             showChevron: true
                         ) {
                             openURL(AppURLs.rateApp)
@@ -184,12 +184,12 @@ struct ProfileView: View {
     private var header: some View {
         VStack(spacing: Spacing.sm) {
             Circle()
-                .fill(Color.pbGreen.opacity(0.2))
+                .fill(Color.pbAccent.opacity(0.2))
                 .frame(width: 80, height: 80)
                 .overlay(
                     Image(systemName: "person.fill")
                         .font(.system(size: 36))
-                        .foregroundStyle(Color.pbGreen)
+                        .foregroundStyle(Color.pbAccent)
                 )
 
             if let email = supabase.session?.user.email {
@@ -222,11 +222,11 @@ struct ProfileView: View {
                 Spacer()
                 Text(plan.priceLabel)
                     .font(.pbCallout)
-                    .foregroundStyle(Color.pbGreen)
+                    .foregroundStyle(Color.pbAccent)
             }
 
             ProgressView(value: Double(clipsUsed), total: Double(plan.clipLimit))
-                .tint(Color.pbGreen)
+                .tint(Color.pbAccent)
 
             Text("\(clipsUsed) of \(plan.clipLimit) clips")
                 .font(.pbCaption)

@@ -38,7 +38,7 @@ struct AuthView: View {
                     VStack(spacing: Spacing.sm) {
                         Image(systemName: "film.stack")
                             .font(.system(size: 52, weight: .semibold))
-                            .foregroundStyle(Color.pbGreen)
+                            .foregroundStyle(Color.pbAccent)
                             .padding(.bottom, Spacing.sm)
 
                         Text("Playbook")
@@ -86,7 +86,7 @@ struct AuthView: View {
                                     .foregroundStyle(vm.mode == m ? .black : .white.opacity(0.5))
                                     .background(
                                         vm.mode == m
-                                        ? Color.pbGreen
+                                        ? Color.pbAccent
                                         : Color.clear
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
