@@ -84,14 +84,15 @@ final class SupabaseService: ObservableObject {
     }
 
     func fetchPlays(categoryId: UUID? = nil) async throws -> [Play] {
-        var query = client
+        var filter = client
             .from("plays")
             .select()
-            .order("created_at", ascending: false)
 
         if let categoryId {
-            query = query.eq("category_id", value: categoryId.uuidString)
+            filter = filter.eq("category_id", value: categoryId.uuidString)
         }
+
+        let query = filter.order("created_at", ascending: false)
 
         return try await query.execute().value
     }
