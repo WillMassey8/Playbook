@@ -137,8 +137,8 @@ struct SplashView: View {
         add(true, 0.34, lbY)             // WILL
         add(true, 0.50, lbY)             // MIKE
         add(true, 0.66, lbY)             // SAM
-        add(true, 0.16, los - 0.055)     // LCB, over the left WR
-        add(true, 0.84, los - 0.055)     // RCB, over the right WR
+        add(true, 0.16, los - 0.11)      // LCB, over the left WR (deeper than the DL)
+        add(true, 0.84, los - 0.11)      // RCB, over the right WR
         add(true, 0.38, los - 0.22)      // FS
         add(true, 0.62, los - 0.22)      // SS
         return list
