@@ -30,9 +30,11 @@ jobs:
           xcrun simctl list runtimes
           xcrun simctl list devices available
 
-      - name: Create Info.plist from example (gitignored; publishable keys only)
+      - name: Generate Xcode project (committed pbxproj is stale; project.yml is the source)
         working-directory: ios
-        run: cp Playbook/Info.plist.example Playbook/Info.plist
+        run: |
+          brew install xcodegen
+          xcodegen generate
 
       - name: Pick simulator
         id: sim
