@@ -118,11 +118,12 @@ struct SplashView: View {
         let los: CGFloat = 0.50
         let olY = los + 0.055
 
-        // Offense (O), below the LOS: 5 OL, TE (right), 2 WR, QB, FB, RB
-        for x in [0.34, 0.42, 0.50, 0.58, 0.66] { add(false, x, olY) } // LT LG C RG RT
+        // Offense (O), below the LOS: 5 OL packed as a unit, TE clearly off the RT,
+        // 2 split WRs, QB, FB, RB — 11 players, not a 7-man line blob.
+        for x in [0.38, 0.44, 0.50, 0.56, 0.62] { add(false, x, olY) } // LT LG C RG RT
         add(false, 0.16, olY)            // WR (X), left
         add(false, 0.84, olY)            // WR (Z), right — route starts here
-        add(false, 0.74, olY)            // TE, right
+        add(false, 0.73, olY)            // TE, gap off the right tackle
         add(false, 0.50, los + 0.13)     // QB
         add(false, 0.50, los + 0.205)    // FB
         add(false, 0.50, los + 0.28)     // RB
