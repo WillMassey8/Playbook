@@ -1,0 +1,28 @@
+# CI-only harness that reproduces the shipping WebView shell's launch path so the
+# splash overlay can be compiled and recorded on GitHub macOS runners.
+# The real shipping project (bundle com.wymas.Playbook) lives on Will's Mac at
+# ~/Desktop/Playbook and is NOT in git; this harness is never archived or shipped.
+name: PlaySaveShellHarness
+options:
+  bundleIdPrefix: com.playsave.ci
+  deploymentTarget:
+    iOS: "16.6"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+targets:
+  PlaySaveShellHarness:
+    type: application
+    platform: iOS
+    sources:
+      - path: PlaySaveLaunchSplash.swift
+      - path: Harness
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.playsave.ci.shellharness
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: PlaySave
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"

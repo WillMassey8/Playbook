@@ -10,7 +10,7 @@ class ShareViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1)
+        view.backgroundColor = UIColor(red: 0.043, green: 0.141, blue: 0.078, alpha: 1)
         buildChrome()
         setStatus("Saving…", systemImage: "arrow.down.circle", tint: .white)
 
@@ -89,8 +89,8 @@ class ShareViewController: UIViewController {
     }
 
     private func succeedAndClose() {
-        setStatus("Saved to Playbook ✓", systemImage: "checkmark.circle.fill",
-                  tint: UIColor(red: 0.18, green: 0.72, blue: 0.42, alpha: 1))
+        setStatus("Saved to PlaySave ✓", systemImage: "checkmark.circle.fill",
+                  tint: UIColor(red: 0.18, green: 0.65, blue: 0.31, alpha: 1))
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
@@ -98,7 +98,7 @@ class ShareViewController: UIViewController {
 
     private func failAndClose(_ message: String) {
         setStatus(message, systemImage: "exclamationmark.triangle.fill",
-                  tint: UIColor(red: 1, green: 0.55, blue: 0.2, alpha: 1))
+                  tint: UIColor(red: 1, green: 0.545, blue: 0.18, alpha: 1))
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }

@@ -34,7 +34,7 @@ enum ShareIngestService {
 
         var errorDescription: String? {
             switch self {
-            case .notLoggedIn:         return "You must open Playbook and sign in first."
+            case .notLoggedIn:         return "You must open PlaySave and sign in first."
             case .networkError(let m): return m
             case .serverError(let c, let m): return "Server error \(c): \(m)"
             }

@@ -13,9 +13,13 @@ extension Color {
     static let pbDivider      = Color("pbDivider")
 
     // Fallbacks when running without asset catalog (Xcode Preview)
-    static let pbBg           = Color(red: 0.07, green: 0.07, blue: 0.08)
-    static let pbCard         = Color(red: 0.12, green: 0.12, blue: 0.14)
-    static let pbGreen        = Color(red: 0.20, green: 0.84, blue: 0.49)
+    // Football-field palette: field green (surfaces/graphics), white (text), orange (accent).
+    static let pbBg           = Color("pbBackground")
+    static let pbCard         = Color("pbSurface")
+    static let pbGreen        = Color("pbGreen")      // field green
+    static let pbOrange       = Color("pbAccent")     // accent orange
+    static let pbFieldDark    = Color(red: 0.043, green: 0.141, blue: 0.078)  // #0B2414 night turf (used where an asset is not available)
+    static let pbLine         = Color.white           // yard-line white
 }
 
 // MARK: - Typography
@@ -57,12 +61,12 @@ enum Radius {
 extension Category {
     var accentColor: Color {
         let palette: [Color] = [
-            Color(red: 0.20, green: 0.84, blue: 0.49), // green
-            Color(red: 0.36, green: 0.61, blue: 1.00), // blue
-            Color(red: 1.00, green: 0.62, blue: 0.22), // orange
-            Color(red: 0.90, green: 0.33, blue: 0.33), // red
-            Color(red: 0.72, green: 0.42, blue: 1.00), // purple
-            Color(red: 0.26, green: 0.84, blue: 0.84), // teal
+            Color(red: 0.25, green: 0.78, blue: 0.40), // field green
+            Color(red: 1.00, green: 0.55, blue: 0.18), // orange
+            Color(red: 0.96, green: 0.96, blue: 0.92), // chalk white
+            Color(red: 1.00, green: 0.80, blue: 0.25), // flag yellow
+            Color(red: 0.62, green: 0.86, blue: 0.45), // lime
+            Color(red: 0.95, green: 0.38, blue: 0.30), // red zone
         ]
         let index = abs(name.hashValue) % palette.count
         return palette[index]
@@ -236,7 +240,7 @@ struct PBButtonStyle: ButtonStyle {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 52)
-        .background(Color.pbGreen.opacity(configuration.isPressed ? 0.8 : 1))
+        .background(Color.pbAccent.opacity(configuration.isPressed ? 0.8 : 1))
         .clipShape(RoundedRectangle(cornerRadius: Radius.md))
         .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
@@ -246,10 +250,10 @@ struct SecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.pbHeadline)
-            .foregroundStyle(Color.pbGreen)
+            .foregroundStyle(Color.pbAccent)
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .background(Color.pbGreen.opacity(0.12))
+            .background(Color.pbAccent.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: Radius.md))
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
