@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { NativeBridge } from "./nativeBridge";
+import { clearCachedSession, withExplicitSignOut } from "./session";
 
 const USER_PLAYS_KEY = "playbook.userPlays.v1";
 
@@ -16,10 +17,13 @@ export function clearLocalUserData() {
 
 /** Sign out of Supabase and clear App Group token via native bridge. */
 export async function signOutAccount(): Promise<{ ok: boolean; error?: string }> {
-  clearLocalUserData();
-  const { error } = await supabase.auth.signOut();
-  if (error) return { ok: false, error: error.message };
-  return { ok: true };
+  return withExplicitSignOut(async () => {
+    clearLocalUserData();
+    const { error } = await supabase.auth.signOut();
+    clearCachedSession({ forgetDevice: false });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  });
 }
 
 /**
@@ -43,9 +47,12 @@ export async function deleteAccount(): Promise<{ ok: boolean; error?: string }> 
     return { ok: false, error: String((data as { error: string }).error) };
   }
 
-  clearLocalUserData();
-  await supabase.auth.signOut();
-  return { ok: true };
+  return withExplicitSignOut(async () => {
+    clearLocalUserData();
+    await supabase.auth.signOut();
+    clearCachedSession({ forgetDevice: true });
+    return { ok: true };
+  });
 }
 
 /** Push the current access token to the native App Group for the Share Extension. */
