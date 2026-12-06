@@ -6309,10 +6309,10 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
         alignItems:"center", justifyContent:"center", textAlign:"center",
         padding:"0 28px" }}>
 
-        <div style={{ fontSize:44, fontWeight:400, color:STEEP.white,
+        <div style={{ fontSize:64, fontWeight:400, color:STEEP.white,
           fontFamily:STEEP.serif,
-          letterSpacing:"-0.66px", lineHeight:1.1,
-          marginBottom:16 }}>
+          letterSpacing:"-0.96px", lineHeight:1.1,
+          marginBottom:22 }}>
           PlaySave
         </div>
 
