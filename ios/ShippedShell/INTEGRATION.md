@@ -97,7 +97,7 @@ struct WebView: UIViewRepresentable {
 - **Touches:** the overlay ignores touches once it has finished. The web view is live underneath the whole time,
   so share-extension imports and entitlement injection are unaffected.
 - **Matched hand-off:** the wordmark position assumes the themed web landing (`theme/field-colors`, PR #8)
-  with the 44px Playfair title. On the current production landing (light theme) the hand-off is a plain fade.
+  with the 64px Playfair title. On the current production landing (light theme) the hand-off is a plain fade.
 
 CI proof: `.github/workflows/shell-splash.yml` builds this file inside a harness that copies
 the shell's launch path (`ios/ShippedShell/project.yml`) and records it on a macOS runner.

@@ -4,8 +4,8 @@ import UIKit
 /// PlaySave launch splash v2 for the SHIPPING app (the WebView shell, bundle
 /// com.wymas.Playbook). Four chalk marks (two X's over two O's, a huddle) are drawn,
 /// then break out and morph into the "PlaySave" wordmark. The wordmark lands on the
-/// exact pixels where the web landing page draws its own "PlaySave" title (44pt
-/// Playfair Display, -0.66 tracking), so the hand-off is matched geometry: the overlay
+/// exact pixels where the web landing page draws its own "PlaySave" title (64pt
+/// Playfair Display, -0.96 tracking), so the hand-off is matched geometry: the overlay
 /// fades and the web's identical title is already underneath.
 ///
 /// Drop this one file into the Xcode project's `Playbook/` folder and overlay it on the
@@ -178,14 +178,16 @@ final class SplashGeometryCache {
 
 enum SplashGeometryBuilder {
     static let n = 256
-    // Wordmark metrics: identical to the web landing title (44px Playfair Display 400,
-    // letter-spacing -0.66px). Advances are HarfBuzz-kerned font units for "PlaySave".
-    static let fontSize: CGFloat = 44
+    // Wordmark metrics: identical to the web landing title (64px Playfair Display 400,
+    // letter-spacing -0.96px). Advances are HarfBuzz-kerned font units for "PlaySave".
+    // v3 is a uniform 64/44 scale of v2 — timings are unchanged.
+    static let fontSize: CGFloat = 64
+    static let scale: CGFloat = fontSize / 44
     static let advances: [CGFloat] = [576, 286, 492, 504, 540, 493, 480, 506]
-    static let tracking: CGFloat = -0.66
-    // Marks
-    static let ringR: CGFloat = 11.0, stroke: CGFloat = 4.4, xArm: CGFloat = 11.5
-    static let dx: CGFloat = 19.0, dy: CGFloat = 15.5
+    static let tracking: CGFloat = -0.66 * scale
+    // Marks (v2 values × scale)
+    static let ringR: CGFloat = 11.0 * scale, stroke: CGFloat = 4.4 * scale, xArm: CGFloat = 11.5 * scale
+    static let dx: CGFloat = 19.0 * scale, dy: CGFloat = 15.5 * scale
     /// letter -> mark index. Marks: 0 = X left, 1 = X right, 2 = O left, 3 = O right.
     /// Letters with counters (P, a, a, e) come from O rings; open strokes from X's.
     static let source = [2, 0, 2, 0, 1, 3, 1, 3]
@@ -193,11 +195,11 @@ enum SplashGeometryBuilder {
     static func build(size: CGSize, safeBottom: CGFloat) -> SplashGeometry {
         let k = fontSize / 1000
         let textW = advances.reduce(0) { $0 + $1 * k + tracking }
-        // Measured in the web build at 393x852: baseline 358.3pt. The title sits in a
-        // flex-centred area above the CTA, so it moves by half of any height change and up
-        // by half of the bottom safe-area inset.
-        let baseline = 358.3 + (size.height - 852) / 2 - safeBottom / 2
-        let c = CGPoint(x: size.width / 2, y: baseline - 14)
+        // Measured in the web build at 393x852 with the 64pt title: baseline 362.9pt
+        // (v2 was 358.3pt at 44pt). The title sits in a flex-centred area above the CTA,
+        // so it moves by half of any height change and up by half of the bottom safe-area inset.
+        let baseline = 362.9 + (size.height - 852) / 2 - safeBottom / 2
+        let c = CGPoint(x: size.width / 2, y: baseline - 14 * scale)
         let marks = [
             SplashMark(isO: false, center: CGPoint(x: c.x - dx, y: c.y - dy)),
             SplashMark(isO: false, center: CGPoint(x: c.x + dx, y: c.y - dy)),
@@ -227,8 +229,8 @@ enum SplashGeometryBuilder {
             penX += advances[i] * k + tracking
         }
         let left = (size.width - textW) / 2
-        let routeStart = left + advances[0..<4].reduce(0) { $0 + $1 * k + tracking } + 2
-        let routeEnd = (size.width + textW) / 2 - 4
+        let routeStart = left + advances[0..<4].reduce(0) { $0 + $1 * k + tracking } + 2 * scale
+        let routeEnd = (size.width + textW) / 2 - 4 * scale
         return SplashGeometry(size: size, baseline: baseline, center: c, marks: marks,
                               letters: letters, routeStart: routeStart, routeEnd: routeEnd)
     }
@@ -429,16 +431,16 @@ enum SplashRenderer {
     static func drawRoute(_ ctx: inout GraphicsContext, geo: SplashGeometry, t: Double) {
         let u = CGFloat(SplashEase.out3((t - SplashTiming.route) / SplashTiming.routeDur))
         guard u > 0 else { return }
-        let yb = geo.baseline + 9
+        let yb = geo.baseline + 9 * SplashGeometryBuilder.scale
         let xe = geo.routeStart + (geo.routeEnd - geo.routeStart) * u
-        let style = StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round)
+        let style = StrokeStyle(lineWidth: 2.4 * SplashGeometryBuilder.scale, lineCap: .round, lineJoin: .round)
         var p = Path()
         p.move(to: CGPoint(x: geo.routeStart, y: yb)); p.addLine(to: CGPoint(x: xe, y: yb))
         if u > 0.85 {
             let a = (u - 0.85) / 0.15
-            p.move(to: CGPoint(x: xe - 5 * a, y: yb - 4 * a))
+            p.move(to: CGPoint(x: xe - 5 * SplashGeometryBuilder.scale * a, y: yb - 4 * SplashGeometryBuilder.scale * a))
             p.addLine(to: CGPoint(x: xe, y: yb))
-            p.addLine(to: CGPoint(x: xe - 5 * a, y: yb + 4 * a))
+            p.addLine(to: CGPoint(x: xe - 5 * SplashGeometryBuilder.scale * a, y: yb + 4 * SplashGeometryBuilder.scale * a))
         }
         ctx.stroke(p, with: .color(orange), style: style)
     }
@@ -689,7 +691,7 @@ enum PlaySaveGlyphData {
 ,143.1,-249.6,143.1,-254,143.2,-258.5,143.3,-263,143.4,-267.5,143.6,-272,143.8,-276.5,144,-281,144.3,-284.8,14\
 4.5,-288.4,144.8,-292.1,145,-295.6,145.3,-299.1,145.7,-302.5,146,-305.8,146.4,-309.1,459,-309.1,458.2,-336.4,4\
 55.9,-361.9,452,-385.5,446.6,-407.2,439.6,-427.1,431.1,-445.1,421,-461.3,409.4,-475.6;144.8,-327.9,363,-327.9,\
-363.3,-340,363.3,-351.9,362.8,-363.6,362,-375.1,360.8,-386.3,359.2,-397.2,357.3,-408,355,-418.5,352.3,-428.6,3\
+363.3,-340,363.3,-351.9,362.8,-362.9,362,-375.1,360.8,-386.3,359.2,-397.2,357.3,-408,355,-418.5,352.3,-428.6,3\
 49.3,-438.2,345.9,-447.3,342.1,-455.8,338,-463.9,333.5,-471.4,328.7,-478.4,323.5,-484.9,317.9,-490.8,312,-495.\
 9,305.6,-500.2,298.9,-503.7,291.8,-506.5,284.3,-508.4,276.4,-509.6,268.1,-510,256.7,-509.3,245.7,-507.1,234.9,\
 -503.5,224.5,-498.5,214.5,-492,204.8,-484.1,195.4,-474.7,186.3,-463.9,178.3,-452.2,171.1,-439,164.7,-424.3,159\
