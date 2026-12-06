@@ -18,7 +18,12 @@ final class PlaybookWebBridge: NSObject, WKScriptMessageHandler, ASAuthorization
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Persistent store so the Supabase session in localStorage survives launches.
+        // Never use WKWebsiteDataStore.nonPersistent() here — that would sign the
+        // coach out every time the app is killed.
+        config.websiteDataStore = .default()
         config.userContentController.add(bridge, name: "playbook")
+        config.userContentController.addUserScript(PlaySaveSessionKeychain.startupUserScript())
         return config
     }
 
@@ -43,6 +48,10 @@ final class PlaybookWebBridge: NSObject, WKScriptMessageHandler, ASAuthorization
             } else {
                 SharedURLStore.clearUserToken()
             }
+        case "persistSession":
+            let session = body["session"] as? String
+            let hasSignedIn = (body["hasSignedIn"] as? Bool) ?? false
+            PlaySaveSessionKeychain.save(session: session, hasSignedIn: hasSignedIn)
         case "categorizedIngested":
             if let urls = body["urls"] as? [String] {
                 SharedURLStore.removeURLs(urls)

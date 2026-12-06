@@ -101,3 +101,54 @@ struct WebView: UIViewRepresentable {
 
 CI proof: `.github/workflows/shell-splash.yml` builds this file inside a harness that copies
 the shell's launch path (`ios/ShippedShell/project.yml`) and records it on a macOS runner.
+
+## Keep the coach signed in (Keychain session backup)
+
+The web app (shipped separately to `playbook-pink.vercel.app`) now restores the
+Supabase session before it paints, and will not show Get Started to a returning
+coach. The splash should therefore fade onto the feed (or a brief "PlaySave"
+restore screen), not the first-run landing.
+
+Website data is already persistent in the shipping `ContentView`:
+
+```swift
+config.websiteDataStore = .default()
+```
+
+Do **not** change that to `.nonPersistent()`. iOS can still evict a WebView's
+localStorage under storage pressure, which would look like a spontaneous logout.
+These steps add a Keychain backup of the supabase-js session JSON (including the
+refresh token) and put it back into `localStorage` at document start, before the
+web app boots.
+
+The refresh token lives in the app Keychain only — not in the App Group used by
+the Share Extension.
+
+### Steps
+
+1. Copy `ios/ShippedShell/SessionKeychain.swift` into `~/Desktop/Playbook/Playbook/`
+   (the synchronized folder picks it up automatically).
+
+2. In `makeUIView`, after `contentController.add(..., name: "playbook")` and
+   **before** `config.userContentController = contentController`:
+
+```swift
+        contentController.addUserScript(PlaySaveSessionKeychain.startupUserScript())
+```
+
+3. In the Coordinator's `playbook` message switch, add:
+
+```swift
+            case "persistSession":
+                let session = body["session"] as? String
+                let hasSignedIn = body["hasSignedIn"] as? Bool ?? false
+                PlaySaveSessionKeychain.save(session: session, hasSignedIn: hasSignedIn)
+```
+
+   (`syncAuthToken` is a separate App Group write for the Share Extension and
+   is not a substitute for this Keychain backup.)
+
+4. No project-file edits, and no TestFlight / App Review submission from this
+   change alone. The web half ships on Vercel; this native backup only takes
+   effect after a new App Store / TestFlight build that includes the file.
+
