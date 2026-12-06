@@ -138,6 +138,15 @@ await test("status bar style follows the screen (light on feed, dark on Playbook
   await s.ctx.close();
 });
 
+await test("signed-out welcome screen asks for dark status-bar text", async () => {
+  const s = await session({ signedIn: false });
+  await s.page.getByText(/Welcome back|Get Started/).first().waitFor({ timeout: 15000 });
+  await s.page.waitForTimeout(500);
+  const sb = (await s.posts()).filter(p => p.type === "statusBar").pop();
+  expect(sb && sb.style === "dark", "welcome status bar " + JSON.stringify(sb));
+  await s.ctx.close();
+});
+
 await test("tab switches and likes fire haptics", async () => {
   const s = await session();
   await s.page.locator('button[aria-label="Playbook"]').click();
