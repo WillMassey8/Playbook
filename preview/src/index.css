@@ -21,10 +21,22 @@ button, input, select, textarea {
   font-feature-settings: inherit;
 }
 
-input::placeholder { color: rgba(255,255,255,0.25); }
+input::placeholder { color: currentColor; opacity: 0.42; }
 .hide-scrollbar::-webkit-scrollbar { display: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Just-saved clip highlight after "Show in Playbook" */
-.pb-just-saved { outline: 3px solid #4cd964; outline-offset: -3px; animation: pbJustSaved 1.2s ease-in-out 3; }
-@keyframes pbJustSaved { 0%,100% { box-shadow: 0 0 0 0 rgba(76,217,100,0.0); } 50% { box-shadow: 0 0 18px 4px rgba(76,217,100,0.75); } }
+.pb-just-saved { outline: 3px solid #1A7338; outline-offset: -3px; animation: pbJustSaved 1.2s ease-in-out 3; }
+@keyframes pbJustSaved { 0%,100% { box-shadow: 0 0 0 0 rgba(26,115,56,0.0); } 50% { box-shadow: 0 0 18px 4px rgba(26,115,56,0.65); } }
+
+/* Picker + Playbook motion (iOS sheet curve; see category-picker research). */
+@keyframes pbSheetPush { from { transform: translate3d(32%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes pbSheetPop  { from { transform: translate3d(-24%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes pbPush { from { transform: translate3d(100%, 0, 0); box-shadow: -12px 0 30px rgba(0,0,0,0.12); } to { transform: none; box-shadow: none; } }
+@keyframes pbPop  { from { transform: translate3d(-30%, 0, 0); opacity: 0.6; } to { transform: none; opacity: 1; } }
+@keyframes pbFadeIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+.pb-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(143,168,152,0.35); border-top-color: #0B2414; animation: spin .7s linear infinite; display: inline-block; }
+[role="dialog"] input::placeholder, [data-testid="newcat"] input::placeholder { color: #55705E; opacity: 0.8; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

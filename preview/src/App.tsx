@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext, useMemo } from "react";
+import { createPortal } from "react-dom";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
 import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, saveErrorMessage, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
@@ -357,14 +358,14 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastCtx.Provider value={showToast}>
       {children}
       {msg && (
-        <div style={{
-          position:"fixed", bottom:90, left:"50%", transform:"translateX(-50%)",
-          background:"rgba(23,25,28,0.92)", backdropFilter:"blur(12px)",
+        <div role="status" aria-live="polite" data-testid="toast" style={{
+          position:"fixed", bottom:"calc(max(18px, env(safe-area-inset-bottom, 0px)) + 70px)", left:"50%", transform:"translateX(-50%)",
+          background:"rgba(11,36,20,0.92)", backdropFilter:"blur(12px)",
           color:"#fff", fontSize:13, fontWeight:500, letterSpacing:"-0.01em",
           padding: action ? "8px 10px 8px 18px" : "10px 18px", borderRadius:999,
           whiteSpace:"nowrap",
           boxShadow:"0 4px 20px rgba(0,0,0,0.3)",
-          zIndex:9999, pointerEvents: action ? "auto" : "none",
+          zIndex:9999, pointerEvents: action ? "auto" : "none", maxWidth:"calc(100% - 32px)",
           animation:"toastIn .2s cubic-bezier(0.34,1.2,0.64,1)",
           fontFamily: STEEP.sans,
           display:"flex", alignItems:"center", gap:10,
@@ -372,8 +373,8 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
           <span>{msg}</span>
           {action && (
             <button type="button" onClick={() => { const fn = action.onPress; setMsg(null); setAction(null); fn(); }}
-              style={{ background:"rgba(255,255,255,0.16)", border:"none", color:"#fff",
-                fontWeight:600, fontSize:13, borderRadius:999, padding:"6px 12px",
+              style={{ background:STEEP.rust, border:"none", color:"#fff", minHeight:44, minWidth:64,
+                fontWeight:600, fontSize:14, borderRadius:999, padding:"6px 14px",
                 cursor:"pointer", fontFamily: STEEP.sans }}>
               {action.label}
             </button>
@@ -387,21 +388,25 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
 
 // ─── Steep design tokens ─────────────────────────────────────────────────────
 const STEEP = {
-  // Core palette
-  ink:          "#17191c",
+  // Light colorway (chalk-green page, dark turf ink, burnt-orange accent,
+  // green-gray type and borders). Dark mode still uses the existing dark
+  // palette in th() — this is not theme PR #8's turf-dark overhaul.
+  ink:          "#0B2414",
   white:        "#ffffff",
-  fog:          "#f7f7f8",
-  ash:          "#4c4c4c",
-  graphite:     "#777b86",
-  dove:         "#a3a6af",
-  rust:         "#5d2a1a",
-  apricotWash:  "#fbe1d1",
-  skyWash:      "#d3e3fc",
+  fog:          "#F3F8F1",
+  ash:          "#3E5A47",
+  graphite:     "#55705E",
+  dove:         "#8FA898",
+  rust:         "#B84400",
+  orange:       "#FF8B2E",
+  field:        "#1A7338",
+  apricotWash:  "#FFEBDC",
+  skyWash:      "#DDEFE1",
   // Fonts
   serif:        "'Playfair Display', 'Georgia', serif",
   sans:         "'Inter', system-ui, -apple-system, sans-serif",
   // Shadow
-  cardShadow:   "rgba(4,23,43,0.06) 0px 0px 0px 1px, rgba(0,0,0,0.08) 0px 20px 25px -5px, rgba(0,0,0,0.06) 0px 8px 10px -6px",
+  cardShadow:   "rgba(11,36,20,0.06) 0px 0px 0px 1px, rgba(0,0,0,0.08) 0px 20px 25px -5px, rgba(0,0,0,0.06) 0px 8px 10px -6px",
 };
 
 // ─── Theme-aware color helper ─────────────────────────────────────────────────
@@ -413,7 +418,7 @@ function th(isDark: boolean) {
     text:            d("rgba(255,255,255,0.95)", STEEP.ink),
     textSec:         d("rgba(255,255,255,0.50)", STEEP.ash),
     textFaint:       d("rgba(255,255,255,0.28)", STEEP.graphite),
-    divider:         d("rgba(255,255,255,0.07)", `rgba(167,170,175,0.25)`),
+    divider:         d("rgba(255,255,255,0.07)", `rgba(143,168,152,0.30)`),
     card:            d("rgba(255,255,255,0.06)", STEEP.white),
     cardBorder:      d("rgba(255,255,255,0.10)", "transparent"),
     cardShadow:      d("none",                   STEEP.cardShadow),
@@ -432,7 +437,7 @@ function th(isDark: boolean) {
     glassBB:         d("rgba(255,255,255,0.05)", "transparent"),
     // Tab bar
     tabPill:         d("rgba(14,14,18,0.90)",    STEEP.white),
-    tabBorder:       d("rgba(255,255,255,0.12)", `rgba(167,170,175,0.30)`),
+    tabBorder:       d("rgba(255,255,255,0.12)", `rgba(143,168,152,0.35)`),
     tabText:         d("rgba(255,255,255,0.90)", STEEP.ink),
     tabIcon:         d("rgba(255,255,255,0.30)", STEEP.graphite),
     tabActiveBg:     d("rgba(255,255,255,0.14)", STEEP.ink),
@@ -474,11 +479,15 @@ function catColor(id: string): string {
   else if (["15","16","17","18","19"].includes(id))               return PLAY_COLORS.rpo;
   else if (["20"].includes(id))                                   return PLAY_COLORS.trick;
   else if (["26","27","28","29"].includes(id))                    return PLAY_COLORS.special;
+  const custom = CATEGORIES.find(c => c.id === id);
+  if (custom?.parentId) return catColor(custom.parentId);
+  if (custom) return STEEP.graphite;
   return C.muted;
 }
 
 // ─── Mock data — pulled from NCAA Football playbook taxonomy ─────────────────
-const CATEGORIES = [
+type Cat = { id: string; parentId: string | null; name: string; sort: number; custom?: boolean };
+const CATEGORIES: Cat[] = [
   // Pass Plays (blue)
   { id:"1",  parentId:null, name:"Pass Plays",      sort:1 },
   { id:"2",  parentId:"1",  name:"Quick Game",       sort:1 },  // slants, hitches, quick outs
@@ -508,6 +517,57 @@ const CATEGORIES = [
   { id:"20", parentId:null, name:"Trick Plays",      sort:4 },
 
 ];
+
+// ─── Custom categories + recents (inline create in the picker) ───────────────
+// The server files plays by category *name* (ingest-shared-url matches or
+// creates the row), so names stay unique across the whole tree.
+const CUSTOM_CATS_KEY = "playbook.customCategories.v1";
+const RECENT_CATS_KEY = "playbook.recentCats.v1";
+function loadCustomCats(): Cat[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_CATS_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((c: Cat) => c && typeof c.id === "string" && typeof c.name === "string")
+      .map((c: Cat) => ({ id: c.id, parentId: c.parentId ?? null, name: c.name, sort: Number(c.sort) || 99, custom: true })) : [];
+  } catch { return []; }
+}
+for (const c of loadCustomCats()) {
+  if (!CATEGORIES.some(x => x.id === c.id || x.name.toLowerCase() === c.name.toLowerCase())) CATEGORIES.push(c);
+}
+function saveCustomCats() {
+  try { localStorage.setItem(CUSTOM_CATS_KEY, JSON.stringify(CATEGORIES.filter(c => c.custom))); } catch { /* full */ }
+}
+function findCatByName(name: string): Cat | undefined {
+  const n = name.trim().toLowerCase();
+  return CATEGORIES.find(c => c.name.toLowerCase() === n);
+}
+function createCategory(name: string, parentId: string | null): Cat {
+  const clean = name.trim().replace(/\s+/g, " ").slice(0, 40);
+  const existing = findCatByName(clean);
+  if (existing) return existing;
+  const siblings = CATEGORIES.filter(c => c.parentId === parentId);
+  const cat: Cat = {
+    id: `c-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+    parentId: parentId && CATEGORIES.some(c => c.id === parentId) ? parentId : null,
+    name: clean, sort: Math.max(0, ...siblings.map(c => c.sort)) + 1, custom: true,
+  };
+  CATEGORIES.push(cat);
+  saveCustomCats();
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("pb-cats-changed"));
+  return cat;
+}
+function loadRecentCats(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_CATS_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((x: unknown) => typeof x === "string") : [];
+  } catch { return []; }
+}
+function pushRecentCat(id: string) {
+  try {
+    const next = [id, ...loadRecentCats().filter(x => x !== id)].slice(0, 6);
+    localStorage.setItem(RECENT_CATS_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+}
 
 const FEED = [
   { id:"p-new1", categoryId:"12", title:"Direct Snap Sweep – Fake Reverse",  platform:"twitter", sourceUrl:"https://x.com/CoachDanCasey/status/2069447298044620972", savedAt:null, liked:false, views:30500, addedAt: new Date("2026-06-23T15:47:00"), gradient:["#2a1a0d","#0d0d0f"] },
@@ -543,7 +603,6 @@ function saveUserPlays(plays: UserPlayItem[]) {
 // Module-level mirror so the FEED-derived helpers below (playsInCat, affinity)
 // see imported plays synchronously, even before React re-renders.
 let USER_PLAYS: UserPlayItem[] = loadUserPlays();
-function syncUserPlays(plays: UserPlayItem[]) { USER_PLAYS = plays; saveUserPlays(plays); }
 // Everything the app shows = imported plays (newest first) + the seeded FEED.
 function allPlays(): UserPlayItem[] { return [...USER_PLAYS, ...FEED]; }
 
@@ -617,8 +676,8 @@ const PlaysCtx = createContext<{
 });
 function usePlays() { return useContext(PlaysCtx); }
 
-const topLevel = CATEGORIES.filter(c => !c.parentId);
-function children(pid: string) { return CATEGORIES.filter(c => c.parentId === pid); }
+function topLevelCats() { return CATEGORIES.filter(c => !c.parentId).sort((a, b) => a.sort - b.sort); }
+function children(pid: string) { return CATEGORIES.filter(c => c.parentId === pid).sort((a, b) => a.sort - b.sort); }
 function leafCats() {
   const hasChildren = new Set(CATEGORIES.filter(c => c.parentId).map(c => c.parentId!));
   return CATEGORIES.filter(c => !hasChildren.has(c.id));
@@ -1231,187 +1290,6 @@ function IconCheck() {
 }
 
 // ─── Add to Playbook bottom sheet ─────────────────────────────────────────────
-function AddToPlaybookSheet({ play, onClose, onSaved }:
-  { play: typeof FEED[0]; onClose:()=>void; onSaved:(catName:string)=>void }) {
-  const { isDark } = useTheme();
-  const T = th(isDark);
-  const [parentId, setParentId] = useState<string>("");
-  const [subId,    setSubId]    = useState<string>("");
-  const [saving, setSaving]     = useState(false);
-  const [done,   setDone]       = useState(false);
-  const [saveErr, setSaveErr]   = useState<string | null>(null);
-  const { addPlay } = usePlays();
-  const { tryConsumeSave } = useSaveGate();
-
-  const parents = CATEGORIES.filter(c => c.parentId === null);
-  const subs    = parentId ? CATEGORIES.filter(c => c.parentId === parentId) : [];
-  // If no subs exist for the parent, the parent itself is the final selection
-  const selectedId = subs.length > 0 ? subId : parentId;
-  const canSave    = parentId !== "" && (subs.length === 0 || subId !== "");
-
-  function handleParentChange(val: string) {
-    setParentId(val);
-    setSubId("");
-  }
-
-  async function save() {
-    if (!canSave || saving || done) return;
-    if (!tryConsumeSave()) { onClose(); return; }
-    setSaving(true);
-    setSaveErr(null);
-    const cat = CATEGORIES.find(c => c.id === selectedId);
-    const catName = cat?.name ?? "Playbook";
-    try {
-      const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, catName);
-      if (!remote.ok && remote.error !== "Not signed in") {
-        setSaveErr(saveErrorMessage(remote.error));
-        return;
-      }
-      if (!play.id.startsWith("user-") && !play.id.startsWith("remote-")) {
-        addPlay({ ...makeCategorizedPlay(play.sourceUrl, selectedId, catName), title: play.title });
-      }
-      setDone(true);
-      setTimeout(() => { onSaved(catName); }, 800);
-    } catch {
-      setSaveErr("Couldn't save — try again.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const sheetBg   = isDark ? "#111114" : STEEP.white;
-  const handleCol = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.13)";
-  const inputBg   = isDark ? "rgba(255,255,255,0.06)" : STEEP.fog;
-  const inputBdr  = isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)";
-  const selectStyle: React.CSSProperties = {
-    width:"100%", padding:"13px 16px", borderRadius:12, cursor:"pointer",
-    background: inputBg, border:`1px solid ${inputBdr}`,
-    color: T.text, fontSize:15, fontFamily: STEEP.sans,
-    fontWeight:400, letterSpacing:"-0.008em",
-    appearance:"none", WebkitAppearance:"none",
-    backgroundImage:`url("data:image/svg+xml,%3Csvg width='12' height='8' viewBox='0 0 12 8' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l5 5 5-5' stroke='${isDark ? "%23ffffff66" : "%2377808666"}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
-    backgroundRepeat:"no-repeat", backgroundPosition:"right 14px center",
-    outline:"none", transition:"border-color .15s",
-  };
-
-  return (
-    <>
-      <div onClick={onClose} style={{ position:"absolute", inset:0,
-        background: isDark ? "rgba(0,0,0,0.55)" : "rgba(23,25,28,0.35)",
-        backdropFilter:"blur(4px)", zIndex:10 }} />
-
-      <div style={{ position:"absolute", bottom:0, left:0, right:0, zIndex:11,
-        background: sheetBg,
-        borderRadius:"22px 22px 0 0",
-        boxShadow: isDark
-          ? "0 -4px 32px rgba(0,0,0,0.55)"
-          : "0 -2px 24px rgba(23,25,28,0.10), 0 -1px 0 rgba(0,0,0,0.05)",
-        padding:"0 0 36px",
-        display:"flex", flexDirection:"column", fontFamily: STEEP.sans,
-        animation:"slideUp .26s cubic-bezier(0.34,1.1,0.64,1)" }}>
-
-        <style>{`@keyframes slideUp{from{transform:translateY(100%);opacity:0}to{transform:translateY(0);opacity:1}}`}</style>
-
-        {/* Handle */}
-        <div style={{ display:"flex", justifyContent:"center", padding:"10px 0 6px" }}>
-          <div style={{ width:32, height:4, borderRadius:99, background: handleCol }} />
-        </div>
-
-        {done ? (
-          <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
-            justifyContent:"center", gap:14, padding:"32px 24px 24px" }}>
-            <div style={{ width:56, height:56, borderRadius:"50%",
-              background: isDark ? "rgba(93,42,26,0.18)" : STEEP.apricotWash,
-              display:"flex", alignItems:"center", justifyContent:"center" }}>
-              <svg width="24" height="20" viewBox="0 0 24 20" fill="none">
-                <path d="M2 10l7 7L22 2" stroke={STEEP.rust} strokeWidth="2.5"
-                  strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </div>
-            <div style={{ fontFamily: STEEP.serif, fontSize:18, fontWeight:500,
-              color: T.text, letterSpacing:"-0.01em" }}>Saved to Playbook</div>
-            <div style={{ fontSize:13, color: T.textSec }}>
-              {CATEGORIES.find(c => c.id === selectedId)?.name}
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* Header */}
-            <div style={{ padding:"10px 20px 16px", borderBottom:`1px solid ${T.divider}` }}>
-              <div style={{ fontFamily: STEEP.serif, fontSize:18, fontWeight:500,
-                color: T.text, letterSpacing:"-0.01em", marginBottom:3 }}>
-                Save to Playbook
-              </div>
-              <div style={{ fontSize:13, color: T.textFaint,
-                overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
-                {play.title}
-              </div>
-            </div>
-
-            {/* Dropdowns */}
-            <div style={{ padding:"20px 20px 4px", display:"flex", flexDirection:"column", gap:12 }}>
-
-              {/* Category */}
-              <div>
-                <div style={{ fontSize:11, fontWeight:600, color: T.textFaint,
-                  letterSpacing:"0.07em", marginBottom:7 }}>CATEGORY</div>
-                <div style={{ position:"relative" }}>
-                  <select value={parentId} onChange={e => handleParentChange(e.target.value)}
-                    style={selectStyle}>
-                    <option value="" disabled style={{ color: isDark ? "#666" : "#aaa" }}>
-                      Select a play type…
-                    </option>
-                    {parents.map(p => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Sub-category — only shows if parent has children */}
-              {parentId !== "" && subs.length > 0 && (
-                <div>
-                  <div style={{ fontSize:11, fontWeight:600, color: T.textFaint,
-                    letterSpacing:"0.07em", marginBottom:7 }}>SUB-CATEGORY</div>
-                  <div style={{ position:"relative" }}>
-                    <select value={subId} onChange={e => setSubId(e.target.value)}
-                      style={selectStyle}>
-                      <option value="" disabled style={{ color: isDark ? "#666" : "#aaa" }}>
-                        Select a sub-category…
-                      </option>
-                      {subs.map(s => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Save button */}
-            <div style={{ padding:"16px 20px 0" }}>
-              {saveErr && (
-                <div style={{ fontSize:13, color:"#c0392b", marginBottom:10,
-                  letterSpacing:"-0.009em" }}>{saveErr}</div>
-              )}
-              <button onClick={save} disabled={!canSave || saving}
-                style={{ width:"100%", border:"none", borderRadius:14, padding:"15px",
-                  background: canSave && !saving ? STEEP.ink : (isDark ? "rgba(255,255,255,0.07)" : STEEP.fog),
-                  color: canSave && !saving ? STEEP.white : T.textFaint,
-                  fontWeight:600, fontSize:15, cursor: canSave ? "pointer" : "default",
-                  letterSpacing:"-0.01em", transition:"all .18s",
-                  boxShadow: canSave && !saving ? STEEP.cardShadow : "none",
-                  fontFamily: STEEP.sans }}>
-                {saving ? "Saving…" : "Save to Playbook"}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </>
-  );
-}
-
 // ─── iOS-style share sheet for a clip ─────────────────────────────────────────
 function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () => void }) {
   const { isDark } = useTheme();
@@ -1691,9 +1569,36 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
 // ─── Single full-screen feed card ─────────────────────────────────────────────
 function FeedCard({ play, isActive, warm = false }:
   { play:typeof FEED[0]; isActive:boolean; warm?:boolean }) {
-  const [showSheet, setShowSheet]       = useState(false);
   const [showShareSheet, setShowShareSheet] = useState(false);
   const [savedTo, setSavedTo]           = useState<string|null>(play.savedAt);
+  const { openPicker }                  = usePicker();
+  const { plays: libraryPlays, addPlay: addLibraryPlay, removePlay: removeLibraryPlay, movePlay: moveLibraryPlay } = usePlays();
+  const { tryConsumeSave: gateSave }    = useSaveGate();
+  const ownCopy = libraryPlays.find(p => isOwnLibraryPlay(p) && !isInboxPlay(p) && p.sourceUrl === play.sourceUrl);
+  useEffect(() => { setSavedTo(ownCopy?.savedAt ?? (play.id.startsWith("user-") || play.id.startsWith("remote-") ? play.savedAt : null)); },
+    [ownCopy?.savedAt, play.savedAt, play.id]);
+  function openSavePicker() {
+    if (ownCopy) {
+      const prev = { id: ownCopy.categoryId, name: ownCopy.savedAt ?? "" };
+      openPicker({ mode: "move", plays: [ownCopy], currentCatId: ownCopy.categoryId,
+        onPick: async (p, cat) => {
+          moveLibraryPlay(p.id, cat.id, cat.name); setSavedTo(cat.name);
+          return { ok: true, undo: () => { moveLibraryPlay(p.id, prev.id, prev.name); setSavedTo(prev.name); } };
+        } });
+      return;
+    }
+    openPicker({ mode: "save", plays: [play as UserPlayItem],
+      onPick: async (_p, cat) => {
+        if (!gateSave()) return { ok: false };
+        const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, cat.name);
+        if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
+        const created = { ...makeCategorizedPlay(play.sourceUrl, cat.id, cat.name), title: play.title };
+        addLibraryPlay(created);
+        setSavedTo(cat.name);
+        recordSave();
+        return { ok: true, undo: () => { removeLibraryPlay(created.id); setSavedTo(null); } };
+      } });
+  }
   const { likedIds, toggleLike }        = useLikes();
   const { recordSave }                  = useStreak();
   const { track: trackSignal }          = useAffinity();
@@ -1945,42 +1850,34 @@ function FeedCard({ play, isActive, warm = false }:
           lineHeight:1.35, marginBottom:14, letterSpacing:"-0.01em",
           textShadow:"0 1px 8px rgba(0,0,0,0.6)" }}>{play.title}</div>
 
-        {/* Add to Playbook CTA */}
+        {/* Save to Playbook (one picker for every save path). Saved clips show a
+            compact check pill — tap to change the category (Spotify's green check). */}
         {savedTo ? (
-          // Confirmed state — frosted pill with rust checkmark
-          <div style={{ display:"flex", alignItems:"center", gap:10,
-            background:"rgba(255,255,255,0.10)",
-            border:"1px solid rgba(255,255,255,0.18)",
-            borderRadius:14, padding:"11px 16px",
-            backdropFilter:"blur(12px)" }}>
-            <div style={{ width:26, height:26, borderRadius:"50%",
-              background: STEEP.apricotWash,
-              display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
-              <svg width="13" height="11" viewBox="0 0 13 11" fill="none">
-                <path d="M1 5.5l4 4L12 1" stroke={STEEP.rust} strokeWidth="2"
-                  strokeLinecap="round" strokeLinejoin="round"/>
+          <button type="button" onClick={openSavePicker} data-testid="feed-saved-pill"
+            aria-label={`Saved to ${savedTo}. Change category`}
+            style={{ display:"inline-flex", alignItems:"center", gap:8, minHeight:44,
+              background:"rgba(255,255,255,0.12)", border:"1px solid rgba(255,255,255,0.18)",
+              borderRadius:999, padding:"0 16px 0 10px", backdropFilter:"blur(12px)", cursor:"pointer",
+              fontFamily: STEEP.sans }}>
+            <span style={{ width:24, height:24, borderRadius:12, background:STEEP.field,
+              display:"flex", alignItems:"center", justifyContent:"center" }}>
+              <svg width="12" height="10" viewBox="0 0 13 11" fill="none" aria-hidden="true">
+                <path d="M1 5.5l4 4L12 1" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
-            </div>
-            <div>
-              <div style={{ fontFamily: STEEP.sans, fontSize:13, fontWeight:600,
-                color:"rgba(255,255,255,0.92)", letterSpacing:"-0.01em" }}>
-                Saved to Playbook
-              </div>
-              <div style={{ fontSize:11, color:"rgba(255,255,255,0.45)", marginTop:1 }}>
-                {savedTo}
-              </div>
-            </div>
-          </div>
+            </span>
+            <span style={{ fontSize:14, fontWeight:600, color:"rgba(255,255,255,0.95)", letterSpacing:"-0.01em" }}>
+              Saved · {savedTo}
+            </span>
+          </button>
         ) : (
-          // CTA — white pill button (Steep ink style, readable over dark video)
-          <button onClick={() => setShowSheet(true)}
-            style={{ width:"100%", border:"none", borderRadius:14,
+          <button type="button" onClick={openSavePicker} data-testid="feed-save"
+            style={{ width:"100%", border:"none", borderRadius:14, minHeight:50,
               padding:"14px 16px", cursor:"pointer",
               background: STEEP.white,
               boxShadow:"0 4px 24px rgba(0,0,0,0.3)",
               display:"flex", alignItems:"center", justifyContent:"center", gap:8,
               fontFamily: STEEP.sans }}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M8 1v10M4 7l4 4 4-4" stroke={STEEP.ink} strokeWidth="1.6"
                 strokeLinecap="round" strokeLinejoin="round"/>
               <path d="M2 13h12" stroke={STEEP.ink} strokeWidth="1.6"
@@ -1991,14 +1888,6 @@ function FeedCard({ play, isActive, warm = false }:
           </button>
         )}
       </div>
-
-      {showSheet && (
-        <AddToPlaybookSheet
-          play={play}
-          onClose={() => setShowSheet(false)}
-          onSaved={(name) => { setSavedTo(name); setShowSheet(false); }}
-        />
-      )}
 
       {showShareSheet && (
         <ClipShareSheet play={play} onClose={() => setShowShareSheet(false)} />
@@ -2276,33 +2165,52 @@ function PressRow({ onClick, children, indent = 0, ariaLabel }:
 }
 
 
-function LibraryTile({ play, from, navigate, onActions, children }: {
+function LibraryTile({ play, from, navigate, onActions, children, ariaLabel, selected }: {
   play: UserPlayItem; from: Screen; navigate: (s: Screen) => void;
   onActions?: (p: UserPlayItem) => void;
   children: React.ReactNode;
+  ariaLabel?: string;
+  /** Defined while the grid is in Select mode. */
+  selected?: boolean;
 }) {
   const hold = useRef<number | null>(null);
   const fired = useRef(false);
   const clear = () => { if (hold.current != null) { window.clearTimeout(hold.current); hold.current = null; } };
   return (
-    <div
+    <div role="button" tabIndex={0} data-testid="pb-clip-tile" aria-label={ariaLabel ?? `Play ${play.title}`}
+      aria-pressed={selected === undefined ? undefined : selected}
+      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate({ id:"clip", playId: play.id, from }); } }}
       onClick={() => { if (fired.current) { fired.current = false; return; } navigate({ id:"clip", playId: play.id, from }); }}
       onContextMenu={onActions ? (e) => { e.preventDefault(); onActions(play); } : undefined}
       onTouchStart={onActions ? () => { fired.current = false; hold.current = window.setTimeout(() => { fired.current = true; onActions(play); }, 480); } : undefined}
       onTouchEnd={clear}
       onTouchMove={clear}
       onTouchCancel={clear}
-      style={{ aspectRatio:"2/3",
+      style={{ aspectRatio:"3/4",
         background:`linear-gradient(160deg, ${play.gradient[0]} 0%, #111114 100%)`,
         cursor:"pointer", position:"relative", overflow:"hidden" }}
     >
       {children}
+      {selected !== undefined && (
+        <div aria-hidden="true" style={{ position:"absolute", inset:0, zIndex:3,
+          background: selected ? "rgba(255,255,255,0.22)" : "transparent",
+          boxShadow: selected ? "inset 0 0 0 3px #fff" : "none", transition:"background .15s ease" }}>
+          <span style={{ position:"absolute", right:6, bottom:6, width:24, height:24, borderRadius:12,
+            border:"2px solid #fff", background: selected ? STEEP.ink : "rgba(0,0,0,0.25)",
+            display:"flex", alignItems:"center", justifyContent:"center", boxShadow:"0 1px 4px rgba(0,0,0,0.3)" }}>
+            {selected && <svg width="12" height="10" viewBox="0 0 13 11"><path d="M1 5.5l4 4L12 1" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+          </span>
+        </div>
+      )}
       {onActions && (
         <button type="button" aria-label="Clip actions"
           onClick={e => { e.stopPropagation(); onActions(play); }}
-          style={{ position:"absolute", top:4, left:4, zIndex:4, width:26, height:26,
-            borderRadius:999, border:"none", background:"rgba(0,0,0,0.45)", color:"#fff",
-            fontSize:13, letterSpacing:1, cursor:"pointer", lineHeight:1 }}>···</button>
+          style={{ position:"absolute", top:0, right:0, zIndex:4, width:44, height:44,
+            border:"none", background:"none", padding:0, cursor:"pointer",
+            display:"flex", alignItems:"flex-start", justifyContent:"flex-end" }}>
+          <span style={{ margin:6, width:24, height:24, borderRadius:12, background:"rgba(0,0,0,0.45)", color:"#fff",
+            fontSize:12, letterSpacing:1, lineHeight:"24px", textAlign:"center" }}>···</span>
+        </button>
       )}
     </div>
   );
@@ -2329,6 +2237,7 @@ function ClipActionsSheet({ target, onClose, onDeleted }: {
   const T = th(isDark);
   const toast = useToast();
   const { movePlay, removePlay, restorePlay } = usePlays();
+  const { openPicker } = usePicker();
   const [step, setStep] = useState<"menu" | "confirm" | "move">("menu");
   const [parentId, setParentId] = useState("");
   const [subId, setSubId] = useState("");
@@ -2395,7 +2304,15 @@ function ClipActionsSheet({ target, onClose, onDeleted }: {
               </div>
             </div>
             {isOwnLibraryPlay(play) && (
-              <button onClick={() => setStep("move")} style={{ ...rowStyle, color: T.text }}>
+              <button onClick={() => {
+                const prev = { id: play.categoryId, name: play.savedAt ?? "" };
+                onClose();
+                openPicker({ mode: "move", plays: [play], currentCatId: play.categoryId,
+                  onPick: async (p, cat) => {
+                    movePlay(p.id, cat.id, cat.name);
+                    return { ok: true, undo: () => movePlay(p.id, prev.id, prev.name || (CATEGORIES.find(c => c.id === prev.id)?.name ?? "Playbook")) };
+                  } });
+              }} style={{ ...rowStyle, color: T.text, minHeight: 48 }}>
                 Move to another category
               </button>
             )}
@@ -2493,7 +2410,7 @@ function SearchField({ value, onChange, placeholder, autoFocus }: {
       </svg>
       <input
         type="search"
-        aria-label="Search your plays"
+        aria-label={placeholder ?? "Search your plays"}
         placeholder={placeholder ?? "Search your plays"}
         value={value}
         autoFocus={autoFocus}
@@ -2617,7 +2534,638 @@ function SearchScreen({ navigate, initialQuery = "" }: { navigate: (s: Screen) =
 }
 
 
-// ─── PLAYBOOK SCREEN ──────────────────────────────────────────────────────────
+// ─── Motion, haptics, sheets (researched: HIG sheets + Vaul iOS curve) ─────────
+// See /workspace/category-picker-research/research.md for sources.
+const IOS_EASE = "cubic-bezier(0.32, 0.72, 0, 1)";
+const SHEET_MS = 500;
+
+function useReducedMotion(): boolean {
+  const q = "(prefers-reduced-motion: reduce)";
+  const [reduced, setReduced] = useState<boolean>(() =>
+    typeof window !== "undefined" && !!window.matchMedia && window.matchMedia(q).matches);
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const m = window.matchMedia(q);
+    const on = () => setReduced(m.matches);
+    m.addEventListener?.("change", on);
+    return () => m.removeEventListener?.("change", on);
+  }, []);
+  return reduced;
+}
+
+/** Success / selection haptics. The shell maps {type:"haptic"} to UIFeedbackGenerator; no-op on web. */
+function haptic(style: "success" | "selection") {
+  try { NativeBridge.post({ type: "haptic", style }); } catch { /* not bridged */ }
+}
+
+const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+type SheetApi = { close: () => void; expand: () => void; detent: "medium" | "large" | "auto" };
+
+/**
+ * iOS-style bottom sheet: medium/large detents, grabber (a real button for
+ * VoiceOver), drag-to-dismiss past 25% or a 0.4 px/ms flick, 40% wash,
+ * Escape to close. Rendered into the phone-level sheet host so it always sits
+ * above the floating tab bar.
+ */
+function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismissible = true,
+  testId, header, children }: {
+  label: string;
+  onClose: () => void;
+  detent?: "medium" | "large" | "auto";
+  dismissible?: boolean;
+  testId?: string;
+  header?: (api: SheetApi) => React.ReactNode;
+  children: (api: SheetApi) => React.ReactNode;
+}) {
+  const { isDark } = useTheme();
+  const reduced = useReducedMotion();
+  const [detent, setDetent] = useState(initialDetent);
+  const [phase, setPhase] = useState<"enter" | "open" | "exit">("enter");
+  const [dragY, setDragY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ y0: number; lastY: number; lastT: number; v: number; id: number; active: boolean } | null>(null);
+  const closedRef = useRef(false);
+
+  useEffect(() => {
+    let a = 0, b = 0;
+    a = requestAnimationFrame(() => { b = requestAnimationFrame(() => setPhase("open")); });
+    sheetRef.current?.focus({ preventScroll: true });
+    return () => { cancelAnimationFrame(a); cancelAnimationFrame(b); };
+  }, []);
+
+  const close = () => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setPhase("exit");
+    setDragY(0);
+    window.setTimeout(onClose, reduced ? 0 : SHEET_MS - 160);
+  };
+  const expand = () => setDetent(d => (d === "medium" ? "large" : d));
+  const api: SheetApi = { close, expand, detent };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && dismissible) close(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dismissible]);
+
+  // Drag-to-dismiss (Vaul-style thresholds: 25% of height or 0.4 px/ms).
+  // Window listeners instead of pointer capture, so taps on header buttons still click.
+  const detentRef = useRef(detent);
+  useEffect(() => { detentRef.current = detent; }, [detent]);
+  function onPointerDown(e: React.PointerEvent) {
+    if ((e.target as HTMLElement).closest("input,textarea,[data-nodrag]")) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    const id = e.pointerId;
+    drag.current = { y0: e.clientY, lastY: e.clientY, lastT: performance.now(), v: 0, id, active: false };
+    const move = (ev: PointerEvent) => {
+      const d = drag.current; if (!d || d.id !== ev.pointerId) return;
+      if (!d.active) {
+        if (Math.abs(ev.clientY - d.y0) < 6) return;
+        d.active = true;
+        setDragging(true);
+      }
+      const now = performance.now();
+      const dt = Math.max(1, now - d.lastT);
+      d.v = (ev.clientY - d.lastY) / dt;
+      d.lastY = ev.clientY; d.lastT = now;
+      const dy = ev.clientY - d.y0;
+      // Rubber-band upward drags; follow the finger downward.
+      setDragY(dy < 0 ? -Math.pow(-dy, 0.7) : dy);
+    };
+    const up = (ev: PointerEvent) => {
+      const d = drag.current; if (!d || d.id !== ev.pointerId) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      drag.current = null;
+      if (!d.active) return;
+      // Swallow the click that follows a drag so the grabber doesn't toggle.
+      const stop = (ce: Event) => { ce.stopPropagation(); ce.preventDefault(); };
+      window.addEventListener("click", stop, { capture: true, once: true });
+      window.setTimeout(() => window.removeEventListener("click", stop, { capture: true }), 50);
+      setDragging(false);
+      const dy = ev.clientY - d.y0;
+      const h = sheetRef.current?.getBoundingClientRect().height ?? 600;
+      const cur = detentRef.current;
+      if (dismissible && (dy > h * 0.25 || d.v > 0.4)) {
+        if (cur === "large" && initialDetent === "medium" && dy < h * 0.45 && d.v < 1.2) { setDetent("medium"); setDragY(0); }
+        else close();
+        return;
+      }
+      if (dy < -40 || d.v < -0.4) { if (cur === "medium") setDetent("large"); }
+      setDragY(0);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+
+  const heightCss = detent === "large" ? "92%" : detent === "medium" ? "64%" : "auto";
+  const shown = phase === "open";
+  const dur = reduced ? 0 : SHEET_MS;
+  const transform = shown ? `translate3d(0, ${Math.max(dragY, -24)}px, 0)` : "translate3d(0, 105%, 0)";
+  const host = typeof document !== "undefined" ? document.getElementById("pb-sheet-host") : null;
+
+  const node = (
+    <div style={{ position: "absolute", inset: 0, pointerEvents: "auto", zIndex: 1 }} data-testid={testId ? `${testId}-layer` : undefined}>
+      <div aria-hidden="true" onClick={dismissible ? close : undefined}
+        style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.40)",
+          opacity: shown ? Math.max(0, 1 - Math.max(0, dragY) / 600) : 0,
+          transition: dragging ? "none" : `opacity ${reduced ? 0 : 320}ms ease` }} />
+      <div ref={sheetRef} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
+        data-testid={testId} data-detent={detent} data-phase={phase}
+        style={{ position: "absolute", left: 0, right: 0, bottom: 0,
+          height: heightCss, maxHeight: "92%",
+          background: isDark ? "#151518" : STEEP.white,
+          borderRadius: "24px 24px 0 0",
+          boxShadow: "0 -8px 40px rgba(0,0,0,0.18)",
+          display: "flex", flexDirection: "column", fontFamily: STEEP.sans, outline: "none",
+          transform, willChange: "transform",
+          transition: dragging ? "none" : `transform ${dur}ms ${IOS_EASE}, height ${dur}ms ${IOS_EASE}`,
+          paddingBottom: "var(--pb-safe-bottom, env(safe-area-inset-bottom))",
+        }}>
+        <div onPointerDown={onPointerDown}
+          style={{ touchAction: "none", flexShrink: 0, cursor: dragging ? "grabbing" : "grab" }}>
+          <div style={{ display: "flex", justifyContent: "center" }}>
+            <button type="button" data-testid={testId ? `${testId}-grabber` : undefined}
+              aria-label={detent === "large" ? "Shrink sheet" : "Expand sheet"}
+              onClick={() => setDetent(d => d === "large" ? (initialDetent === "auto" ? "auto" : "medium") : "large")}
+              style={{ width: 88, height: 44, margin: "0 0 -18px", border: "none", background: "none", padding: 0,
+                display: "flex", alignItems: "center", justifyContent: "center", cursor: "inherit" }}>
+              <span style={{ width: 36, height: 5, borderRadius: 3,
+                background: isDark ? "rgba(255,255,255,0.22)" : STEEP.dove }} />
+            </button>
+          </div>
+          {header?.(api)}
+        </div>
+        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          {children(api)}
+        </div>
+      </div>
+    </div>
+  );
+  return host ? createPortal(node, host) : node;
+}
+
+// ─── Category covers (Pinterest board collage / Photos album cover) ───────────
+function CoverTile({ play, catId, radius = 0, glyph = true }: { play?: UserPlayItem; catId: string; radius?: number; glyph?: boolean }) {
+  const col = catColor(catId);
+  return (
+    <div style={{ position: "relative", overflow: "hidden", borderRadius: radius, width: "100%", height: "100%",
+      background: play ? "#111" : `linear-gradient(150deg, ${col}38 0%, ${col}14 100%)` }}>
+      {play ? <PlaybookClipPreview play={play as FeedPlay} /> : glyph ? (
+        <svg viewBox="0 0 40 40" width="46%" height="46%" aria-hidden="true"
+          style={{ position: "absolute", left: "27%", top: "27%", opacity: 0.55 }}>
+          <path d="M6 8l8 8M14 8l-8 8" stroke={col} strokeWidth="2.6" strokeLinecap="round" />
+          <circle cx="29" cy="28" r="5.5" stroke={col} strokeWidth="2.6" fill="none" />
+          <path d="M14 22c4 8 9 10 15 6" stroke={col} strokeWidth="2" strokeLinecap="round" fill="none" strokeDasharray="2 3" />
+        </svg>
+      ) : null}
+    </div>
+  );
+}
+
+function recentPlaysIn(catId: string, n: number): UserPlayItem[] {
+  return playsInCat(catId).filter(p => !isInboxPlay(p))
+    .sort((a, b) => b.addedAt.getTime() - a.addedAt.getTime()).slice(0, n);
+}
+
+/** One large tile + two stacked (Pinterest board cover). */
+function CategoryCollage({ catId, plays, radius = 16 }: { catId: string; plays?: UserPlayItem[]; radius?: number }) {
+  const ps = plays ?? recentPlaysIn(catId, 3);
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gridTemplateRows: "1fr 1fr", gap: 2,
+      width: "100%", height: "100%", borderRadius: radius, overflow: "hidden" }}>
+      <div style={{ gridRow: "1 / span 2" }}><CoverTile play={ps[0]} catId={catId} /></div>
+      <div><CoverTile play={ps[1]} catId={catId} glyph={false} /></div>
+      <div><CoverTile play={ps[2]} catId={catId} glyph={false} /></div>
+    </div>
+  );
+}
+
+function plural(n: number, one: string, many = one + "s") { return `${n} ${n === 1 ? one : many}`; }
+
+function catMeta(catId: string): string {
+  const n = playsInCat(catId).filter(p => !isInboxPlay(p)).length;
+  const k = children(catId).length;
+  return k ? `${plural(n, "play")} · ${plural(k, "subcategory", "subcategories")}` : plural(n, "play");
+}
+
+// ─── The picker ───────────────────────────────────────────────────────────────
+type PickResult = { ok: boolean; error?: string; undo?: () => void };
+type PickerRequest = {
+  mode: "save" | "move" | "intake";
+  plays: UserPlayItem[];
+  currentCatId?: string;
+  title?: string;
+  subtitle?: string;
+  onPick: (play: UserPlayItem, cat: Cat) => Promise<PickResult>;
+  /** Intake only: drop this clip from the queue (filed or skipped). */
+  onAdvance?: (play: UserPlayItem) => void;
+  onClosed?: () => void;
+};
+const PickerCtx = createContext<{ openPicker: (r: PickerRequest) => void }>({ openPicker: () => {} });
+function usePicker() { return useContext(PickerCtx); }
+
+function platformName(p: string) {
+  return p === "twitter" ? "X" : p === "instagram" ? "Instagram" : p === "tiktok" ? "TikTok" : p === "facebook" ? "Facebook" : p;
+}
+
+function ChevronRight({ color }: { color: string }) {
+  return (
+    <svg width="7" height="12" viewBox="0 0 7 12" fill="none" aria-hidden="true">
+      <path d="M1 1l5 5-5 5" stroke={color} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => void }) {
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  const toast = useToast();
+  const reduced = useReducedMotion();
+  const [level, setLevel] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (listRef.current) listRef.current.scrollTop = 0; }, [level]);
+  const [dir, setDir] = useState<"push" | "pop">("push");
+  const [query, setQuery] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [filed, setFiled] = useState(0);
+  const [, bump] = useState(0);
+  const play = req.plays[0];
+  const total = filed + req.plays.length;
+  const index = filed + 1;
+  const apiRef = useRef<SheetApi | null>(null);
+
+  useEffect(() => {
+    const on = () => bump(n => n + 1);
+    window.addEventListener("pb-cats-changed", on);
+    return () => window.removeEventListener("pb-cats-changed", on);
+  }, []);
+
+  if (!play) return null;
+  const verb = req.mode === "move" ? "Moved to" : "Saved to";
+  const title = req.title ?? (req.mode === "move" ? "Move to…" : req.mode === "intake" ? "File this play" : "Save to Playbook");
+  const clipTitle = req.subtitle ?? (play.title && play.title !== "New shared clip" ? play.title : `Shared from ${platformName(play.platform)}`);
+
+  const recent = loadRecentCats().map(id => CATEGORIES.find(c => c.id === id)).filter((c): c is Cat => !!c)
+    .filter(c => c.id !== req.currentCatId).slice(0, 3);
+  const suggested = recent.length ? [] : CATEGORIES
+    .map(c => ({ c, n: playsInCat(c.id).filter(p => !isInboxPlay(p)).length }))
+    .filter(x => x.n > 0 && children(x.c.id).length === 0 && x.c.id !== req.currentCatId)
+    .sort((a, b) => b.n - a.n).slice(0, 3).map(x => x.c);
+  const quick = recent.length ? recent : suggested;
+  const showSearch = CATEGORIES.length > 8;
+  const q = query.trim().toLowerCase();
+  const hits = q ? CATEGORIES.filter(c => c.name.toLowerCase().includes(q) ||
+    (parentName(c.id) ?? "").toLowerCase().includes(q)) : [];
+  const exact = q ? CATEGORIES.some(c => c.name.toLowerCase() === q) : true;
+  const levelCat = level ? CATEGORIES.find(c => c.id === level) : null;
+
+  async function pick(cat: Cat) {
+    if (busyId) return;
+    if (cat.id === req.currentCatId) return;
+    setBusyId(cat.id); setErr(null);
+    let res: PickResult;
+    try { res = await req.onPick(play, cat); }
+    catch { res = { ok: false, error: "Couldn't save — try again." }; }
+    if (!res.ok) { setBusyId(null); if (res.error) setErr(res.error); return; }
+    pushRecentCat(cat.id);
+    haptic("success");
+    setFlashId(cat.id);
+    toast(`${verb} ${cat.name}`, res.undo ? { action: { label: "Undo", onPress: res.undo }, duration: 5000 } : { duration: 2600 });
+    await wait(reduced ? 0 : 280);
+    setBusyId(null); setFlashId(null); setCreating(false); setNewName(""); setQuery("");
+    if (req.mode === "intake" && req.plays.length > 1) {
+      setFiled(f => f + 1); setDir("push"); setLevel(null);
+      req.onAdvance?.(play);
+    } else {
+      apiRef.current?.close();
+    }
+  }
+
+  function skipOne() {
+    setFiled(f => f + 1); setLevel(null); setQuery("");
+    req.onAdvance?.(play);
+  }
+
+  function drill(id: string | null) {
+    haptic("selection");
+    setDir(id ? "push" : "pop");
+    setLevel(id); setCreating(false); setNewName(""); setErr(null);
+  }
+
+  function createAndPick(name: string) {
+    const clean = name.trim();
+    if (!clean) return;
+    const cat = createCategory(clean, q ? null : level);
+    void pick(cat);
+  }
+
+  const rowBase: React.CSSProperties = {
+    width: "100%", minHeight: 64, display: "flex", alignItems: "center", gap: 12,
+    padding: "10px 20px", background: "none", border: "none", textAlign: "left",
+    cursor: "pointer", fontFamily: STEEP.sans, color: T.text,
+  };
+
+  function renderRow(cat: Cat, crumb?: string | null, allLabel?: string, key?: string) {
+    const kids = children(cat.id);
+    const drillable = !allLabel && kids.length > 0 && !q;
+    const isCurrent = cat.id === req.currentCatId;
+    const busy = busyId === cat.id;
+    const flash = flashId === cat.id;
+    const name = allLabel ?? cat.name;
+    return (
+      <button key={key ?? cat.id} type="button" data-testid="picker-row" data-cat={cat.id}
+        aria-label={drillable ? `${cat.name}, ${plural(kids.length, "subcategory", "subcategories")}. Open` :
+          isCurrent ? `${name}, current category` : `${req.mode === "move" ? "Move to" : "Save to"} ${name}`}
+        aria-disabled={isCurrent || undefined}
+        onClick={() => drillable ? drill(cat.id) : pick(cat)}
+        style={{ ...rowBase, opacity: isCurrent ? 0.5 : 1,
+          background: flash ? (isDark ? "rgba(26,115,56,0.22)" : "rgba(26,115,56,0.12)") : "none",
+          transition: "background .2s ease" }}>
+        <div style={{ width: 44, height: 44, flexShrink: 0 }}>
+          {allLabel ? <CategoryCollage catId={cat.id} radius={10} /> : <CoverTile play={recentPlaysIn(cat.id, 1)[0]} catId={cat.id} radius={10} />}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: catColor(cat.id) }} />
+            <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em",
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
+          </div>
+          <div style={{ fontSize: 12.5, color: T.textFaint, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {crumb ? `${crumb} · ` : ""}{isCurrent ? "Current" : catMeta(cat.id)}
+          </div>
+        </div>
+        <div style={{ width: 24, display: "flex", justifyContent: "flex-end", flexShrink: 0 }}>
+          {busy || flash ? (
+            flash ? (
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="10" cy="10" r="10" fill={STEEP.field} />
+                <path d="M5.5 10.2l3 3 6-6.4" stroke="#fff" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            ) : <span className="pb-spinner" aria-hidden="true" />
+          ) : drillable ? <ChevronRight color={T.textFaint} /> : null}
+        </div>
+      </button>
+    );
+  }
+
+  function sectionLabel(c: React.ReactNode) {
+    return <div style={{ fontSize: 12, fontWeight: 600, color: T.textFaint, letterSpacing: "0.02em",
+      padding: "14px 20px 4px" }}>{c}</div>;
+  }
+
+  function renderCreate(parent: string | null) {
+    const label = parent ? "New subcategory" : "New category";
+    if (!creating) {
+      return (
+        <button type="button" data-testid="picker-create" onClick={() => { setCreating(true); setNewName(""); }}
+          aria-label={parent ? `New subcategory in ${CATEGORIES.find(c => c.id === parent)?.name}` : "New category"}
+          style={{ ...rowBase, color: T.text }}>
+          <div style={{ width: 44, height: 44, borderRadius: 10, flexShrink: 0,
+            border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : STEEP.dove}`,
+            display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
+          </div>
+          <span style={{ fontSize: 16, fontWeight: 600 }}>{label}</span>
+        </button>
+      );
+    }
+    return (
+      <form onSubmit={e => { e.preventDefault(); createAndPick(newName); }}
+        style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 20px" }}>
+        <input autoFocus value={newName} onChange={e => setNewName(e.target.value.slice(0, 40))}
+          aria-label={label + " name"} placeholder={parent ? "e.g. Mesh" : "e.g. Red Zone"}
+          enterKeyHint="done"
+          style={{ flex: 1, minWidth: 0, height: 44, borderRadius: 12, padding: "0 14px",
+            border: `1px solid ${T.divider}`, background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
+            color: T.text, fontSize: 16, fontFamily: STEEP.sans, outline: "none" }} />
+        <button type="submit" disabled={!newName.trim()} data-testid="picker-create-submit"
+          style={{ height: 44, minWidth: 76, borderRadius: 12, border: "none", padding: "0 14px",
+            background: newName.trim() ? STEEP.ink : (isDark ? "rgba(255,255,255,0.08)" : STEEP.fog),
+            color: newName.trim() ? "#fff" : T.textFaint, fontWeight: 600, fontSize: 15, cursor: "pointer",
+            fontFamily: STEEP.sans }}>Create</button>
+        <button type="button" onClick={() => setCreating(false)} aria-label="Cancel new category"
+          style={{ height: 44, width: 44, border: "none", background: "none", color: T.textSec, fontSize: 15, cursor: "pointer" }}>✕</button>
+      </form>
+    );
+  }
+
+  const listAnim = reduced ? undefined : `${dir === "push" ? "pbSheetPush" : "pbSheetPop"} ${SHEET_MS - 120}ms ${IOS_EASE}`;
+
+  return (
+    <BottomSheet label={title} onClose={() => { req.onClosed?.(); onClose(); }} testId="picker"
+      detent="medium"
+      header={(api) => { apiRef.current = api; return (
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "2px 12px 12px 20px" }}>
+          <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
+            flexShrink: 0, background: "#111", animation: reduced ? undefined : `pbFadeIn 260ms ease` }}
+            data-testid="picker-thumb">
+            <PlaybookClipPreview play={play as FeedPlay} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ fontFamily: STEEP.serif, fontSize: 20, color: T.text, letterSpacing: "-0.02em",
+                whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</div>
+              {total > 1 && (
+                <span data-testid="picker-queue" style={{ fontSize: 12, fontWeight: 600, color: T.textSec,
+                  background: isDark ? "rgba(255,255,255,0.08)" : STEEP.fog, borderRadius: 999, padding: "3px 8px",
+                  whiteSpace: "nowrap" }}>{index} of {total}</span>
+              )}
+            </div>
+            <div data-testid="picker-clip-title" style={{ fontSize: 13, color: T.textFaint, marginTop: 2,
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{clipTitle}</div>
+          </div>
+          <button type="button" aria-label={req.mode === "intake" ? "Not now" : "Close"} data-testid="picker-close"
+            onClick={() => api.close()}
+            style={{ width: 44, height: 44, borderRadius: 22, border: "none", flexShrink: 0, cursor: "pointer",
+              background: "none", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <span style={{ width: 30, height: 30, borderRadius: 15, background: isDark ? "rgba(255,255,255,0.10)" : STEEP.fog,
+              display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><path d="M1 1l9 9M10 1l-9 9" stroke={T.textSec} strokeWidth="1.7" strokeLinecap="round" /></svg>
+            </span>
+          </button>
+        </div>
+      ); }}>
+      {(api) => (
+        <>
+          {(showSearch || level) && (
+            <div style={{ padding: "0 20px 8px", display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+              {level && !q && (
+                <button type="button" onClick={() => drill(null)} aria-label="Back to all categories" data-testid="picker-back"
+                  style={{ height: 44, minWidth: 44, border: "none", background: "none", cursor: "pointer",
+                    display: "flex", alignItems: "center", gap: 6, color: T.text, fontSize: 15, fontWeight: 600,
+                    padding: "0 4px 0 0", fontFamily: STEEP.sans }}>
+                  <svg width="8" height="14" viewBox="0 0 8 14" aria-hidden="true"><path d="M7 1L1 7l6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{levelCat?.name}</span>
+                </button>
+              )}
+              {showSearch && (
+                <div style={{ flex: 1, position: "relative" }}>
+                  <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"
+                    style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }}>
+                    <circle cx="7" cy="7" r="5" stroke={T.textFaint} strokeWidth="1.6" fill="none" />
+                    <path d="M11 11l3 3" stroke={T.textFaint} strokeWidth="1.6" strokeLinecap="round" />
+                  </svg>
+                  <input type="search" value={query} data-testid="picker-search"
+                    onChange={e => setQuery(e.target.value)} onFocus={() => api.expand()}
+                    placeholder="Search categories" aria-label="Search categories"
+                    style={{ width: "100%", boxSizing: "border-box", height: 40, borderRadius: 12, padding: "0 12px 0 34px",
+                      border: "none", background: isDark ? "rgba(255,255,255,0.07)" : "rgba(118,118,128,0.12)",
+                      color: T.text, fontSize: 16, fontFamily: STEEP.sans, outline: "none" }} />
+                </div>
+              )}
+            </div>
+          )}
+          {err && <div role="alert" style={{ color: "#c0392b", fontSize: 13, padding: "4px 20px 6px" }}>{err}</div>}
+          <div ref={listRef} className="hide-scrollbar" style={{ flex: 1, overflowY: "auto", overflowX: "hidden",
+            paddingBottom: 12 }}>
+            <div key={q ? "search" : level ?? "root"} style={{ animation: q ? undefined : listAnim }}>
+              {q ? (
+                <>
+                  {hits.map(c => renderRow(c, parentName(c.id)))}
+                  {!exact && (
+                    <button type="button" data-testid="picker-create-from-search" onClick={() => createAndPick(query)}
+                      style={{ ...rowBase }} aria-label={`Create category ${query.trim()} and save`}>
+                      <div style={{ width: 44, height: 44, borderRadius: 10, flexShrink: 0,
+                        border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : STEEP.dove}`,
+                        display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
+                      </div>
+                      <span style={{ fontSize: 16, fontWeight: 600 }}>Create “{query.trim()}”</span>
+                    </button>
+                  )}
+                </>
+              ) : level && levelCat ? (
+                <>
+                  {renderRow(levelCat, null, `All ${levelCat.name}`, "all")}
+                  {children(level).map(c => renderRow(c))}
+                  {renderCreate(level)}
+                </>
+              ) : (
+                <>
+                  {quick.length > 0 && sectionLabel(recent.length ? "Recent" : "Suggested")}
+                  {quick.map(c => renderRow(c, parentName(c.id), undefined, "q" + c.id))}
+                  {sectionLabel("All categories")}
+                  {topLevelCats().map(c => renderRow(c))}
+                  {renderCreate(null)}
+                </>
+              )}
+            </div>
+          </div>
+          {req.mode === "intake" && total > 1 && req.plays.length > 1 && (
+            <div style={{ padding: "6px 20px 10px", borderTop: `1px solid ${T.divider}`, flexShrink: 0, display: "flex", justifyContent: "center" }}>
+              <button type="button" onClick={skipOne} data-testid="picker-skip"
+                style={{ height: 44, border: "none", background: "none", color: T.textSec, fontSize: 15,
+                  fontWeight: 500, cursor: "pointer", fontFamily: STEEP.sans }}>Skip this one — file it later</button>
+            </div>
+          )}
+        </>
+      )}
+    </BottomSheet>
+  );
+}
+
+/** Small sheet with one text field — "New category" / "New subcategory". */
+function NewCategorySheet({ parentId, onClose, onCreated }: { parentId: string | null; onClose: () => void; onCreated?: (c: Cat) => void }) {
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  const [name, setName] = useState("");
+  const parent = parentId ? CATEGORIES.find(c => c.id === parentId) : null;
+  const label = parent ? `New subcategory in ${parent.name}` : "New category";
+  return (
+    <BottomSheet label={label} onClose={onClose} detent="auto" testId="newcat">
+      {(api) => (
+        <form onSubmit={e => { e.preventDefault(); if (!name.trim()) return; const c = createCategory(name, parentId); haptic("success"); onCreated?.(c); api.close(); }}
+          style={{ padding: "4px 20px 24px" }}>
+          <div style={{ fontFamily: STEEP.serif, fontSize: 22, color: T.text, letterSpacing: "-0.02em", marginBottom: 14 }}>{label}</div>
+          <input autoFocus value={name} onChange={e => setName(e.target.value.slice(0, 40))}
+            aria-label="Name" placeholder={parent ? "e.g. Mesh" : "e.g. Red Zone"} data-testid="newcat-input"
+            style={{ width: "100%", boxSizing: "border-box", height: 48, borderRadius: 12, padding: "0 14px",
+              border: `1px solid ${T.divider}`, background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
+              color: T.text, fontSize: 16, fontFamily: STEEP.sans, outline: "none", marginBottom: 12 }} />
+          <button type="submit" disabled={!name.trim()} data-testid="newcat-submit"
+            style={{ width: "100%", height: 50, borderRadius: 14, border: "none",
+              background: name.trim() ? STEEP.ink : (isDark ? "rgba(255,255,255,0.08)" : STEEP.fog),
+              color: name.trim() ? "#fff" : T.textFaint, fontWeight: 600, fontSize: 16, cursor: "pointer", fontFamily: STEEP.sans }}>
+            Create
+          </button>
+        </form>
+      )}
+    </BottomSheet>
+  );
+}
+
+/** iOS-style push/pop between Playbook screens; no motion when reduced. */
+function ScreenStack({ screenKey, depth, children: content }: { screenKey: string; depth: number; children: React.ReactNode }) {
+  const reduced = useReducedMotion();
+  // Derived from the previous screen during render (React's "store info from previous renders" pattern),
+  // so a re-render mid-slide keeps the same animation.
+  const [st, setSt] = useState<{ key: string; depth: number; anim?: string }>({ key: screenKey, depth });
+  if (st.key !== screenKey) {
+    const anim = reduced || (depth === 0 && st.depth === 0) ? undefined
+      : `${depth >= st.depth ? "pbPush" : "pbPop"} ${SHEET_MS - 80}ms ${IOS_EASE}`;
+    setSt({ key: screenKey, depth, anim });
+  }
+  const anim = st.key === screenKey ? st.anim : undefined;
+  return (
+    <div key={screenKey} data-testid="screen" data-screen={screenKey}
+      style={{ position: "absolute", inset: 0, animation: anim, willChange: anim ? "transform" : undefined }}>
+      {content}
+    </div>
+  );
+}
+
+// ─── PLAYBOOK SCREEN (Instagram collections / Pinterest boards / Photos albums) ─
+function PressCard({ onClick, ariaLabel, testId, children: c, style }: {
+  onClick: () => void; ariaLabel: string; testId?: string; children: React.ReactNode; style?: React.CSSProperties }) {
+  const reduced = useReducedMotion();
+  const [down, setDown] = useState(false);
+  return (
+    <button type="button" onClick={onClick} aria-label={ariaLabel} data-testid={testId}
+      onPointerDown={() => setDown(true)} onPointerUp={() => setDown(false)} onPointerLeave={() => setDown(false)}
+      style={{ background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer",
+        fontFamily: STEEP.sans, transform: down && !reduced ? "scale(0.97)" : "none",
+        transition: reduced ? "none" : `transform 240ms ${IOS_EASE}`, minWidth: 0, ...style }}>
+      {c}
+    </button>
+  );
+}
+
+function openImportSheet() { window.dispatchEvent(new CustomEvent("pb-open-import")); }
+
+function EmptyState({ title, body, action }: { title: string; body: string; action?: { label: string; onPress: () => void } }) {
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  return (
+    <div data-testid="empty-state" style={{ padding: "40px 32px 24px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center" }}>
+      <svg width="72" height="56" viewBox="0 0 72 56" aria-hidden="true" style={{ marginBottom: 14, opacity: 0.7 }}>
+        <path d="M10 12l10 10M20 12L10 22" stroke={T.textFaint} strokeWidth="2.6" strokeLinecap="round" />
+        <circle cx="56" cy="40" r="7" stroke={T.textFaint} strokeWidth="2.6" fill="none" />
+        <path d="M22 30c8 14 18 18 28 12" stroke={T.textFaint} strokeWidth="2" strokeLinecap="round" fill="none" strokeDasharray="3 4" />
+      </svg>
+      <div style={{ fontFamily: STEEP.serif, fontSize: 20, color: T.text, letterSpacing: "-0.02em", marginBottom: 6 }}>{title}</div>
+      <div style={{ fontSize: 14, color: T.textSec, lineHeight: 1.45, maxWidth: 280 }}>{body}</div>
+      {action && (
+        <button type="button" onClick={action.onPress}
+          style={{ marginTop: 18, height: 44, padding: "0 20px", borderRadius: 999, border: "none",
+            background: STEEP.ink, color: "#fff", fontWeight: 600, fontSize: 15, cursor: "pointer", fontFamily: STEEP.sans }}>
+          {action.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
@@ -2625,374 +3173,307 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const T = th(isDark);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
-  // Only the coach's own clips — the seeded sample FEED made an empty account
-  // read "11 clips · 4 saved".
+  const [newCat, setNewCat] = useState(false);
   const ownPlays = plays.filter(p => !SAMPLE_IDS.has(p.id));
-  const totalClips = ownPlays.length;
+  const inbox = ownPlays.filter(isInboxPlay);
   const totalSaved = ownPlays.filter(p => !isInboxPlay(p)).length;
-  const likedCount = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p))).length;
+  const liked = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p)));
+  const tops = topLevelCats();
 
   return (
-    <div style={{ display:"flex", flexDirection:"column", height:"100%",
-      background:T.bg }}>
-
-      {/* Header */}
-      <div style={{ padding:"calc(28px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 16px", flexShrink:0,
-        borderBottom:`1px solid ${T.divider}` }}>
-        <div style={{ fontSize:32, fontWeight:400, color:T.text,
-          fontFamily:STEEP.serif,
-          letterSpacing:"-0.03em", lineHeight:1.1, marginBottom:6 }}>Playbook</div>
-        <div style={{ fontSize:13, color:T.textFaint,
-          letterSpacing:"-0.009em", fontVariantNumeric:"tabular-nums", marginBottom:14 }}>
-          {totalClips} clip{totalClips !== 1 ? "s" : ""}
+    <div style={{ display:"flex", flexDirection:"column", height:"100%", background:T.bg }}>
+      <div style={{ padding:"calc(24px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 12px", flexShrink:0 }}>
+        <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+          <h1 style={{ margin:0, fontSize:32, fontWeight:400, color:T.text, fontFamily:STEEP.serif,
+            letterSpacing:"-0.03em", lineHeight:1.1 }}>Playbook</h1>
+          <button type="button" aria-label="New category" data-testid="playbook-new-category" onClick={() => setNewCat(true)}
+            style={{ width:44, height:44, borderRadius:22, border:"none", cursor:"pointer", background:"none",
+              display:"flex", alignItems:"center", justifyContent:"center" }}>
+            <span style={{ width:34, height:34, borderRadius:17, background: isDark ? "rgba(255,255,255,0.08)" : STEEP.white,
+              boxShadow: isDark ? "none" : "0 1px 3px rgba(0,0,0,0.08)", display:"flex", alignItems:"center", justifyContent:"center" }}>
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.text} strokeWidth="1.9" strokeLinecap="round" /></svg>
+            </span>
+          </button>
+        </div>
+        <div style={{ fontSize:13, color:T.textFaint, margin:"4px 0 12px", fontVariantNumeric:"tabular-nums" }}>
+          <span style={{ color: T.accent }}>{plural(totalSaved, "play")}</span>
           <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
-          <span style={{ color:T.accent }}>{totalSaved} saved</span>
+          {plural(tops.length, "category", "categories")}
         </div>
         <SearchField value={query} onChange={setQuery} />
       </div>
 
-      {/* List */}
-      <div style={{ flex:1, overflowY:"auto", padding:"16px 16px 100px",
-        display:"flex", flexDirection:"column", gap:10 }}
-        className="hide-scrollbar">
-
+      <div style={{ flex:1, overflowY:"auto", padding:"4px 16px 110px" }} className="hide-scrollbar">
         {query.trim() ? (
-          <SearchResults
-            query={query}
+          <SearchResults query={query}
             onOpen={p => navigate({ id:"clip", playId:p.id, from:{ id:"playbook" } })}
-            onActions={p => setMenu({ play:p, from:{ id:"playbook" } })}
-          />
+            onActions={p => setMenu({ play:p, from:{ id:"playbook" } })} />
         ) : <>
-        {/* Streak card — self-mastery reward, top of Playbook */}
-        <StreakCard />
+          <StreakCard />
 
-        {/* ── Liked Plays card ───────────────────────────────────────────── */}
-        <PressRow onClick={() => navigate({ id:"liked" })}>
-          <div style={{
-            background: T.card,
-            borderRadius:24, padding:"16px 20px",
-            display:"flex", alignItems:"center", gap:14,
-            boxShadow: T.cardShadow,
-            border:`1px solid ${T.cardBorder}`,
-          }}>
-            <div style={{ width:44, height:44, borderRadius:12, flexShrink:0,
-              background: isDark ? "rgba(255,77,77,0.18)" : "#fde8e8",
-              display:"flex", alignItems:"center", justifyContent:"center" }}>
-              <svg width="20" height="18" viewBox="0 0 20 18" fill="none">
-                <path d="M10 16.5S1 11 1 5.5a4.5 4.5 0 018.54-1.97L10 4l.46-.47A4.5 4.5 0 0119 5.5C19 11 10 16.5 10 16.5z"
-                  fill="#c0392b"/>
-              </svg>
-            </div>
-            <div style={{ flex:1, minWidth:0 }}>
-              <div style={{ fontSize:15, fontWeight:500, color:T.text,
-                letterSpacing:"-0.009em", marginBottom:4 }}>Liked Plays</div>
-              <div style={{ fontSize:12, color:T.textFaint, letterSpacing:"-0.009em" }}>
-                {likedCount} clip{likedCount !== 1 ? "s" : ""}
-              </div>
-            </div>
-            <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-              <path d="M1 1l4 4-4 4" stroke={T.textFaint}
-                strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          </div>
-        </PressRow>
-
-        {topLevel.map(cat => {
-          const col         = catColor(cat.id);
-          const kids        = children(cat.id);
-          const count       = playsInCat(cat.id).length;
-          const saved       = playsInCat(cat.id).filter(p => p.savedAt).length;
-          const visibleKids = kids.slice(0, 3);
-          const overflow    = kids.length - visibleKids.length;
-
-          return (
-            <PressRow key={cat.id} onClick={() => navigate({ id:"category", catId:cat.id })}>
-              <div style={{
-                background: T.card,
-                borderRadius:24, padding:"18px 20px 16px",
-                display:"flex", flexDirection:"column", gap:12,
-                boxShadow: T.cardShadow,
-                border:`1px solid ${T.cardBorder}`,
-              }}>
-
-                {/* Name + count */}
-                <div style={{ display:"flex", alignItems:"center",
-                  justifyContent:"space-between", gap:12 }}>
-                  <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-                    <div style={{ width:8, height:8, borderRadius:"50%", flexShrink:0,
-                      background:col }} />
-                    <span style={{ fontSize:16, fontWeight:500,
-                      color:T.text, letterSpacing:"-0.009em" }}>{cat.name}</span>
-                  </div>
-                  <div style={{ display:"flex", alignItems:"center", gap:8, flexShrink:0 }}>
-                    <span style={{ fontSize:14, color:T.textFaint,
-                      fontVariantNumeric:"tabular-nums", letterSpacing:"-0.009em" }}>{count}</span>
-                    <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-                      <path d="M1 1l4 4-4 4" stroke={T.textFaint}
-                        strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                    </svg>
-                  </div>
+          {inbox.length > 0 && (
+            <PressCard testId="to-file-tray" ariaLabel={`To file, ${plural(inbox.length, "play")} waiting. File now`}
+              onClick={() => window.dispatchEvent(new CustomEvent("pb-open-intake"))}
+              style={{ display:"block", width:"100%", marginTop:10 }}>
+              <div style={{ display:"flex", alignItems:"center", gap:12, padding:"10px 12px", borderRadius:18,
+                background: isDark ? T.card : T.warm, boxShadow: T.cardShadow, border:`1px solid ${isDark ? T.cardBorder : "transparent"}` }}>
+                <div style={{ display:"flex" }}>
+                  {inbox.slice(0, 3).map((p, i) => (
+                    <div key={p.id} style={{ width:30, height:40, borderRadius:6, overflow:"hidden", position:"relative",
+                      marginLeft: i ? -10 : 0, border:`2px solid ${isDark ? "#151518" : "#fff"}`, background:"#111" }}>
+                      <PlaybookClipPreview play={p as FeedPlay} />
+                    </div>
+                  ))}
                 </div>
+                <div style={{ flex:1, minWidth:0 }}>
+                  <div style={{ fontSize:15, fontWeight:600, color:T.text }}>To file</div>
+                  <div style={{ fontSize:12.5, color:T.textFaint }}>{plural(inbox.length, "shared play")} waiting for a category</div>
+                </div>
+                <span style={{ fontSize:14, fontWeight:600, color:T.accent, padding:"0 4px" }}>File now</span>
+              </div>
+            </PressCard>
+          )}
 
-                {/* Divider */}
-                <div style={{ height:1, background:T.divider }} />
-
-                {/* Chips + saved */}
-                <div style={{ display:"flex", alignItems:"center",
-                  justifyContent:"space-between", gap:8 }}>
-                  <div style={{ display:"flex", gap:5, flexWrap:"nowrap",
-                    overflow:"hidden", minWidth:0 }}>
-                    {visibleKids.map(k => (
-                      <span key={k.id} style={{ fontSize:11, whiteSpace:"nowrap", flexShrink:0,
-                        color:T.textSec, letterSpacing:"-0.009em",
-                        background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
-                        border:`1px solid ${T.divider}`,
-                        borderRadius:999, padding:"3px 9px" }}>
-                        {k.name}
-                      </span>
+          <div data-testid="category-grid" style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"18px 12px", marginTop:16 }}>
+            <PressCard testId="category-card" ariaLabel={`Liked Plays, ${plural(liked.length, "play")}`} onClick={() => navigate({ id:"liked" })}>
+              <div style={{ aspectRatio:"1 / 1", width:"100%", borderRadius:16, overflow:"hidden",
+                background: isDark ? "rgba(255,77,77,0.14)" : "#fde8e8", position:"relative" }}>
+                {liked.length ? (
+                  <div style={{ display:"grid", gridTemplateColumns:"2fr 1fr", gridTemplateRows:"1fr 1fr", gap:2, height:"100%" }}>
+                    {[0,1,2].map(i => (
+                      <div key={i} style={{ gridRow: i === 0 ? "1 / span 2" : undefined, position:"relative", background:"#2a1214", overflow:"hidden" }}>
+                        {liked[i] && <PlaybookClipPreview play={liked[i] as FeedPlay} />}
+                      </div>
                     ))}
-                    {overflow > 0 && (
-                      <span style={{ fontSize:11, color:T.textFaint,
-                        whiteSpace:"nowrap", flexShrink:0 }}>+{overflow}</span>
-                    )}
                   </div>
-                  {saved > 0 && (
-                    <span style={{ fontSize:11, fontWeight:500, flexShrink:0,
-                      whiteSpace:"nowrap", color:col,
-                      background: isDark ? `${col}18` : `${col}12`,
-                      border:`1px solid ${col}30`,
-                      borderRadius:999, padding:"3px 9px" }}>
-                      {saved} saved
-                    </span>
-                  )}
-                </div>
+                ) : (
+                  <svg width="40" height="36" viewBox="0 0 20 18" aria-hidden="true" style={{ position:"absolute", left:"50%", top:"50%", transform:"translate(-50%,-50%)" }}>
+                    <path d="M10 16.5S1 11 1 5.5a4.5 4.5 0 018.54-1.97L10 4l.46-.47A4.5 4.5 0 0119 5.5C19 11 10 16.5 10 16.5z" fill="#c0392b" />
+                  </svg>
+                )}
               </div>
-            </PressRow>
-          );
-        })}
+              <div style={{ fontSize:15, fontWeight:600, color:T.text, marginTop:8, letterSpacing:"-0.01em" }}>Liked Plays</div>
+              <div style={{ fontSize:12.5, color:T.textFaint, marginTop:1 }}>{plural(liked.length, "play")}</div>
+            </PressCard>
+
+            {tops.map(cat => (
+              <PressCard key={cat.id} testId="category-card" ariaLabel={`${cat.name}, ${catMeta(cat.id)}`}
+                onClick={() => navigate({ id:"category", catId:cat.id })}>
+                <div style={{ aspectRatio:"1 / 1", width:"100%" }}><CategoryCollage catId={cat.id} /></div>
+                <div style={{ display:"flex", alignItems:"center", gap:7, marginTop:8, minWidth:0 }}>
+                  <span style={{ width:8, height:8, borderRadius:"50%", flexShrink:0, background:catColor(cat.id) }} />
+                  <span style={{ fontSize:15, fontWeight:600, color:T.text, letterSpacing:"-0.01em",
+                    whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{cat.name}</span>
+                </div>
+                <div style={{ fontSize:12.5, color:T.textFaint, marginTop:1 }}>{catMeta(cat.id)}</div>
+              </PressCard>
+            ))}
+
+            <PressCard testId="category-card-new" ariaLabel="New category" onClick={() => setNewCat(true)}>
+              <div style={{ aspectRatio:"1 / 1", width:"100%", borderRadius:16, boxSizing:"border-box",
+                border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : STEEP.dove}`,
+                display:"flex", alignItems:"center", justifyContent:"center" }}>
+                <svg width="22" height="22" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.6" strokeLinecap="round" /></svg>
+              </div>
+              <div style={{ fontSize:15, fontWeight:600, color:T.textSec, marginTop:8 }}>New category</div>
+            </PressCard>
+          </div>
         </>}
       </div>
       {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
+      {newCat && <NewCategorySheet parentId={null} onClose={() => setNewCat(false)}
+        onCreated={c => window.setTimeout(() => navigate({ id:"category", catId:c.id }), 380)} />}
     </div>
   );
 }
 
-// ─── Mini clip swatch strip ───────────────────────────────────────────────────
-function ClipSwatches({ catId, max = 4 }: { catId:string; max?:number }) {
-  const { isDark } = useTheme();
-  const clips = playsInCat(catId).slice(0, max);
-  if (clips.length === 0) return null;
-  return (
-    <div style={{ display:"flex", gap:3 }}>
-      {clips.map(p => (
-        <div key={p.id} style={{
-          width:28, height:18, borderRadius:4, flexShrink:0,
-          position:"relative", overflow:"hidden",
-          border: isDark ? "1px solid rgba(255,255,255,0.08)" : "1px solid rgba(0,0,0,0.06)",
-        }}>
-          <PlaybookClipPreview play={p as FeedPlay} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ─── CATEGORY SCREEN ──────────────────────────────────────────────────────────
-function CategoryScreen({ catId, navigate, from, highlightId }: { catId:string; navigate:(s:Screen)=>void; from?:Screen; highlightId?:string }) {
+// ─── CATEGORY SCREEN (Pinterest board: sections row, then all plays) ─────────
+function CategoryScreen({ catId, navigate, highlightId }: { catId:string; navigate:(s:Screen)=>void; from?:Screen; highlightId?:string }) {
   const highlightRef = useRef<HTMLDivElement>(null);
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  const toast = useToast();
+  const { openPicker } = usePicker();
+  const { plays, removePlay, restorePlay, movePlay } = usePlays();
+  const [query, setQuery] = useState("");
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
+  const [newSub, setNewSub] = useState(false);
   useEffect(() => {
     if (highlightId) highlightRef.current?.scrollIntoView({ behavior:"smooth", block:"center" });
   }, [highlightId]);
-  const { isDark } = useTheme();
-  const T = th(isDark);
-  const cat    = CATEGORIES.find(c => c.id === catId)!;
-  const col    = catColor(cat.id);
-  const kids   = children(cat.id);
-  const direct = playsInCat(cat.id).filter(p => p.categoryId === catId);
-  const allClips = playsInCat(cat.id).sort((a, b) => b.addedAt.getTime() - a.addedAt.getTime());
-  const total  = direct.length + kids.reduce((a,k) => a + playsInCat(k.id).length, 0);
+  const cat = CATEGORIES.find(c => c.id === catId);
+  if (!cat) {
+    return <EmptyState title="Category not found" body="It may have been removed." action={{ label:"Back to Playbook", onPress:() => navigate({ id:"playbook" }) }} />;
+  }
+  const parent = cat.parentId ? CATEGORIES.find(c => c.id === cat.parentId) : null;
+  const kids = children(cat.id);
+  void plays; // re-render when the library changes
+  const all = playsInCat(cat.id).filter(p => !isInboxPlay(p))
+    .sort((a, b) => b.addedAt.getTime() - a.addedAt.getTime());
+  const q = query.trim();
+  const shown = q ? searchPlays(all, q, CATEGORIES) : all;
+  const thisScreen: Screen = { id:"category", catId };
 
-  // Separate populated vs empty subcategories
-  const populated = kids.filter(k => playsInCat(k.id).length > 0);
-  const empty     = kids.filter(k => playsInCat(k.id).length === 0);
+  function toggle(id: string) {
+    setSelected(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+    haptic("selection");
+  }
+  function endSelect() { setSelecting(false); setSelected(new Set()); }
 
+  function moveSelected() {
+    const items = all.filter(p => selected.has(p.id));
+    if (!items.length) return;
+    const before = items.map(p => ({ id: p.id, catId: p.categoryId, name: p.savedAt ?? "" }));
+    openPicker({
+      mode: "move", plays: [items[0]], currentCatId: items.length === 1 ? items[0].categoryId : undefined,
+      title: items.length === 1 ? "Move to…" : `Move ${items.length} plays`,
+      subtitle: items.length === 1 ? undefined : `From ${cat!.name}`,
+      onPick: async (_p, dest) => {
+        items.forEach(p => movePlay(p.id, dest.id, dest.name));
+        return { ok: true, undo: () => before.forEach(b => movePlay(b.id, b.catId, b.name || (CATEGORIES.find(c => c.id === b.catId)?.name ?? "Playbook"))) };
+      },
+    });
+    endSelect();
+  }
+  function removeSelected() {
+    const ids = [...selected];
+    const snaps = ids.map(id => removePlay(id)).filter((p): p is UserPlayItem => !!p);
+    endSelect();
+    haptic("success");
+    toast(snaps.length === 1 ? "Removed 1 play" : `Removed ${snaps.length} plays`, {
+      duration: 5000, action: snaps.length ? { label: "Undo", onPress: () => snaps.forEach(s => restorePlay(s)) } : undefined,
+    });
+  }
+
+  const backLabel = parent ? parent.name : "Playbook";
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%", background:T.bg }}>
-
-      {/* Back nav */}
-      <div style={{ padding:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 0", flexShrink:0 }}>
-        <button onClick={() => navigate({ id:"playbook" })} aria-label="Back"
-          style={{ background:"none", border:"none", cursor:"pointer",
-            padding:"4px 0 14px", display:"flex", alignItems:"center",
-            gap:6, color:T.navBackText, fontSize:13 }}>
-          <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-            <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5"
-              strokeLinecap="round" strokeLinejoin="round"/>
-          </svg>
-          Playbook
+      <div style={{ padding:"calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 8px 0", flexShrink:0,
+        display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+        <button type="button" data-testid="nav-back" aria-label={`Back to ${backLabel}`}
+          onClick={() => navigate(parent ? { id:"category", catId: parent.id } : { id:"playbook" })}
+          style={{ height:44, minWidth:44, padding:"0 8px", border:"none", background:"none", cursor:"pointer",
+            display:"flex", alignItems:"center", gap:6, color:T.text, fontSize:16, fontFamily:STEEP.sans }}>
+          <svg width="9" height="16" viewBox="0 0 8 14" aria-hidden="true"><path d="M7 1L1 7l6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          {backLabel}
         </button>
+        {all.length > 0 && (
+          <button type="button" data-testid="select-toggle" onClick={() => selecting ? endSelect() : setSelecting(true)}
+            style={{ height:44, padding:"0 12px", border:"none", background:"none", cursor:"pointer",
+              color:T.text, fontSize:16, fontWeight:600, fontFamily:STEEP.sans }}>
+            {selecting ? "Cancel" : "Select"}
+          </button>
+        )}
       </div>
 
-      <div style={{ flex:1, overflowY:"auto", paddingBottom:100 }}>
-
-        {/* ── Hero header + View All card ─────────────────────────────────── */}
-        <div style={{ padding:"0 16px 16px" }}>
-          {/* Title row */}
-          <div style={{ marginBottom:14 }}>
-            <div style={{ fontSize:26, fontWeight:400, color:T.text,
-              fontFamily:STEEP.serif, letterSpacing:"-0.025em", lineHeight:1.1 }}>{cat.name}</div>
-            <div style={{ fontSize:12, color:T.textFaint, marginTop:4,
-              letterSpacing:"-0.009em" }}>
-              {total} clip{total !== 1 ? "s" : ""}
-              {kids.length > 0 && ` · ${kids.length} subcategories`}
-            </div>
+      <div className="hide-scrollbar" style={{ flex:1, overflowY:"auto", paddingBottom: selecting ? 170 : 110 }}>
+        <div style={{ padding:"2px 20px 12px" }}>
+          <h1 style={{ margin:0, fontSize:30, fontWeight:400, color:T.text, fontFamily:STEEP.serif,
+            letterSpacing:"-0.03em", lineHeight:1.1 }}>{cat.name}</h1>
+          <div style={{ fontSize:13, color:T.textFaint, marginTop:4 }}>
+            {selecting ? (selected.size ? `${selected.size} selected` : "Tap plays to select") : catMeta(cat.id)}
           </div>
-
-          {/* View All card */}
-          <PressRow onClick={() => navigate({ id:"grid", catId:cat.id, label:cat.name })}>
-            <div style={{
-              background: isDark ? `linear-gradient(135deg,${col}20,${col}0a)` : STEEP.apricotWash,
-              border:`1px solid ${isDark ? col+"30" : "rgba(167,140,120,0.20)"}`,
-              borderRadius:24, padding:"16px 18px",
-              display:"flex", alignItems:"center", gap:14,
-            }}>
-              <div style={{ width:40, height:40, borderRadius:"50%",
-                background: isDark ? `${col}25` : "rgba(93,42,26,0.12)",
-                display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
-                <svg width="14" height="16" viewBox="0 0 14 16" fill={isDark ? col : STEEP.rust}>
-                  <path d="M2 1.5l10 6.5L2 14.5V1.5z"/>
-                </svg>
-              </div>
-              <div style={{ flex:1, minWidth:0 }}>
-                <div style={{ fontSize:15, fontWeight:500,
-                  color: isDark ? "#fff" : STEEP.ink,
-                  letterSpacing:"-0.009em", marginBottom:4 }}>View All</div>
-                <ClipSwatches catId={cat.id} max={5} />
-              </div>
-              <div style={{ textAlign:"right", flexShrink:0 }}>
-                <div style={{ fontSize:22, fontWeight:400, fontFamily:STEEP.serif,
-                  color: isDark ? col : STEEP.rust,
-                  letterSpacing:"-0.025em", fontVariantNumeric:"tabular-nums",
-                  lineHeight:1 }}>{total}</div>
-                <div style={{ fontSize:10, color: isDark ? `${col}88` : STEEP.graphite,
-                  marginTop:2 }}>clips</div>
-              </div>
-            </div>
-          </PressRow>
         </div>
 
-        {/* ── Subcategories list ───────────────────────────────────────────── */}
-        {kids.length > 0 && (
-          <div style={{ padding:"0 16px" }}>
-            <div style={{ fontSize:11, fontWeight:500, color:T.sectionLabel,
-              letterSpacing:"0.06em", textTransform:"uppercase", marginBottom:8 }}>
-              Subcategories
-            </div>
-
-            <div style={{ background:T.card, borderRadius:20, overflow:"hidden",
-              boxShadow:T.cardShadow, border:`1px solid ${T.cardBorder}` }}>
-              {populated.map((child, i) => {
-                const n = playsInCat(child.id).length;
+        {!cat.parentId && (
+          <div style={{ marginBottom:14 }}>
+            <div style={{ fontSize:12, fontWeight:600, color:T.textFaint, padding:"0 20px 8px", letterSpacing:"0.02em" }}>Subcategories</div>
+            <div className="hide-scrollbar" data-testid="subcategory-row"
+              style={{ display:"flex", gap:10, overflowX:"auto", padding:"0 20px 4px", scrollSnapType:"x proximity" }}>
+              {kids.map(k => {
+                const n = playsInCat(k.id).filter(p => !isInboxPlay(p)).length;
                 return (
-                  <div key={child.id}>
-                    <PressRow onClick={() => navigate({ id:"category", catId:child.id })}>
-                      <div style={{ padding:"13px 16px", display:"flex",
-                        alignItems:"center", gap:12 }}>
-                        <div style={{ width:7, height:7, borderRadius:"50%", flexShrink:0,
-                          background:col }} />
-                        <div style={{ flex:1, minWidth:0 }}>
-                          <div style={{ fontSize:15, color:T.text,
-                            fontWeight:500, letterSpacing:"-0.009em", marginBottom:4 }}>{child.name}</div>
-                          <ClipSwatches catId={child.id} max={4} />
-                        </div>
-                        <div style={{ display:"flex", alignItems:"center",
-                          gap:8, flexShrink:0 }}>
-                          <span style={{ fontSize:14, color:T.textFaint,
-                            fontVariantNumeric:"tabular-nums" }}>{n}</span>
-                          <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-                            <path d="M1 1l4 4-4 4" stroke={T.textFaint}
-                              strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                          </svg>
-                        </div>
-                      </div>
-                    </PressRow>
-                    {i < populated.length - 1 && (
-                      <div style={{ height:1, background:T.divider, marginLeft:35 }} />
-                    )}
-                  </div>
+                  <PressCard key={k.id} testId="subcategory-card" ariaLabel={`${k.name}, ${plural(n, "play")}`}
+                    onClick={() => navigate({ id:"category", catId:k.id })}
+                    style={{ width:120, flexShrink:0, scrollSnapAlign:"start" }}>
+                    <div style={{ width:120, aspectRatio:"3 / 4", opacity: n ? 1 : 0.85 }}><CategoryCollage catId={k.id} radius={14} /></div>
+                    <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:6, minWidth:0 }}>
+                      <span style={{ width:7, height:7, borderRadius:"50%", flexShrink:0, background:catColor(k.id) }} />
+                      <span style={{ fontSize:14, fontWeight:600, color:T.text, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{k.name}</span>
+                    </div>
+                    <div style={{ fontSize:12, color:T.textFaint }}>{plural(n, "play")}</div>
+                  </PressCard>
                 );
               })}
-
-              {/* Empty subcategories */}
-              {empty.length > 0 && populated.length > 0 && (
-                <div style={{ height:1, background:T.divider }} />
-              )}
-              {empty.map((child, i) => (
-                <div key={child.id}>
-                  <div style={{ padding:"12px 16px", display:"flex",
-                    alignItems:"center", gap:12, opacity:0.38 }}>
-                    <div style={{ width:7, height:7, borderRadius:"50%", flexShrink:0,
-                      background:T.textFaint }} />
-                    <span style={{ flex:1, fontSize:15, color:T.textSec,
-                      fontWeight:400, letterSpacing:"-0.009em" }}>{child.name}</span>
-                    <span style={{ fontSize:12, color:T.textFaint }}>
-                      Empty
-                    </span>
-                  </div>
-                  {i < empty.length - 1 && (
-                    <div style={{ height:1, background:T.divider, marginLeft:35 }} />
-                  )}
+              <PressCard testId="subcategory-new" ariaLabel={`New subcategory in ${cat.name}`} onClick={() => setNewSub(true)}
+                style={{ width:120, flexShrink:0 }}>
+                <div style={{ width:120, aspectRatio:"3 / 4", borderRadius:14, boxSizing:"border-box",
+                  border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : STEEP.dove}`,
+                  display:"flex", alignItems:"center", justifyContent:"center" }}>
+                  <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.6" strokeLinecap="round" /></svg>
                 </div>
-              ))}
+                <div style={{ fontSize:14, fontWeight:600, color:T.textSec, marginTop:6 }}>New</div>
+              </PressCard>
             </div>
           </div>
         )}
 
-        {/* Every clip saved in this category (and its subcategories) */}
-        {allClips.length > 0 && (
-          <div style={{ marginTop:24, padding:"0 16px" }}>
-            <div style={{ fontSize:11, fontWeight:500, color:T.sectionLabel,
-              letterSpacing:"0.06em", textTransform:"uppercase", marginBottom:8 }}>
-              {kids.length > 0 ? "All clips" : "Clips"}
-            </div>
-            <div style={{ borderRadius:14, overflow:"hidden" }}>
-              <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:2 }}>
-                {allClips.map(p => (
-                  <div key={p.id} data-testid="pb-clip-tile" aria-label={`Play ${p.title}`} role="button"
-                    ref={p.id === highlightId ? highlightRef : undefined}
-                    className={p.id === highlightId ? "pb-just-saved" : undefined}
-                    onClick={() => navigate({ id:"clip", playId:p.id, from: from ?? { id:"category", catId } })}
-                    style={{ aspectRatio:"2/3",
-                      background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #111114 100%)`,
-                      cursor:"pointer", position:"relative", overflow:"hidden" }}>
+        {all.length > 0 && (
+          <div style={{ padding:"0 16px 10px" }}>
+            <SearchField value={query} onChange={setQuery} placeholder={`Search ${cat.name}`} />
+          </div>
+        )}
+        {all.length > 0 && (
+          <div style={{ display:"flex", justifyContent:"space-between", padding:"0 20px 8px", fontSize:12, color:T.textFaint }}>
+            <span>{q ? plural(shown.length, "result") : kids.length ? "All plays" : "Plays"}</span>
+            <span>Newest first</span>
+          </div>
+        )}
 
+        {all.length === 0 ? (
+          <EmptyState title={`No plays in ${cat.name} yet`}
+            body={kids.length ? "File a play here or in one of its subcategories when you save it." : "Share a clip from X, Instagram, TikTok or Facebook to PlaySave and file it here."}
+            action={{ label:"Import a link", onPress: openImportSheet }} />
+        ) : shown.length === 0 ? (
+          <div style={{ padding:"30px 20px", textAlign:"center", color:T.textSec, fontSize:14 }}>No plays match “{q}”</div>
+        ) : (
+          <div data-testid="clip-grid" style={{ display:"grid", gridTemplateColumns:"repeat(3, 1fr)", gap:2 }}>
+            {shown.map(p => {
+              const sub = p.categoryId !== cat.id ? CATEGORIES.find(c => c.id === p.categoryId)?.name : null;
+              const isSel = selected.has(p.id);
+              return (
+                <div key={p.id} ref={p.id === highlightId ? highlightRef : undefined}
+                  className={p.id === highlightId ? "pb-just-saved" : undefined} style={{ position:"relative" }}>
+                  <LibraryTile play={p} from={thisScreen}
+                    navigate={selecting ? () => toggle(p.id) : navigate}
+                    onActions={!selecting && isOwnLibraryPlay(p) ? (play => setMenu({ play, from: thisScreen })) : undefined}
+                    ariaLabel={selecting ? `${isSel ? "Deselect" : "Select"} ${p.title}` : `Play ${p.title}`}
+                    selected={selecting ? isSel : undefined}>
                     <PlaybookClipPreview play={p as FeedPlay} />
                     <TileCaption play={p as FeedPlay} />
-
-                    <div style={{ position:"absolute", top:6, right:7 }}>
-                      <svg width="10" height="11" viewBox="0 0 10 11" fill="white" opacity={0.85}>
-                        <path d="M1 1.5l8 4-8 4V1.5z"/>
-                      </svg>
-                    </div>
-                    {p.savedAt && (
-                      <div style={{ position:"absolute", bottom:5, left:5,
-                        background:col, borderRadius:3, padding:"2px 6px",
-                        fontSize:9, fontWeight:600, color:"#000" }}>Saved</div>
+                    {sub && !selecting && (
+                      <div style={{ position:"absolute", top:6, left:6, maxWidth:"70%", fontSize:9.5, fontWeight:600,
+                        color:"#fff", background:"rgba(0,0,0,0.5)", backdropFilter:"blur(6px)", borderRadius:999,
+                        padding:"2px 7px", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis", pointerEvents:"none" }}>{sub}</div>
                     )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {allClips.length === 0 && (
-          <div style={{ padding:"56px 20px", textAlign:"center",
-            color:T.textFaint, fontSize:13 }}>
-            No clips in {cat.name} yet
+                  </LibraryTile>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
+
+      {selecting && (
+        <div data-testid="select-toolbar" style={{ position:"absolute", left:12, right:12,
+          bottom:"calc(max(18px, env(safe-area-inset-bottom, 0px)) + 62px)", zIndex:25,
+          display:"flex", gap:8, padding:6, borderRadius:20,
+          background: isDark ? "rgba(30,30,34,0.92)" : "rgba(255,255,255,0.96)", backdropFilter:"blur(20px)",
+          boxShadow:"0 8px 30px rgba(0,0,0,0.18)", border:`1px solid ${T.divider}` }}>
+          <button type="button" disabled={!selected.size} onClick={moveSelected} data-testid="select-move"
+            style={{ flex:1, height:48, borderRadius:14, border:"none", cursor:"pointer", fontFamily:STEEP.sans,
+              background: selected.size ? STEEP.ink : (isDark ? "rgba(255,255,255,0.08)" : STEEP.fog),
+              color: selected.size ? STEEP.white : T.textFaint, fontSize:15, fontWeight:600 }}>Move{selected.size ? ` (${selected.size})` : ""}</button>
+          <button type="button" disabled={!selected.size} onClick={removeSelected} data-testid="select-remove"
+            style={{ flex:1, height:48, borderRadius:14, border:"none", cursor:"pointer", fontFamily:STEEP.sans,
+              background: "rgba(192,57,43,0.10)", color:C.red, fontSize:15, fontWeight:600,
+              opacity: selected.size ? 1 : 0.4 }}>Remove{selected.size ? ` (${selected.size})` : ""}</button>
+        </div>
+      )}
+      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
+      {newSub && <NewCategorySheet parentId={cat.id} onClose={() => setNewSub(false)} />}
     </div>
   );
 }
@@ -3106,173 +3587,6 @@ function SimilarPlaysCard({ inCategoryId, navigate }:
 
 // ─── ALL CLIPS GRID SCREEN ────────────────────────────────────────────────────
 type GridFilter = "recent" | "most-viewed" | "saved";
-
-function GridScreen({ catId, label, navigate }: { catId:string; label:string; navigate:(s:Screen)=>void }) {
-  const { isDark } = useTheme();
-  const T = th(isDark);
-  const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
-  const col       = catColor(catId);
-  const all       = playsInCat(catId);
-  const total     = all.length;
-  const parentCat = CATEGORIES.find(c => c.id === catId);
-  const parentId  = parentCat?.parentId;
-  const [filter, setFilter] = useState<GridFilter>("recent");
-
-  function goBack() {
-    if (parentId) navigate({ id:"category", catId: parentId });
-    else navigate({ id:"playbook" });
-  }
-
-  const sorted = [...all].sort((a, b) => {
-    if (filter === "most-viewed") return b.views - a.views;
-    if (filter === "saved")       return (b.savedAt ? 1 : 0) - (a.savedAt ? 1 : 0);
-    // recent — newest addedAt first
-    return b.addedAt.getTime() - a.addedAt.getTime();
-  });
-
-  const filters: { id: GridFilter; label: string }[] = [
-    { id:"recent",      label:"Recent"     },
-    { id:"most-viewed", label:"Most Viewed" },
-    { id:"saved",       label:"Saved"      },
-  ];
-
-  function fmtViews(n: number) {
-    return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`;
-  }
-
-  return (
-    <div style={{ display:"flex", flexDirection:"column", height:"100%", background:T.bg }}>
-
-      {/* Header */}
-      <div style={{ padding:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 0", flexShrink:0 }}>
-        <button onClick={goBack} aria-label="Back"
-          style={{ background:"none", border:"none", cursor:"pointer",
-            padding:"4px 0 12px", display:"flex", alignItems:"center",
-            gap:6, color:T.navBackText, fontSize:13 }}>
-          <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-            <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5"
-              strokeLinecap="round" strokeLinejoin="round"/>
-          </svg>
-          {label}
-        </button>
-          <div style={{ display:"flex", alignItems:"flex-end",
-          justifyContent:"space-between", paddingBottom:14 }}>
-          <div>
-          <div style={{ fontSize:22, fontWeight:400, color:T.text,
-            fontFamily:STEEP.serif,
-            letterSpacing:"-0.025em", marginBottom:3 }}>{label}</div>
-          <div style={{ fontSize:12, color:T.textFaint, letterSpacing:"-0.009em" }}>
-            {total} clip{total !== 1 ? "s" : ""}
-          </div>
-        </div>
-          <div style={{ fontSize:11, color:T.textFaint, paddingBottom:2,
-            letterSpacing:"-0.009em" }}>
-            {filter === "recent" ? "Newest first"
-              : filter === "most-viewed" ? "By views"
-              : "Saved first"}
-          </div>
-        </div>
-      </div>
-
-      {/* ── Filter chips ─────────────────────────────────────────────────── */}
-      <div style={{ flexShrink:0, borderTop:`1px solid ${T.divider}`,
-        borderBottom:`1px solid ${T.divider}`,
-        padding:"10px 16px", display:"flex", gap:6,
-        background: isDark ? "rgba(0,0,0,0.5)" : STEEP.white,
-        backdropFilter: isDark ? "blur(12px)" : "none" }}>
-        {filters.map(f => {
-          const active = filter === f.id;
-          return (
-            <button key={f.id} onClick={() => setFilter(f.id)}
-              style={{
-                border: active
-                  ? `1px solid ${isDark ? "rgba(255,255,255,0.18)" : STEEP.dove}`
-                  : `1px solid ${T.divider}`,
-                borderRadius:999,
-                padding:"5px 14px",
-                background: active
-                  ? isDark ? "rgba(255,255,255,0.10)" : STEEP.ink
-                  : "transparent",
-                color: active
-                  ? isDark ? "#fff" : "#fff"
-                  : T.textSec,
-                fontSize:13, fontWeight: active ? 500 : 400,
-                letterSpacing:"-0.009em",
-                cursor:"pointer", transition:"all .18s ease",
-                whiteSpace:"nowrap",
-              }}>
-              {f.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Grid */}
-      <div style={{ flex:1, overflowY:"auto" }}>
-        {sorted.length === 0 ? (
-          <div style={{ padding:"56px 20px", textAlign:"center",
-            color:T.textFaint, fontSize:13 }}>
-            No clips in {label} yet
-          </div>
-        ) : (
-          <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:2 }}>
-            {sorted.map(p => (
-              <LibraryTile key={p.id} play={p} from={{ id:"grid", catId, label }}
-                navigate={navigate} onActions={isOwnLibraryPlay(p) ? (play => setMenu({ play, from:{ id:"grid", catId, label } })) : undefined}>
-
-                <PlaybookClipPreview play={p as FeedPlay} />
-                <TileCaption play={p as FeedPlay} />
-
-                {/* Play icon */}
-                <div style={{ position:"absolute", top:6, right:7 }}>
-                  <svg width="10" height="11" viewBox="0 0 10 11" fill="white" opacity={0.8}>
-                    <path d="M1 1.5l8 4-8 4V1.5z"/>
-                  </svg>
-                </div>
-
-                {/* View count — shown when sorting by most-viewed */}
-                {filter === "most-viewed" && (
-                  <div style={{ position:"absolute", bottom:0, left:0, right:0,
-                    background:"linear-gradient(transparent, rgba(0,0,0,0.7))",
-                    padding:"12px 5px 5px",
-                    display:"flex", alignItems:"center", gap:3 }}>
-                    <svg width="8" height="8" viewBox="0 0 12 12" fill="none">
-                      <path d="M1 6s2-4 5-4 5 4 5 4-2 4-5 4-5-4-5-4z"
-                        stroke="rgba(255,255,255,0.7)" strokeWidth="1.2"/>
-                      <circle cx="6" cy="6" r="1.5" fill="rgba(255,255,255,0.7)"/>
-                    </svg>
-                    <span style={{ fontSize:9, fontWeight:500,
-                      color:"rgba(255,255,255,0.75)",
-                      fontVariantNumeric:"tabular-nums" }}>
-                      {fmtViews(p.views)}
-                    </span>
-                  </div>
-                )}
-
-                {/* Date — shown when sorting by recent */}
-                {filter === "recent" && (
-                  <div style={{ position:"absolute", bottom:5, right:5 }}>
-                    <span style={{ fontSize:9, color:"rgba(255,255,255,0.45)" }}>
-                      {p.addedAt.toLocaleDateString("en-US",{ month:"short", day:"numeric" })}
-                    </span>
-                  </div>
-                )}
-
-                {/* Saved chip */}
-                {p.savedAt && (
-                  <div style={{ position:"absolute", bottom:5, left:5,
-                    background:col, borderRadius:3, padding:"2px 5px",
-                    fontSize:9, fontWeight:600, color:"#000" }}>Saved</div>
-                )}
-              </LibraryTile>
-            ))}
-          </div>
-        )}
-      </div>
-      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
-    </div>
-  );
-}
 
 // ─── SINGLE CLIP PLAYER SCREEN ────────────────────────────────────────────────
 /** One full-screen page of the clip pager. */
@@ -4086,6 +4400,33 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
   const { tryConsumeSave } = useSaveGate();
   const { plays: library } = usePlays();
   const toast = useToast();
+  const { openPicker } = usePicker();
+  const handedOff = useRef(false);
+  // Categorizing happens in the one shared picker (same as share + feed save).
+  useEffect(() => {
+    if (step !== "questions" || handedOff.current) return;
+    handedOff.current = true;
+    let sourceUrl = url.trim();
+    try { sourceUrl = canonicalizeSourceUrl(sourceUrl); } catch { /* keep raw */ }
+    if (library.some(p => !SAMPLE_IDS.has(p.id) && p.sourceUrl === sourceUrl && !isInboxPlay(p))) {
+      toast("That clip is already in your playbook");
+      onClose();
+      return;
+    }
+    const preview = { ...makeUncategorizedPlay(sourceUrl), title: title.trim() || "New shared clip" };
+    openPicker({ mode: "save", plays: [preview],
+      onPick: async (_p, cat) => {
+        if (!tryConsumeSave()) return { ok: false };
+        const play: UserPlayItem = { ...makeCategorizedPlay(sourceUrl, cat.id, cat.name),
+          title: (title.trim() || `${cat.name} clip`).slice(0, 120) };
+        const remote = await ingestPlayToAccount(sourceUrl, null, play.title, cat.name);
+        if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
+        onImported(play);
+        return { ok: true, undo: () => window.dispatchEvent(new CustomEvent("pb-remove-play", { detail: { id: play.id } })) };
+      } });
+    onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
   const looksLikeUrl = /^https?:\/\/.+\..+/i.test(url.trim());
   // Only links PlaySave can actually play — any other URL used to be accepted
   // and filed as an "Instagram" clip that could never load.
@@ -4287,87 +4628,6 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
         )}
 
         {/* ── Step: categorize (the 3 questions) ───────────────────────── */}
-        {step === "questions" && (
-          <>
-            <div style={{ padding:"6px 20px 14px", borderBottom:`1px solid ${T.divider}` }}>
-              {!mandatory && (
-                <button onClick={() => setStep("paste")} aria-label="Back"
-                  style={{ background:"none", border:"none", cursor:"pointer", padding:"0 0 8px",
-                    display:"flex", alignItems:"center", gap:6, color: T.textSec, fontSize:13,
-                    fontFamily: STEEP.sans }}>
-                  <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-                    <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5"
-                      strokeLinecap="round" strokeLinejoin="round"/>
-                  </svg>
-                  Back
-                </button>
-              )}
-              <div style={{ fontFamily: STEEP.serif, fontSize:18, fontWeight:500,
-                color: T.text, letterSpacing:"-0.01em" }}>Categorize this play</div>
-              <div style={{ fontSize:13, color: T.textFaint, marginTop:3 }}>
-                Pick a category to file it in your playbook.
-              </div>
-            </div>
-
-            {/* Video preview of the clip being categorized */}
-            <ImportClipPreview url={url} platformLabel={platformLabel} shortUrl={shortUrl} />
-
-            <div style={{ padding:"16px 20px 4px", display:"flex",
-              flexDirection:"column", gap:14 }}>
-              {/* Q1 — category */}
-              <div>
-                <div style={labelStyle}>1 · CATEGORY</div>
-                <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
-                  {parents.map(p => (
-                    <Chip key={p.id}
-                      label={p.name}
-                      color={catColor(p.id)}
-                      active={parentId === p.id}
-                      onClick={() => handleParentChange(parentId === p.id ? "" : p.id)}
-                    />
-                  ))}
-                </div>
-              </div>
-              {/* Q3 — sub-category (when the category has one) */}
-              {parentId !== "" && subs.length > 0 && (
-                <div>
-                  <div style={labelStyle}>2 · SUB-CATEGORY <span style={{ opacity:0.6 }}>(optional)</span></div>
-                  <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
-                    <Chip
-                      label={`All ${parents.find(p => p.id === parentId)?.name}`}
-                      color={catColor(parentId)}
-                      active={subId === ""}
-                      onClick={() => setSubId("")}
-                    />
-                    {subs.map(s => (
-                      <Chip key={s.id}
-                        label={s.name}
-                        color={catColor(parentId)}
-                        active={subId === s.id}
-                        onClick={() => setSubId(subId === s.id ? "" : s.id)}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div style={{ padding:"16px 20px 0" }}>
-              {importErr && (
-                <div style={{ fontSize:13, color:"#c0392b", marginBottom:10,
-                  letterSpacing:"-0.009em" }}>{importErr}</div>
-              )}
-              {primaryBtn(saving ? "Saving…" : "Add to Playbook", save, canSave && !saving)}
-              {!canSave && (
-                <div style={{ fontSize:12, color: T.textFaint, textAlign:"center",
-                  marginTop:9 }}>
-                  Pick a category above to save this play.
-                </div>
-              )}
-            </div>
-          </>
-        )}
-
         {/* ── Step: success ────────────────────────────────────────────── */}
         {step === "done" && (
           <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
@@ -6331,179 +6591,6 @@ function AuthSheet({ title, onEmailPress, onClose, onDone }:
 }
 
 /** Full-screen first screen after sharing: video + categorize into playbook. */
-function SharedClipIntakeOverlay({
-  play,
-  onSaved,
-  onSkip,
-  onShowInPlaybook,
-}: {
-  play: UserPlayItem;
-  onSaved: (playId: string, categoryId: string, categoryName: string) => void;
-  onSkip: () => void;
-  onShowInPlaybook?: (playId: string, categoryId: string, categoryName: string) => void;
-}) {
-  const [savedAs, setSavedAs] = useState<{ id: string; name: string } | null>(null);
-  const [parentId, setParentId] = useState("");
-  const [subId, setSubId] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const parents = CATEGORIES.filter(c => c.parentId === null);
-  const subs = parentId ? CATEGORIES.filter(c => c.parentId === parentId) : [];
-  const selectedId = subId || parentId;
-  const canSave = parentId !== "" && (subs.length === 0 || subId !== "");
-  const embedUrl = officialEmbedUrl(play as FeedPlay);
-  const streamSrc = useTwitterAutoplay(play as FeedPlay, true);
-  const videoRef = useRef<HTMLVideoElement>(null);
-
-  const { tryConsumeSave } = useSaveGate();
-  async function save() {
-    if (!canSave || saving) return;
-    if (!tryConsumeSave()) return; // paywall shown; clip stays pending
-    setSaving(true);
-    setErr(null);
-    const catName = CATEGORIES.find(c => c.id === selectedId)?.name || "Playbook";
-    // Preview category ids are local strings ("1","2",…). Edge function resolves
-    // category_name → user UUID (match or create) so categorized saves persist.
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedId);
-    const remote = await ingestPlayToAccount(
-      play.sourceUrl,
-      isUuid ? selectedId : null,
-      catName,
-      catName,
-    );
-    setSaving(false);
-    if (!remote.ok && remote.error !== "Not signed in") {
-      setErr(saveErrorMessage(remote.error));
-      return;
-    }
-    // Stay open on a "Saved" state so the coach can jump to the play.
-    setSavedAs({ id: selectedId, name: catName });
-  }
-  const chipStyle = (selected: boolean, anySelected: boolean, big: boolean) => ({
-    transition: "transform .28s cubic-bezier(0.34,1.4,0.64,1), opacity .25s ease, filter .25s ease, background .2s ease, font-size .25s ease",
-    transform: selected ? "scale(1.12)" : "scale(1)",
-    opacity: anySelected && !selected ? 0.35 : 1,
-    filter: anySelected && !selected ? "blur(1.2px)" : "none",
-    fontSize: selected ? (big ? 15 : 14) : (big ? 13 : 12),
-    zIndex: selected ? 1 : 0,
-    position: "relative" as const,
-  });
-
-  return (
-    <div style={{ position:"fixed", inset:0, zIndex:200, background:"rgba(0,0,0,0.55)",
-      display:"flex", flexDirection:"column", justifyContent:"flex-end" }}>
-      {/* Half-screen bottom sheet: muted looping clip on top, questions below */}
-      <div style={{ height:"38vh", flex:"none", position:"relative",
-        borderRadius:"22px 22px 0 0", overflow:"hidden", background:"#000" }}>
-        <PlayMediaBackdrop play={play as FeedPlay} />
-        {streamSrc && (
-          <NativeClipVideo src={streamSrc} isActive={true} paused={false} videoRef={videoRef} />
-        )}
-        {!streamSrc && embedUrl && (
-          <OfficialEmbedPlayer embedUrl={embedUrl} isActive={true} />
-        )}
-        {!streamSrc && !embedUrl && (
-          <div style={{ position:"absolute", inset:0, display:"flex", alignItems:"center",
-            justifyContent:"center", color:"rgba(255,255,255,0.45)", fontSize:13,
-            padding:24, textAlign:"center", zIndex:1 }}>
-            Loading clip preview…
-          </div>
-        )}
-        <div style={{ position:"absolute", top:16, left:16, right:16,
-          display:"flex", justifyContent:"space-between", alignItems:"center", zIndex:3 }}>
-          <div style={{ fontSize:13, fontWeight:600, color:"#fff",
-            background:"rgba(0,0,0,0.45)", backdropFilter:"blur(10px)",
-            borderRadius:999, padding:"7px 12px" }}>
-            New clip — categorize it
-          </div>
-          {/* Categorizing is mandatory — no skip. */}
-        </div>
-      </div>
-
-      <div style={{
-        background:"linear-gradient(180deg, rgba(0,0,0,0.2), #0d0d0f 30%)",
-        padding:"18px 18px calc(22px + env(safe-area-inset-bottom))",
-      }}>
-        <div style={{ fontSize:20, fontWeight:600, color:"#fff", marginBottom:6,
-          fontFamily:STEEP.serif }}>Where does this go?</div>
-        <div style={{ fontSize:13, color:"rgba(255,255,255,0.5)", marginBottom:14 }}>
-          Pick a play type so it lands in your playbook.
-        </div>
-
-        <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginBottom:10 }}>
-          {parents.map(p => (
-            <button key={p.id} disabled={!!savedAs} onClick={() => { setParentId(p.id); setSubId(""); }}
-              style={{
-                padding:"10px 14px", borderRadius:999, cursor:"pointer",
-                border: parentId === p.id ? "none" : "1px solid rgba(255,255,255,0.12)",
-                background: parentId === p.id ? "#fff" : "rgba(255,255,255,0.08)",
-                color: parentId === p.id ? "#000" : "#fff",
-                fontWeight: parentId === p.id ? 700 : 600,
-                ...chipStyle(parentId === p.id, parentId !== "", true),
-              }}>{p.name}</button>
-          ))}
-        </div>
-        {subs.length > 0 && (
-          <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginBottom:14 }}>
-            {subs.map(s => (
-              <button key={s.id} disabled={!!savedAs} onClick={() => setSubId(s.id)}
-                style={{
-                  padding:"8px 12px", borderRadius:999, cursor:"pointer",
-                  border: subId === s.id ? "none" : "1px solid rgba(255,255,255,0.12)",
-                  background: subId === s.id ? "#fff" : "rgba(255,255,255,0.06)",
-                  color: subId === s.id ? "#000" : "rgba(255,255,255,0.85)",
-                  fontWeight: subId === s.id ? 700 : 600,
-                  ...chipStyle(subId === s.id, subId !== "", false),
-                }}>{s.name}</button>
-            ))}
-          </div>
-        )}
-        {err && <div style={{ color:"#ff9f43", fontSize:12, marginBottom:10 }}>{err}</div>}
-        {savedAs ? (
-          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
-            <div style={{ color:"#4cd964", fontSize:14, fontWeight:600, textAlign:"center" }}>
-              ✓ Saved to {savedAs.name}
-            </div>
-            <button onClick={() => onShowInPlaybook
-                ? onShowInPlaybook(play.id, savedAs.id, savedAs.name)
-                : onSaved(play.id, savedAs.id, savedAs.name)}
-              style={{ width:"100%", padding:"15px", borderRadius:999, border:"none",
-                background:C.accent, color:"#000", fontSize:16, fontWeight:700, cursor:"pointer" }}>
-              Show in Playbook
-            </button>
-            <button onClick={() => onSaved(play.id, savedAs.id, savedAs.name)}
-              style={{ width:"100%", padding:"13px", borderRadius:999,
-                border:"1px solid rgba(255,255,255,0.14)", background:"rgba(255,255,255,0.06)",
-                color:"#fff", fontSize:15, fontWeight:600, cursor:"pointer" }}>
-              Done
-            </button>
-          </div>
-        ) : (
-        <>
-        <button onClick={save} disabled={!canSave || saving}
-          style={{
-            width:"100%", padding:"15px", borderRadius:999, border:"none",
-            background: canSave ? C.accent : "rgba(255,255,255,0.08)",
-            color: canSave ? "#000" : "rgba(255,255,255,0.35)",
-            fontSize:16, fontWeight:700, cursor: canSave ? "pointer" : "default",
-          }}>
-          {saving ? "Saving…" : "Save to Playbook"}
-        </button>
-        {/* Way out: the overlay hides the tab bar, so without this a coach who
-            declined the paywall (or just wanted to look later) was stuck. The
-            clip stays in the feed as "New shared clip" to file later. */}
-        <button onClick={onSkip} disabled={saving}
-          style={{ width:"100%", padding:"12px 0 0", border:"none", background:"none",
-            color:"rgba(255,255,255,0.6)", fontSize:14, fontWeight:500, cursor:"pointer" }}>
-          Not now
-        </button>
-        </>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function friendlyAuthError(msg: string): string {
   if (/provider is not enabled|unsupported provider/i.test(msg))
     return "Sign in with Apple isn't available right now. Please try again shortly.";
@@ -6961,6 +7048,8 @@ function PhoneFrame({ children }: { children:React.ReactNode }) {
       display:"flex", flexDirection:"column", background:appBg,
       position:"relative" }}>
       {children}
+      {/* Sheets portal here so they always sit above the floating tab bar. */}
+      <div id="pb-sheet-host" style={{ position:"absolute", inset:0, zIndex:400, pointerEvents:"none" }} />
     </div>
   );
 }
@@ -7080,6 +7169,14 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
+  const [pickerReq, setPickerReq] = useState<PickerRequest | null>(null);
+  const [deepImportUrl, setDeepImportUrl] = useState<string | null>(null);
+  const [, setCatsVersion] = useState(0);
+  useEffect(() => {
+    const on = () => setCatsVersion(v => v + 1);
+    window.addEventListener("pb-cats-changed", on);
+    return () => window.removeEventListener("pb-cats-changed", on);
+  }, []);
   const [theme, setTheme]     = useState<ThemeMode>(() => {
     try {
       const v = localStorage.getItem("playbook.theme.v1");
@@ -7139,7 +7236,10 @@ export default function App() {
 
   // ── User-imported plays (persisted to localStorage) ───────────────────────
   const [userPlays, setUserPlays] = useState<UserPlayItem[]>(loadUserPlays);
-  useEffect(() => { syncUserPlays(userPlays); }, [userPlays]);
+  // USER_PLAYS is the source of truth (every writer updates it synchronously);
+  // persisting it here avoids a stale render overwriting a play added mid-flight
+  // (several shares ingested back to back lost clips).
+  useEffect(() => { saveUserPlays(USER_PLAYS); }, [userPlays]);
 
   // Merge durable Supabase plays into local library after sign-in.
   useEffect(() => {
@@ -7150,7 +7250,8 @@ export default function App() {
       if (cancelled || !rows.length) return;
       const nameById = new Map(cats.map(c => [c.id, c.name]));
       const localIdByName = new Map(CATEGORIES.map(c => [c.name.toLowerCase(), c.id]));
-      setUserPlays(prevRaw => {
+      setUserPlays(() => {
+        const prevRaw = USER_PLAYS;
         // Backfill server thumbnails onto clips already in the local library.
         const thumbByUrl = new Map(rows.filter(r => r.source_url && r.thumbnail_url)
           .map(r => [r.source_url, r.thumbnail_url as string]));
@@ -7167,7 +7268,7 @@ export default function App() {
             : detectPlatform(row.source_url);
           const remoteName = row.category_id ? nameById.get(row.category_id) : undefined;
           const localCatId = remoteName
-            ? (localIdByName.get(remoteName.toLowerCase()) || "1")
+            ? (localIdByName.get(remoteName.toLowerCase()) || createCategory(remoteName, null).id)
             : "inbox";
           extras.push({
             id: `remote-${row.id}`,
@@ -7183,7 +7284,9 @@ export default function App() {
             ...(row.thumbnail_url ? { thumbnailUrl: row.thumbnail_url } : {}),
           } as UserPlayItem);
         }
-        return extras.length ? [...extras, ...prev] : prev;
+        const next = extras.length ? [...extras, ...prev] : prev;
+        USER_PLAYS = next;
+        return next;
       });
     })();
     return () => { cancelled = true; };
@@ -7568,6 +7671,48 @@ export default function App() {
 
   function navigate(s: Screen) { setScreen(s); }
 
+  // One sheet at a time (HIG): the paywall replaces the picker.
+  useEffect(() => { if (showUpgrade) setPickerReq(null); }, [showUpgrade]);
+  useEffect(() => {
+    const openIntake = () => setIntakeQueue(USER_PLAYS.filter(isInboxPlay));
+    const openImport = () => setDeepImportUrl("");
+    const onRemove = (e: Event) => { const id = (e as CustomEvent<{ id?: string }>).detail?.id; if (id) removePlay(id); };
+    window.addEventListener("pb-open-intake", openIntake);
+    window.addEventListener("pb-open-import", openImport);
+    window.addEventListener("pb-remove-play", onRemove as EventListener);
+    return () => {
+      window.removeEventListener("pb-open-intake", openIntake);
+      window.removeEventListener("pb-open-import", openImport);
+      window.removeEventListener("pb-remove-play", onRemove as EventListener);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const fileIntake = async (p: UserPlayItem, cat: Cat): Promise<PickResult> => {
+    if (!tryConsumeSave()) { setIntakeQueue([]); return { ok: false }; }
+    const remote = await ingestPlayToAccount(p.sourceUrl, null, `${cat.name} clip`, cat.name);
+    if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
+    USER_PLAYS = USER_PLAYS.map(x => x.id === p.id
+      ? { ...x, categoryId: cat.id, savedAt: cat.name, title: `${cat.name} clip` } : x);
+    setUserPlays(USER_PLAYS);
+    recordSave();
+    void loadFeed();
+    return { ok: true, undo: () => {
+      USER_PLAYS = USER_PLAYS.map(x => x.id === p.id
+        ? { ...x, categoryId: "inbox", savedAt: null, title: "New shared clip" } : x);
+      setUserPlays(USER_PLAYS);
+      void updatePlayCategoryInAccount(p.sourceUrl, "");
+      const back = USER_PLAYS.find(x => x.id === p.id);
+      if (back) setIntakeQueue(q => [back, ...q.filter(x => x.id !== p.id)]);
+    } };
+  };
+  const screenCatId = "catId" in screen ? screen.catId : undefined;
+  const screenKey = screen.id + (screenCatId ? ":" + screenCatId : "") + (screen.id === "clip" ? ":" + screen.playId : "");
+  const screenDepth = screen.id === "feed" || screen.id === "playbook" || screen.id === "profile" ? 0
+    : screen.id === "category" || screen.id === "grid"
+      ? (CATEGORIES.find(c => c.id === screenCatId)?.parentId ? 2 : 1)
+      : screen.id === "clip" ? 3 : 1;
+
   useEffect(() => {
     const openSearch = () => navigate({ id: "search" });
     window.addEventListener("pb-open-search", openSearch);
@@ -7629,7 +7774,6 @@ export default function App() {
   }, [authReady, authed]);
 
   const tabId = ["feed","playbook","profile"].includes(screen.id) ? screen.id : screen.id === "search" ? "playbook" : null;
-  const [deepImportUrl, setDeepImportUrl] = useState<string | null>(null);
 
   return (
     <LikesCtx.Provider value={{ likedIds, toggleLike, likeCount }}>
@@ -7640,6 +7784,7 @@ export default function App() {
     }}>
     <PlaysCtx.Provider value={{ plays: allPlaysList, addPlay, removePlay, movePlay, restorePlay, feed: feedList }}>
     <SaveGateCtx.Provider value={{ tryConsumeSave, isPro, savedCount, openUpgrade: () => setShowUpgrade(true) }}>
+    <PickerCtx.Provider value={{ openPicker: (r: PickerRequest) => setPickerReq(r) }}>
     <ToastProvider>
     <IPhoneSimulator lightStatusBar={isDark || screen.id === "feed" || screen.id === "clip"}>
       <PhoneFrame>
@@ -7654,6 +7799,7 @@ export default function App() {
             ? <AuthScreen returning={hasSignedInBefore()} onDone={() => { setAuthed(true); setScreen({ id:"feed" }); }} />
             : <>
                 <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
+                  <ScreenStack screenKey={screenKey} depth={screenDepth}>
                   {screen.id === "feed"
                     ? <FeedScreen />
                     : screen.id === "playbook"
@@ -7661,7 +7807,7 @@ export default function App() {
                     : screen.id === "category"
                     ? <CategoryScreen catId={(screen as any).catId} highlightId={(screen as any).highlightId} navigate={navigate} from={{ id:"category", catId:(screen as any).catId }} />
                     : screen.id === "grid"
-                    ? <GridScreen catId={(screen as any).catId} label={(screen as any).label} navigate={navigate} />
+                    ? <CategoryScreen catId={screenCatId ?? ""} navigate={navigate} />
                     : screen.id === "clip"
                     ? <ClipPlayerScreen playId={(screen as any).playId} from={(screen as any).from} navigate={navigate} />
                     : screen.id === "liked"
@@ -7671,7 +7817,7 @@ export default function App() {
                         onHowItWorks={() => navigate({ id: "share-ext" })}
                         onSignOut={() => {
                           void signOutAccount();
-                          setUserPlays([]);
+                          USER_PLAYS = []; setUserPlays([]);
                           setLikedIds(new Set());
                           setAuthed(false);
                         }}
@@ -7681,7 +7827,7 @@ export default function App() {
                             window.alert(result.error ?? "Could not delete account. Try again.");
                             return;
                           }
-                          setUserPlays([]);
+                          USER_PLAYS = []; setUserPlays([]);
                           setLikedIds(new Set());
                           setAuthed(false);
                         }}
@@ -7692,6 +7838,7 @@ export default function App() {
                     ? <SearchScreen navigate={navigate} initialQuery={(screen as any).query ?? ""} />
                     : null
                   }
+                  </ScreenStack>
                   {tabId && !activeIntake && (
                     <TabBar active={tabId} onTab={id => navigate({ id } as Screen)} />
                   )}
@@ -7707,35 +7854,20 @@ export default function App() {
           }
         </div>
       </PhoneFrame>
-      {activeIntake && (
-        <SharedClipIntakeOverlay
-          play={activeIntake}
-          onSkip={() => setIntakeQueue(q => q.slice(1))}
-          onSaved={(playId, categoryId, categoryName) => {
-            setUserPlays(prev => prev.map(p =>
-              p.id === playId
-                ? { ...p, categoryId, savedAt: categoryName, title: `${categoryName} clip` }
-                : p
-            ));
-            setIntakeQueue(q => q.slice(1));
-            recordSave();
-            void loadFeed();
+      {activeIntake && !showUpgrade && (
+        <FilePlaySheet
+          req={{
+            mode: "intake",
+            plays: intakeQueue,
+            onPick: fileIntake,
+            onAdvance: (p) => setIntakeQueue(q => q.filter(x => x.id !== p.id)),
+            onClosed: () => setIntakeQueue([]),
           }}
-          onShowInPlaybook={(playId, categoryId, categoryName) => {
-            // Update the module mirror now so the category screen sees the clip.
-            USER_PLAYS = USER_PLAYS.map(p => p.id === playId
-              ? { ...p, categoryId, savedAt: categoryName, title: `${categoryName} clip` } : p);
-            setUserPlays(prev => prev.map(p =>
-              p.id === playId
-                ? { ...p, categoryId, savedAt: categoryName, title: `${categoryName} clip` }
-                : p
-            ));
-            setIntakeQueue(q => q.slice(1));
-            recordSave();
-            void loadFeed();
-            navigate({ id:"category", catId: categoryId, highlightId: playId });
-          }}
+          onClose={() => {}}
         />
+      )}
+      {pickerReq && !showUpgrade && (
+        <FilePlaySheet req={pickerReq} onClose={() => setPickerReq(null)} />
       )}
     </IPhoneSimulator>
     {/* Streak milestone celebration modal (shown when 7/30/100/365 hit) */}
@@ -7748,6 +7880,7 @@ export default function App() {
 
     {showUpgrade && <UpgradeSheet onClose={() => setShowUpgrade(false)} />}
     </ToastProvider>
+    </PickerCtx.Provider>
     </SaveGateCtx.Provider>
     </PlaysCtx.Provider>
     </AffinityCtx.Provider>

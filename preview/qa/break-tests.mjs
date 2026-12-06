@@ -1,4 +1,5 @@
 // PlaySave "try to break it" regression tests for the web app the iOS shell loads.
+// QA_LOGIN=skip (local dev only) uses the ?skip=1 preview bypass instead of a real account.
 //
 // Runs against the Vite dev server in iPhone-sized WebKit (closest engine to
 // WKWebView). The native bridge, clipboard, navigator.share and the
@@ -45,10 +46,11 @@ async function session({ signedIn = true, seedPlays = 0 } = {}) {
       localStorage.setItem("playbook.userPlays.v1", JSON.stringify(arr));
     }
   }, { seedPlays });
+  if (signedIn) await fakeSession(ctx);
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
-  await page.goto(signedIn ? `${BASE}?qaLogin=${encodeURIComponent(QA)}` : BASE);
+  await page.goto(signedIn ? (QA === "skip" ? `${BASE}?skip=1` : `${BASE}?qaLogin=${encodeURIComponent(QA)}`) : BASE);
   if (signedIn) await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 20000 });
   else await page.getByRole("button", { name: "Get Started" }).waitFor({ timeout: 20000 });
   const fx = (k) => page.evaluate(k => window.__fx.filter(x => x.k === k).map(x => x.v), k);
@@ -57,6 +59,12 @@ async function session({ signedIn = true, seedPlays = 0 } = {}) {
   return { ctx, page, ingests, auth, errors, fx, body, tab };
 }
 
+// QA_LOGIN=skip: a fake local session so share intake / ingest paths run (network is stubbed).
+const fakeSession = (ctx) => QA === "skip" ? ctx.addInitScript(() => {
+  if (sessionStorage.getItem("fakeSess")) return; sessionStorage.setItem("fakeSess", "1");
+  localStorage.setItem("sb-riwjijzjqfdsfocnzria-auth-token", JSON.stringify({ access_token: "qa.local", refresh_token: "qa", token_type: "bearer",
+    expires_in: 86400, expires_at: Math.floor(Date.now() / 1000) + 86400, user: { id: "00000000-0000-0000-0000-0000000000aa", email: "qa@local.test", aud: "authenticated" } }));
+}) : Promise.resolve();
 async function test(name, fn) {
   try { await fn(); results.push(`PASS  ${name}`); }
   catch (e) { failures++; results.push(`FAIL  ${name}\n      ${e.message.split("\n")[0]}`); }
@@ -87,8 +95,8 @@ await test("new account: Playbook header and Liked Plays don't count sample clip
   const s = await session();
   await s.tab("Playbook");
   const b = await s.body();
-  expect(/0 clips·0 saved/.test(b), `header was: ${b.slice(0, 60)}`);
-  expect(/Liked Plays \| 0 clips/.test(b), "Liked Plays should start at 0");
+  expect(/0 plays ·/.test(b), `header was: ${b.slice(0, 60)}`);
+  expect(/Liked Plays \| 0 plays/.test(b), "Liked Plays should start at 0");
   await s.ctx.close();
 });
 
@@ -96,7 +104,7 @@ await test("liking a feed clip shows in Liked Plays and survives a reload", asyn
   const s = await session();
   await s.page.getByRole("button", { name: "Like" }).first().click();
   await s.tab("Playbook");
-  expect(/Liked Plays \| 1 clip/.test(await s.body()), "like not counted");
+  expect(/Liked Plays \| 1 play/.test(await s.body()), "like not counted");
   await s.page.reload(); await s.page.locator('button[aria-label="Playbook"]').waitFor();
   await s.tab("Playbook");
   await s.page.getByText("Liked Plays").first().click(); await s.page.waitForTimeout(800);
@@ -108,13 +116,12 @@ await test("liked clip stays in Liked Plays after saving it; row count matches t
   const s = await session();
   const p = s.page;
   await p.getByRole("button", { name: "Like" }).first().click();
-  await p.getByText("Save to Playbook", { exact: true }).first().click(); await p.waitForTimeout(800);
-  await p.locator("select").nth(0).selectOption({ label: "Pass Plays" }); await p.waitForTimeout(200);
-  await p.locator("select").nth(1).selectOption({ label: "Rub Routes" }); await p.waitForTimeout(200);
-  await p.evaluate(() => [...document.querySelectorAll("button")].filter(b => b.innerText.includes("Save to Playbook"))[1].click());
+  await p.getByTestId("feed-save").first().click(); await p.waitForTimeout(700);
+  await p.locator('[data-testid="picker-row"][data-cat="1"]').click(); await p.waitForTimeout(500);
+  await p.locator('[data-testid="picker-row"][data-cat="3"]').click();
   await p.waitForTimeout(2500);
   await s.tab("Playbook");
-  const row = (await s.body()).match(/Liked Plays \| (\d+) clip/);
+  const row = (await s.body()).match(/Liked Plays \| (\d+) play/);
   expect(row && row[1] === "1", `Liked Plays row: ${row && row[1]}`);
   await p.getByText("Liked Plays").first().click(); await p.waitForTimeout(1000);
   expect(/Liked Plays \| 1 clip/.test(await s.body()), "saved clip dropped out of Liked Plays");
@@ -143,8 +150,10 @@ const openImport = async (s) => { await s.tab("Profile"); await s.page.getByText
 const importUrl = async (s, url) => {
   await s.page.locator("input").first().fill(url);
   await s.page.getByText("Continue", { exact: true }).click(); await s.page.waitForTimeout(600);
-  await s.page.getByText("Pass Plays", { exact: true }).click();
-  await s.page.getByText("Add to Playbook", { exact: true }).click(); await s.page.waitForTimeout(1500);
+  // Duplicates are stopped before the picker opens.
+  const row = s.page.locator('[data-testid="picker-row"][data-cat="20"]').first();
+  try { await row.waitFor({ timeout: 4000 }); } catch { return; }
+  await row.click(); await s.page.waitForTimeout(1500);
 };
 
 await test("import: rejects unsupported links and junk", async () => {
@@ -166,7 +175,7 @@ await test("import: canonicalizes, persists to account, blocks duplicates", asyn
   expect(s.ingests.length === 1, `expected 1 ingest, got ${s.ingests.length}`);
   expect(s.ingests[0].source_url === "https://x.com/CoachDanCasey/status/2109849384997294188", `not canonical: ${s.ingests[0].source_url}`);
   await s.tab("Playbook");
-  expect(/1 clip·1 saved/.test(await s.body()), "duplicate import was added");
+  expect(/1 play ·/.test(await s.body()), "duplicate import was added");
   await s.ctx.close();
 });
 
@@ -183,11 +192,11 @@ await test("share intake overlay can be dismissed after declining the paywall", 
   const s = await session({ seedPlays: 5 });
   await s.page.evaluate(() => window.dispatchEvent(new CustomEvent("pb-add-categorized", { detail: { items: [{ url: "https://x.com/CoachDanCasey/status/2069447298044620972" }] } })));
   await s.page.waitForTimeout(1800);
-  await s.page.getByText("Trick Plays", { exact: true }).click();
-  await s.page.evaluate(() => [...document.querySelectorAll("button")].filter(b => b.innerText === "Save to Playbook").pop().click());
-  await s.page.waitForTimeout(700);
-  expect(await hitNotNow(s.page), "paywall Not now missing"); await s.page.waitForTimeout(500);
-  expect(await hitNotNow(s.page), "intake overlay has no Not now"); await s.page.waitForTimeout(600);
+  await s.page.locator('[data-testid="picker-row"][data-cat="20"]').first().click();
+  await s.page.waitForTimeout(900);
+  expect(await hitNotNow(s.page), "paywall Not now missing"); await s.page.waitForTimeout(700);
+  if (await s.page.getByTestId("picker").count()) { expect(await hitNotNow(s.page), "intake picker has no Not now"); await s.page.waitForTimeout(700); }
+  expect(await s.page.getByTestId("picker").count() === 0, "intake picker still open");
   await s.tab("Playbook");
   expect(/Playbook \|/.test(await s.body()), "still trapped behind the overlay");
   await s.ctx.close();

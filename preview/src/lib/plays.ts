@@ -117,6 +117,12 @@ export async function updatePlayCategoryInAccount(
 
   const cats = await fetchRemoteCategories();
   const cat = cats.find(c => c.name.toLowerCase() === categoryName.trim().toLowerCase());
+  // A category made in the app (inline create) may not exist on the server
+  // yet: the ingest function matches-or-creates it by name and re-files the row.
+  if (!cat && categoryName.trim()) {
+    const res = await ingestPlayToAccount(normalized, null, null, categoryName.trim());
+    return res.ok ? { ok: true } : { ok: false, error: res.error };
+  }
 
   const patch = { category_id: cat?.id ?? null, updated_at: new Date().toISOString() };
   const urls = normalized === sourceUrl ? [normalized] : [normalized, sourceUrl];
