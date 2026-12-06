@@ -152,3 +152,61 @@ the Share Extension.
    change alone. The web half ships on Vercel; this native backup only takes
    effect after a new App Store / TestFlight build that includes the file.
 
+## Forward `playsave://` deep links into the web app
+
+The web app at `https://playbook-pink.vercel.app` already routes `playsave://`
+and legacy `playbook://` links (clip, playbook, import, liked, search, feed,
+profile). The shipping WKWebView must **forward** those URLs into the page —
+do not `webView.load` a custom scheme.
+
+The shipping Info.plist already registers `playsave`. In-repo plists on this
+branch now list `playsave` first, then `playbook`.
+
+Hold a pending URL if the WebView is still loading, then inject JS from
+`ContentView`'s coordinator (keep existing share-extension / Apple callback
+and splash `didFinish` work):
+
+```swift
+func forwardDeepLink(_ url: URL) {
+    let scheme = url.scheme?.lowercased() ?? ""
+    guard scheme == "playsave" || scheme == "playbook" else { return }
+    if webView.url != nil {
+        injectDeepLink(url)
+    } else {
+        pendingDeepLink = url
+    }
+}
+
+func injectDeepLink(_ url: URL) {
+    let href = url.absoluteString
+        .replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "\"", with: "\\\"")
+    let js = """
+    window.__pbPendingDeepLink = "\(href)";
+    window.dispatchEvent(new CustomEvent('pb-deep-link', { detail: { href: "\(href)" } }));
+    """
+    webView.evaluateJavaScript(js, completionHandler: nil)
+}
+
+func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    // ...existing entitlement, share flush, signalFirstLoad...
+    if let pending = pendingDeepLink {
+        pendingDeepLink = nil
+        injectDeepLink(pending)
+    }
+}
+```
+
+On the SwiftUI side:
+
+```swift
+.onOpenURL { url in
+    // Existing share-extension / Apple callback handling stays as-is.
+    coordinator.forwardDeepLink(url)   // or call through your WebView wrapper
+}
+```
+
+The in-repo `PlaybookWebViewController` implements the same hook as
+`handleIncomingURL(_:)`. See also `ios/WebViewShell/INTEGRATION.md`.
+This native forwarding only takes effect after a new app build; no
+TestFlight / App Review submission is required from this doc change alone.
