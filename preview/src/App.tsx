@@ -10,6 +10,14 @@ import {
   syncAuthTokenToNative,
 } from "./lib/account";
 import {
+  hasSignedInBefore,
+  isExplicitSignOut,
+  markHasSignedIn,
+  parseStoredSession,
+  readStoredSessionJson,
+  rehydrateAuthStorageFromBackup,
+} from "./lib/session";
+import {
   NativeBridge,
   applyAppleSession,
   openExternal,
@@ -6080,14 +6088,14 @@ async function signInWithAppleFlow(onDone: () => void, setErr: (m: string | null
   else onDone();
 }
 
-function AuthScreen({ onDone }: { onDone:()=>void }) {
-  const [phase, setPhase]     = useState<"landing"|"onboarding"|"create"|"email">("landing");
+function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?: boolean }) {
+  const [phase, setPhase]     = useState<"landing"|"welcome"|"onboarding"|"create"|"email">(returning ? "welcome" : "landing");
   const [sheet, setSheet]     = useState<"none"|"open">("none");
   const [email, setEmail]     = useState("");
   const [pass, setPass]       = useState("");
   const [loading, setLoading] = useState(false);
   const [authErr, setAuthErr] = useState<string | null>(null);
-  const [emailBack, setEmailBack] = useState<"create" | "landing">("create");
+  const [emailBack, setEmailBack] = useState<"create" | "landing" | "welcome">(returning ? "welcome" : "create");
 
   useEffect(() => {
     const onApple = async (e: Event) => {
@@ -6277,6 +6285,46 @@ function AuthScreen({ onDone }: { onDone:()=>void }) {
             label={loading ? "…" : "Continue"}
             disabled={loading}
             onPress={submitEmail} />
+        </div>
+      </div>
+    );
+  }
+
+  // ── Welcome back (returning coach; skip Get Started onboarding) ──────────
+  if (phase === "welcome") {
+    return (
+      <div style={{
+        height:"100%", display:"flex", flexDirection:"column",
+        background: STEEP.white,
+      }}>
+        <div style={{ flex:1, display:"flex", flexDirection:"column",
+          justifyContent:"center", padding:"0 28px 40px" }}>
+          <div style={{ marginBottom:32 }}>
+            <div style={{ fontSize:26, fontWeight:400, color:STEEP.ink,
+              fontFamily:STEEP.serif, letterSpacing:"-0.025em", marginBottom:8 }}>
+              Welcome back
+            </div>
+            <div style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em" }}>
+              Sign in to open your playbook.
+            </div>
+          </div>
+          <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
+            {NativeBridge.available && (
+              <button onClick={() => { void signInWithAppleFlow(onDone, setAuthErr); }}
+                style={{ width:"100%", display:"flex", alignItems:"center",
+                  justifyContent:"center", gap:10, background:STEEP.ink,
+                  border:"none", borderRadius:999, padding:"15px", cursor:"pointer" }}>
+                <span style={{ fontSize:16, fontWeight:500, color:"#fff",
+                  letterSpacing:"-0.009em" }}>Continue with Apple</span>
+              </button>
+            )}
+            <GlowButton accent
+              label="Sign in with email"
+              onPress={() => { setAuthErr(null); setEmailBack("welcome"); setPhase("email"); }} />
+            {authErr && (
+              <div style={{ fontSize:12, color:"#c0392b", textAlign:"center" }}>{authErr}</div>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -6475,36 +6523,119 @@ function PhoneFrame({ children }: { children:React.ReactNode }) {
   );
 }
 
+// Neutral hold screen shown while we restore a cached session. Must not
+// resemble the first-run landing (no "Get Started" / "Sign In").
+function SessionRestoreScreen() {
+  return (
+    <div role="status" aria-label="Restoring your session"
+      style={{
+        height:"100%", display:"flex", flexDirection:"column",
+        alignItems:"center", justifyContent:"center",
+        background: STEEP.white, color: STEEP.ink,
+      }}>
+      <div style={{
+        fontSize:32, fontWeight:400, fontFamily:STEEP.serif,
+        letterSpacing:"-0.66px",
+      }}>PlaySave</div>
+    </div>
+  );
+}
+
 // ─── ROOT ─────────────────────────────────────────────────────────────────────
 export default function App() {
   // ?skip=1 in the URL bypasses the auth screen for quick preview
   const skipAuth = import.meta.env.DEV && new URLSearchParams(window.location.search).get("skip") === "1";
-  const [authed, setAuthed]   = useState(skipAuth);
+  const [authed, setAuthed]       = useState(skipAuth);
+  const [authReady, setAuthReady] = useState(skipAuth);
 
-  // Real Supabase session gates the app. onAuthStateChange flips `authed`
-  // on sign-in / sign-out and restores a persisted session on launch.
-  // Also sync JWT → native App Group for Share Extension best-effort ingest.
+  // Real Supabase session gates the app. Do not render the landing page until
+  // getSession() (and any silent refresh) has settled — otherwise a returning
+  // coach sees a flash of Get Started on every cold start.
   // Dev-only QA login (stripped from production builds): ?qaLogin=email:password
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     const qa = new URLSearchParams(window.location.search).get("qaLogin");
     if (!qa) return;
     const [email, password] = qa.split(":");
-    void supabase.auth.signInWithPassword({ email, password });
+    void supabase.auth.signInWithPassword({ email, password }).finally(() => {
+      setAuthReady(true);
+    });
   }, []);
   useEffect(() => {
     installPushBridge();
     if (skipAuth) return;
-    supabase.auth.getSession().then(({ data }) => {
-      setAuthed(!!data.session);
-      void syncAuthTokenToNative();
+    let cancelled = false;
+    const waitingForQa = import.meta.env.DEV &&
+      !!new URLSearchParams(window.location.search).get("qaLogin");
+
+    const finish = (signedIn: boolean) => {
+      if (cancelled) return;
+      setAuthed(signedIn);
+      if (signedIn) markHasSignedIn();
+      if (!waitingForQa) setAuthReady(true);
+    };
+
+    void (async () => {
+      rehydrateAuthStorageFromBackup();
+      // If a session is already on disk, show the app immediately. Waiting for
+      // getSession() would hang the restore screen when a refresh is offline
+      // or failing — and would flash the landing page on a slow refresh.
+      const cachedAtStart = parseStoredSession(readStoredSessionJson());
+      if (cachedAtStart) {
+        finish(true);
+        void syncAuthTokenToNative();
+      }
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (cancelled) return;
+        if (data.session) {
+          finish(true);
+          void syncAuthTokenToNative();
+          return;
+        }
+        const cached = parseStoredSession(readStoredSessionJson());
+        if (cached) {
+          // Refresh failed but tokens are still here: stay signed in.
+          finish(true);
+          return;
+        }
+        if (!cachedAtStart && !waitingForQa) finish(false);
+      } catch {
+        const cached = parseStoredSession(readStoredSessionJson());
+        if (cached || cachedAtStart) finish(true);
+        else if (!waitingForQa) finish(false);
+      }
+    })();
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session) {
+        markHasSignedIn();
+        setAuthed(true);
+        setAuthReady(true);
+        NativeBridge.syncAuthToken(session.access_token);
+        refreshPushRegistration();
+        return;
+      }
+      // INITIAL_SESSION with no session is handled by the restore path above.
+      if (event !== "SIGNED_OUT") return;
+      if (isExplicitSignOut()) {
+        setAuthed(false);
+        setAuthReady(true);
+        NativeBridge.syncAuthToken(null);
+        return;
+      }
+      // Implicit sign-out (failed refresh, network error): keep the cached
+      // session and do not return the coach to Get Started.
+      const cached = parseStoredSession(readStoredSessionJson());
+      if (cached) {
+        setAuthed(true);
+        setAuthReady(true);
+        return;
+      }
+      setAuthed(false);
+      setAuthReady(true);
     });
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAuthed(!!session);
-      NativeBridge.syncAuthToken(session?.access_token ?? null);
-      if (session) refreshPushRegistration();
-    });
-    return () => sub.subscription.unsubscribe();
+    return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
   const [theme, setTheme]     = useState<ThemeMode>("light");
@@ -6937,8 +7068,10 @@ export default function App() {
           fontFamily: STEEP.sans, WebkitFontSmoothing:"antialiased",
           color: isDark ? "#fff" : STEEP.ink,
         }}>
-          {!authed
-            ? <AuthScreen onDone={() => { setAuthed(true); setScreen({ id:"feed" }); }} />
+          {!authReady
+            ? <SessionRestoreScreen />
+            : !authed
+            ? <AuthScreen returning={hasSignedInBefore()} onDone={() => { setAuthed(true); setScreen({ id:"feed" }); }} />
             : <>
                 <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
                   {screen.id === "feed"

@@ -7,6 +7,11 @@
  *   { type: "requestPendingShares" }
  *   { type: "syncAuthToken", token: string | null }
  *     Write/clear JWT in App Group so the Share Extension can best-effort ingest.
+ *   { type: "persistSession", session: string | null, hasSignedIn: boolean }
+ *     Mirror the supabase-js session JSON (and the "has signed in before" flag)
+ *     into the iOS Keychain. session=null clears the tokens; hasSignedIn is
+ *     kept after Sign Out so a wiped WebView still skips Get Started.
+ *     On launch the shell injects the backup into localStorage at document start.
  *   { type: "openURL", url: string }
  *     Open in Safari / SFSafariViewController (privacy, terms, source posts).
  *   { type: "purchase", plan }
@@ -81,6 +86,17 @@ export const NativeBridge = {
   /** Persist (or clear) the Supabase access token in the App Group for Share Extension. */
   syncAuthToken(token: string | null) {
     this.post({ type: "syncAuthToken", token });
+  },
+  /**
+   * Mirror (or clear) the supabase-js session JSON in the iOS Keychain.
+   * No-op in the browser; the shipped shell handles this on the PR #6 branch.
+   */
+  persistSession(opts: { session: string | null; hasSignedIn: boolean }) {
+    this.post({
+      type: "persistSession",
+      session: opts.session,
+      hasSignedIn: opts.hasSignedIn,
+    });
   },
   pushStatus() { this.post({ type: "pushStatus" }); },
   requestPush() { this.post({ type: "requestPush" }); },
