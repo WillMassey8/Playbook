@@ -7916,7 +7916,9 @@ export default function App() {
   }, [authReady, authed]);
 
   const tabId = ["feed","playbook","profile"].includes(screen.id) ? screen.id : screen.id === "search" ? "playbook" : null;
-  const lightStatusBar = isDark || screen.id === "feed" || screen.id === "clip";
+  // Sign-in / welcome / session-restore screens are always light (chalk), so
+  // they need dark status-bar text even though `screen` defaults to the feed.
+  const lightStatusBar = authReady && authed && (isDark || screen.id === "feed" || screen.id === "clip");
   const offline = useNativeFeel({ lightStatusBar, isDark });
 
   return (
