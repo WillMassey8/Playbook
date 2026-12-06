@@ -1,6 +1,19 @@
 import { supabase } from "./supabase";
 import { canonicalizeSourceUrl } from "./urls";
 
+/** Coach-facing copy for a failed ingest. Hide raw supabase / HTTP errors. */
+export function saveErrorMessage(error?: string | null): string {
+  const raw = (error ?? "").trim();
+  if (!raw) return "Couldn't save — try again.";
+  if (/^not signed in$/i.test(raw)) return "Not signed in";
+  if (/already (saved|exists)|duplicate/i.test(raw)) return raw;
+  if (/edge function|non-2xx|functions\/v1|failed to fetch|network error|internal server|status code/i.test(raw)) {
+    return "Couldn't save — try again.";
+  }
+  if (raw.length > 120) return "Couldn't save — try again.";
+  return raw;
+}
+
 /** Persist a shared URL to the logged-in user's plays table via edge function. */
 export async function ingestPlayToAccount(
   sourceUrl: string,
