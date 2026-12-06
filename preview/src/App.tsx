@@ -1328,86 +1328,20 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   const actionBg    = isDark ? "rgba(255,255,255,0.06)" : STEEP.fog;
   const actionLabel = isDark ? "rgba(255,255,255,0.88)" : STEEP.ink;
   const cancelBg    = isDark ? "rgba(255,255,255,0.08)" : STEEP.fog;
-  const appLabel    = isDark ? "rgba(255,255,255,0.70)" : STEEP.ash;
-
-  // Apple SF-Symbol-style icons — clean stroked paths on solid rounded squares
-  const shareApps = [
-    {
-      label: "AirDrop",
-      bg: "linear-gradient(145deg,#34aadc,#1a82e2)",
-      icon: (
-        // Radiating WiFi-style arcs + dot — AirDrop's system icon shape
-        <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
-          <circle cx="13" cy="18" r="2.2" fill="white"/>
-          <path d="M8.5 14.5a6.4 6.4 0 019 0" stroke="white" strokeWidth="1.8"
-            strokeLinecap="round"/>
-          <path d="M5 11a11 11 0 0116 0" stroke="white" strokeWidth="1.8"
-            strokeLinecap="round" opacity="0.6"/>
-          <path d="M13 6v5M10.5 8.5L13 6l2.5 2.5" stroke="white" strokeWidth="1.8"
-            strokeLinecap="round" strokeLinejoin="round"/>
-        </svg>
-      ),
-    },
-    {
-      label: "Messages",
-      bg: "linear-gradient(145deg,#4cd964,#30b94c)",
-      icon: (
-        // Filled speech bubble with tail
-        <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
-          <path d="M3 4h20a2 2 0 012 2v11a2 2 0 01-2 2H9l-5 4v-4H3a2 2 0 01-2-2V6a2 2 0 012-2z"
-            fill="white" fillOpacity="0.95"/>
-        </svg>
-      ),
-    },
-    {
-      label: "Mail",
-      bg: "linear-gradient(145deg,#4a90d9,#1a6bbf)",
-      icon: (
-        // Envelope with flap — system Mail icon shape
-        <svg width="26" height="22" viewBox="0 0 26 22" fill="none">
-          <rect x="1" y="1" width="24" height="20" rx="3" fill="white" fillOpacity="0.15"
-            stroke="white" strokeWidth="1.6"/>
-          <path d="M1 4l12 9 12-9" stroke="white" strokeWidth="1.6" strokeLinecap="round"/>
-        </svg>
-      ),
-    },
-    {
-      label: "Instagram",
-      bg: "linear-gradient(145deg,#f58529,#dd2a7b 50%,#8134af)",
-      icon: (
-        // Camera viewfinder + lens — Instagram icon
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-          <rect x="2" y="2" width="20" height="20" rx="6" stroke="white" strokeWidth="1.8"/>
-          <circle cx="12" cy="12" r="4.5" stroke="white" strokeWidth="1.8"/>
-          <circle cx="17.5" cy="6.5" r="1.2" fill="white"/>
-        </svg>
-      ),
-    },
-    {
-      label: "X",
-      bg: "#000000",
-      icon: (
-        // X logo — two diagonal strokes forming an X
-        <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
-          <path d="M2 2l8.5 9.5L2 20h2.5l6.5-7.5L17.5 20H21L12 10l8-8h-2.5L10.5 8 5 2H2z"
-            fill="white"/>
-        </svg>
-      ),
-    },
-    {
-      label: "More",
-      bg: isDark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.08)",
-      icon: (
-        <svg width="22" height="6" viewBox="0 0 22 6" fill="none">
-          <circle cx="3" cy="3" r="2.5" fill={isDark ? "white" : STEEP.ash}/>
-          <circle cx="11" cy="3" r="2.5" fill={isDark ? "white" : STEEP.ash}/>
-          <circle cx="19" cy="3" r="2.5" fill={isDark ? "white" : STEEP.ash}/>
-        </svg>
-      ),
-    },
-  ];
 
   const listActions = [
+    {
+      // The real iOS share sheet (AirDrop, Messages, Mail, Instagram, X…) instead
+      // of a row of look-alike app icons.
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M10 2.5v10M6.5 6L10 2.5 13.5 6" stroke={isDark ? "rgba(255,255,255,0.8)" : STEEP.ink} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/>
+          <path d="M6 9H5a1.5 1.5 0 00-1.5 1.5v6A1.5 1.5 0 005 18h10a1.5 1.5 0 001.5-1.5v-6A1.5 1.5 0 0015 9h-1" stroke={isDark ? "rgba(255,255,255,0.8)" : STEEP.ink} strokeWidth="1.6" strokeLinecap="round"/>
+        </svg>
+      ),
+      label: "Share…",
+      action: () => { void shareVia(); },
+    },
     {
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -1492,28 +1426,6 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
             </div>
             <div style={{ fontSize:12, color: T.textFaint }}>PlaySave</div>
           </div>
-        </div>
-
-        {/* App icon row */}
-        <div style={{ display:"flex", gap:2, padding:"16px 10px 6px",
-          overflowX:"auto" }} className="hide-scrollbar">
-          {shareApps.map(a => (
-            <button key={a.label} onClick={() => { void shareVia(); }} aria-label={`Share via ${a.label}`}
-              style={{ background:"none", border:"none", cursor:"pointer",
-                display:"flex", flexDirection:"column", alignItems:"center", gap:6,
-                minWidth:66, padding:"0 4px" }}>
-              <div style={{ width:52, height:52, borderRadius:14,
-                background: a.bg,
-                display:"flex", alignItems:"center", justifyContent:"center",
-                boxShadow: STEEP.cardShadow }}>
-                {a.icon}
-              </div>
-              <span style={{ fontSize:10, fontWeight:500, color: appLabel,
-                textAlign:"center", lineHeight:1.3, letterSpacing:"0.005em" }}>
-                {a.label}
-              </span>
-            </button>
-          ))}
         </div>
 
         {/* List actions card */}
@@ -1791,8 +1703,7 @@ function FeedCard({ play, isActive, warm = false }:
         </button>
 
         {/* Share */}
-        <button onClick={async e => { e.stopPropagation(); trackSignal(play.id, "share"); haptic("light");
-          if (!(await shareNative(play.sourceUrl, play.title))) setShowShareSheet(true); }}
+        <button onClick={e => { e.stopPropagation(); trackSignal(play.id, "share"); haptic("light"); setShowShareSheet(true); }}
           style={{ background:"none", border:"none", cursor:"pointer",
             display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
           <div style={{ width:42, height:42, borderRadius:"50%",

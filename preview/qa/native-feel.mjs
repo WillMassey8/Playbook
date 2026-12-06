@@ -156,26 +156,33 @@ await test("tab switches and likes fire haptics", async () => {
   await s.ctx.close();
 });
 
-await test("feed Share opens the native iOS share sheet (no fake in-app sheet)", async () => {
+await test("Share: in-app action sheet keeps Report / Share as Card; 'Share…' opens the native iOS share sheet", async () => {
   const s = await session();
   await shot(s.page, "after-feed");
   const shareBtn = s.page.locator("button", { hasText: /^Share$/ }).first();
   await shareBtn.waitFor({ timeout: 15000 });
   await shareBtn.click();
+  await s.page.getByRole("button", { name: /^Share…$/ }).waitFor({ timeout: 4000 });
+  const b = await s.page.innerText("body");
+  expect(/Report Clip/.test(b) && /Share as Card/.test(b), "Report / Share as Card missing");
+  expect(!(await s.page.getByRole("button", { name: /Share via AirDrop/ }).count()), "fake app icons still shown");
+  await shot(s.page, "after-share-actions");
+  await s.page.getByRole("button", { name: /^Share…$/ }).click();
   await s.page.waitForTimeout(500);
   const p = (await s.posts()).find(x => x.type === "share");
   expect(p && /^https:\/\/x\.com\//.test(p.url), "share not sent to shell: " + JSON.stringify(p));
-  expect(!(await s.page.getByRole("button", { name: /Share via AirDrop/ }).count()), "fake share sheet shown");
   await s.ctx.close();
 });
 
-await test("Share on the plain web (no shell) still falls back to the in-app sheet", async () => {
+await test("Share on the plain web (no shell, no navigator.share) copies the link", async () => {
   const s = await session({ shell: false });
-  await s.page.evaluate(() => { Object.defineProperty(navigator, "share", { value: undefined, configurable: true }); });
+  await s.page.evaluate(() => { Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} }, configurable: true }); });
   const shareBtn = s.page.locator("button", { hasText: /^Share$/ }).first();
   await shareBtn.waitFor({ timeout: 15000 });
   await shareBtn.click();
-  await s.page.getByRole("button", { name: /Share via AirDrop/ }).waitFor({ timeout: 4000 });
+  await s.page.getByRole("button", { name: /^Share…$/ }).click({ timeout: 4000 });
+  await s.page.getByText(/Link copied|Couldn't share/).first().waitFor({ timeout: 4000 });
   await s.ctx.close();
 });
 
