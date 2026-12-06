@@ -166,10 +166,12 @@ await test("tab crawl, Playbook empty state, Liked Plays, Profile rows", async (
   // No in-app search
   await page.locator('button[aria-label="Feed"]').click();
   await page.waitForTimeout(400);
-  const search = await page.getByPlaceholder(/search/i).count();
-  if (search === 0 && !(await bodyOf(page)).toLowerCase().includes("search")) {
-    note("No Search field or search UI on Feed, Playbook, or Profile.");
-  }
+  await page.locator('button[aria-label="Playbook"]').click();
+  await page.waitForTimeout(400);
+  expect(await page.getByLabel("Search your plays").count() === 1, "Playbook is missing search");
+  await page.locator('button[aria-label="Feed"]').click();
+  await page.waitForTimeout(300);
+  expect(await page.getByRole("button", { name: "Search your plays" }).count() === 1, "Feed is missing search");
   await ctx.close();
 });
 
@@ -409,19 +411,14 @@ await test("import sheet mentions TikTok and Facebook and rejects junk", async (
   await ctx.close();
 });
 
-await test("deep links playsave:// and playbook:// are not handled in the web app", async () => {
-  const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
-  const page = await ctx.newPage();
-  // Web app loaded over https; custom schemes won't navigate the SPA.
-  // Check the production JS does not register a playsave:// handler.
-  await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
-  const handled = await page.evaluate(() => {
-    const proto = window.location.protocol;
-    return { proto, hasHandler: typeof window.playsave === "function" || "playsave" in window };
+await test("playsave:// deep links are routed by the web app", async () => {
+  const { ctx, page } = await signedIn();
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("pb-deep-link", { detail: { href: "playsave://playbook" } }));
   });
-  if (handled.proto !== "playsave:" && !handled.hasHandler) {
-    note("Web app does not handle playsave:// or playbook:// URLs. The in-repo iOS Info.plist registers only 'playbook' (not 'playsave'). The shipping Desktop shell was not changed.");
-  }
+  await page.waitForTimeout(500);
+  expect(await page.getByLabel("Search your plays").count() === 1, "playsave://playbook did not open Playbook");
+  note("Native forwarding of playsave:// into the WKWebView still needs a new app build (in-repo shell is ready; shipping ContentView is documented, not merged).");
   await ctx.close();
 });
 

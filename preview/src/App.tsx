@@ -1,7 +1,10 @@
 import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext, useMemo } from "react";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
-import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, saveErrorMessage } from "./lib/plays";
+import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, saveErrorMessage, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
+import { searchPlays } from "./lib/searchPlays";
+import { parsePlaySaveLink, type DeepLink } from "./lib/deepLinks";
+import { canonicalLikeUrl, fetchLikeCounts, fetchOwnLikedUrls, setRemoteLike } from "./lib/likesRemote";
 import { canonicalizeSourceUrl } from "./lib/urls";
 import { installPushBridge, refreshPushRegistration, onPushStatus, loadPrefs, savePrefs, DEFAULT_PREFS, type PushStatus, type NotificationPrefs } from "./lib/push";
 import {
@@ -160,8 +163,9 @@ function likablePool(plays: UserPlayItem[], feed?: UserPlayItem[]): UserPlayItem
 }
 const LikesCtx = createContext<{
   likedIds: Set<string>;
-  toggleLike: (id:string) => void;
-}>({ likedIds: new Set(), toggleLike: () => {} });
+  toggleLike: (id:string, sourceUrl?: string) => void;
+  likeCount: (sourceUrl?: string) => number;
+}>({ likedIds: new Set(), toggleLike: () => {}, likeCount: () => 0 });
 function useLikes() { return useContext(LikesCtx); }
 
 // ─── Streak context ───────────────────────────────────────────────────────────
@@ -316,7 +320,9 @@ const AffinityCtx = createContext<{
 function useAffinity() { return useContext(AffinityCtx); }
 
 // ─── Toast context ────────────────────────────────────────────────────────────
-const ToastCtx = createContext<(msg: string) => void>(() => {});
+type ToastAction = { label: string; onPress: () => void };
+type ShowToast = (msg: string, opts?: { action?: ToastAction; duration?: number }) => void;
+const ToastCtx = createContext<ShowToast>(() => {});
 function useToast() { return useContext(ToastCtx); }
 
 /** Copy text to the clipboard; falls back to execCommand for older WebViews. */
@@ -337,12 +343,14 @@ async function copyText(text: string): Promise<boolean> {
 
 function ToastProvider({ children }: { children: React.ReactNode }) {
   const [msg, setMsg] = useState<string | null>(null);
+  const [action, setAction] = useState<ToastAction | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  function showToast(m: string) {
+  function showToast(m: string, opts?: { action?: ToastAction; duration?: number }) {
     setMsg(m);
+    setAction(opts?.action ?? null);
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setMsg(null), 2200);
+    timer.current = setTimeout(() => { setMsg(null); setAction(null); }, opts?.duration ?? (opts?.action ? 5000 : 2200));
   }
 
   return (
@@ -353,13 +361,23 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
           position:"fixed", bottom:90, left:"50%", transform:"translateX(-50%)",
           background:"rgba(23,25,28,0.92)", backdropFilter:"blur(12px)",
           color:"#fff", fontSize:13, fontWeight:500, letterSpacing:"-0.01em",
-          padding:"10px 18px", borderRadius:999, whiteSpace:"nowrap",
+          padding: action ? "8px 10px 8px 18px" : "10px 18px", borderRadius:999,
+          whiteSpace:"nowrap",
           boxShadow:"0 4px 20px rgba(0,0,0,0.3)",
-          zIndex:9999, pointerEvents:"none",
+          zIndex:9999, pointerEvents: action ? "auto" : "none",
           animation:"toastIn .2s cubic-bezier(0.34,1.2,0.64,1)",
           fontFamily: STEEP.sans,
+          display:"flex", alignItems:"center", gap:10,
         }}>
-          {msg}
+          <span>{msg}</span>
+          {action && (
+            <button type="button" onClick={() => { const fn = action.onPress; setMsg(null); setAction(null); fn(); }}
+              style={{ background:"rgba(255,255,255,0.16)", border:"none", color:"#fff",
+                fontWeight:600, fontSize:13, borderRadius:999, padding:"6px 12px",
+                cursor:"pointer", fontFamily: STEEP.sans }}>
+              {action.label}
+            </button>
+          )}
           <style>{`@keyframes toastIn{from{opacity:0;transform:translateX(-50%) translateY(8px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}`}</style>
         </div>
       )}
@@ -587,8 +605,15 @@ function isInboxPlay(p: { categoryId: string; savedAt: string | null }): boolean
   return p.categoryId === "inbox" || (p.categoryId === "" && !p.savedAt);
 }
 
-const PlaysCtx = createContext<{ plays: UserPlayItem[]; addPlay: (p: UserPlayItem) => void; feed?: UserPlayItem[] }>({
-  plays: FEED, addPlay: () => {},
+const PlaysCtx = createContext<{
+  plays: UserPlayItem[];
+  addPlay: (p: UserPlayItem) => void;
+  removePlay: (id: string) => UserPlayItem | undefined;
+  movePlay: (id: string, categoryId: string, categoryName: string) => void;
+  restorePlay: (p: UserPlayItem) => void;
+  feed?: UserPlayItem[];
+}>({
+  plays: FEED, addPlay: () => {}, removePlay: () => undefined, movePlay: () => {}, restorePlay: () => {},
 });
 function usePlays() { return useContext(PlaysCtx); }
 
@@ -1113,7 +1138,8 @@ type Screen =
   | { id:"liked" }
   | { id:"profile" }
   | { id:"share-ext" }
-  | { id:"auth" };
+  | { id:"auth" }
+  | { id:"search"; query?: string };
 
 // ─── Shared UI ────────────────────────────────────────────────────────────────
 function PlatformBadge({ platform }: { platform:string }) {
@@ -1672,7 +1698,8 @@ function FeedCard({ play, isActive, warm = false }:
   const { recordSave }                  = useStreak();
   const { track: trackSignal }          = useAffinity();
   const liked                           = likedIds.has(likeKey(play));
-  const [likeCount]                     = useState(Math.floor(Math.random() * 600) + 80);
+  const { likeCount }                   = useLikes();
+  const shownLikes                      = likeCount(play.sourceUrl);
   const [paused, setPaused]             = useState(false);
   const [doubleTapHeart, setDoubleTapHeart] = useState(false);
   const videoRef    = useRef<HTMLVideoElement>(null);
@@ -1843,7 +1870,8 @@ function FeedCard({ play, isActive, warm = false }:
         flexDirection:"column", alignItems:"center", gap:22, zIndex:4 }}>
 
         {/* Like */}
-        <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play)); }}
+        <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play), play.sourceUrl); }}
+          aria-label={liked ? "Unlike" : "Like"}
           style={{ background:"none", border:"none",
             cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
           <div style={{ width:42, height:42, borderRadius:"50%",
@@ -1853,9 +1881,11 @@ function FeedCard({ play, isActive, warm = false }:
             transition:"border-color .2s" }}>
             <IconHeart filled={liked} />
           </div>
+          {shownLikes > 0 && (
           <span style={{ fontSize:11, fontWeight:600,
             color: liked ? C.red : "rgba(255,255,255,0.7)",
-            letterSpacing:"-0.01em" }}>{likeCount + (liked ? 1 : 0)}</span>
+            letterSpacing:"-0.01em" }}>{shownLikes}</span>
+          )}
         </button>
 
         {/* Share */}
@@ -2162,6 +2192,16 @@ function FeedScreen() {
         display:"flex", justifyContent:"center", alignItems:"center",
         paddingTop:"calc(12px + var(--pb-safe-top, env(safe-area-inset-top)))", paddingBottom:8,
         background:"linear-gradient(rgba(0,0,0,0.5), transparent)" }}>
+        <button type="button" aria-label="Search your plays"
+          onClick={() => window.dispatchEvent(new CustomEvent("pb-open-search"))}
+          style={{ position:"absolute", left:14, background:"rgba(0,0,0,0.35)",
+            border:"1px solid rgba(255,255,255,0.14)", borderRadius:999, width:36, height:36,
+            display:"flex", alignItems:"center", justifyContent:"center", cursor:"pointer" }}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <circle cx="7" cy="7" r="5" stroke="rgba(255,255,255,0.9)" strokeWidth="1.5"/>
+            <path d="M11 11l3 3" stroke="rgba(255,255,255,0.9)" strokeWidth="1.5" strokeLinecap="round"/>
+          </svg>
+        </button>
         <span style={{ fontSize:15, fontWeight:600, color:"rgba(255,255,255,0.9)",
             letterSpacing:"-0.01em", userSelect:"none" }}>
           {refreshing ? "Refreshing…" : "For You"}
@@ -2235,12 +2275,356 @@ function PressRow({ onClick, children, indent = 0, ariaLabel }:
   );
 }
 
+
+function LibraryTile({ play, from, navigate, onActions, children }: {
+  play: UserPlayItem; from: Screen; navigate: (s: Screen) => void;
+  onActions?: (p: UserPlayItem) => void;
+  children: React.ReactNode;
+}) {
+  const hold = useRef<number | null>(null);
+  const fired = useRef(false);
+  const clear = () => { if (hold.current != null) { window.clearTimeout(hold.current); hold.current = null; } };
+  return (
+    <div
+      onClick={() => { if (fired.current) { fired.current = false; return; } navigate({ id:"clip", playId: play.id, from }); }}
+      onContextMenu={onActions ? (e) => { e.preventDefault(); onActions(play); } : undefined}
+      onTouchStart={onActions ? () => { fired.current = false; hold.current = window.setTimeout(() => { fired.current = true; onActions(play); }, 480); } : undefined}
+      onTouchEnd={clear}
+      onTouchMove={clear}
+      onTouchCancel={clear}
+      style={{ aspectRatio:"2/3",
+        background:`linear-gradient(160deg, ${play.gradient[0]} 0%, #111114 100%)`,
+        cursor:"pointer", position:"relative", overflow:"hidden" }}
+    >
+      {children}
+      {onActions && (
+        <button type="button" aria-label="Clip actions"
+          onClick={e => { e.stopPropagation(); onActions(play); }}
+          style={{ position:"absolute", top:4, left:4, zIndex:4, width:26, height:26,
+            borderRadius:999, border:"none", background:"rgba(0,0,0,0.45)", color:"#fff",
+            fontSize:13, letterSpacing:1, cursor:"pointer", lineHeight:1 }}>···</button>
+      )}
+    </div>
+  );
+}
+
+function isOwnLibraryPlay(p: { id: string }): boolean {
+  return p.id.startsWith("user-") || p.id.startsWith("remote-");
+}
+
+function platformSearchLabel(platform: string): string {
+  if (platform === "twitter") return "X";
+  if (platform === "instagram") return "Instagram";
+  if (platform === "tiktok") return "TikTok";
+  if (platform === "facebook") return "Facebook";
+  return platform;
+}
+
+type ClipMenuTarget = { play: UserPlayItem; from: Screen };
+
+function ClipActionsSheet({ target, onClose, onDeleted }: {
+  target: ClipMenuTarget; onClose: () => void; onDeleted?: () => void;
+}) {
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  const toast = useToast();
+  const { movePlay, removePlay, restorePlay } = usePlays();
+  const [step, setStep] = useState<"menu" | "confirm" | "move">("menu");
+  const [parentId, setParentId] = useState("");
+  const [subId, setSubId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const play = target.play;
+  const parents = CATEGORIES.filter(c => c.parentId === null);
+  const subs = parentId ? CATEGORIES.filter(c => c.parentId === parentId) : [];
+  const selectedId = subs.length > 0 ? subId : parentId;
+  const canMove = parentId !== "" && (subs.length === 0 || subId !== "");
+
+  const sheetBg = isDark ? "#111114" : STEEP.white;
+
+  function doDelete() {
+    if (busy) return;
+    setBusy(true);
+    const snapshot = removePlay(play.id);
+    onClose();
+    onDeleted?.();
+    toast("Clip removed", {
+      duration: 5000,
+      action: snapshot ? {
+        label: "Undo",
+        onPress: () => { restorePlay(snapshot); },
+      } : undefined,
+    });
+  }
+
+  function doMove() {
+    if (!canMove || busy) return;
+    const cat = CATEGORIES.find(c => c.id === selectedId);
+    const name = cat?.name ?? "Playbook";
+    movePlay(play.id, selectedId, name);
+    toast(`Moved to ${name}`);
+    onClose();
+  }
+
+  const rowStyle: React.CSSProperties = {
+    width: "100%", background: "none", border: "none", cursor: "pointer",
+    padding: "14px 20px", textAlign: "left", fontFamily: STEEP.sans,
+    fontSize: 16, letterSpacing: "-0.01em",
+  };
+
+  return (
+    <>
+      <div onClick={onClose} style={{ position: "absolute", inset: 0, zIndex: 40,
+        background: isDark ? "rgba(0,0,0,0.55)" : "rgba(23,25,28,0.35)",
+        backdropFilter: "blur(4px)" }} />
+      <div role="dialog" aria-label="Clip actions"
+        style={{ position: "absolute", bottom: 0, left: 0, right: 0, zIndex: 41,
+          background: sheetBg, borderRadius: "22px 22px 0 0",
+          boxShadow: isDark ? "0 -4px 32px rgba(0,0,0,0.55)" : STEEP.cardShadow,
+          padding: "0 0 36px", fontFamily: STEEP.sans }}>
+        <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 6px" }}>
+          <div style={{ width: 32, height: 4, borderRadius: 99,
+            background: isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.13)" }} />
+        </div>
+        {step === "menu" && (
+          <>
+            <div style={{ padding: "4px 20px 12px" }}>
+              <div style={{ fontFamily: STEEP.serif, fontSize: 18, color: T.text,
+                letterSpacing: "-0.01em", marginBottom: 4 }}>{play.title}</div>
+              <div style={{ fontSize: 13, color: T.textFaint }}>
+                {[play.savedAt, platformSearchLabel(play.platform)].filter(Boolean).join(" · ")}
+              </div>
+            </div>
+            {isOwnLibraryPlay(play) && (
+              <button onClick={() => setStep("move")} style={{ ...rowStyle, color: T.text }}>
+                Move to another category
+              </button>
+            )}
+            {isOwnLibraryPlay(play) && (
+              <button onClick={() => setStep("confirm")} style={{ ...rowStyle, color: C.red }}>
+                Remove from Playbook
+              </button>
+            )}
+            <button onClick={onClose} style={{ ...rowStyle, color: T.textSec }}>Cancel</button>
+          </>
+        )}
+        {step === "confirm" && (
+          <div style={{ padding: "8px 20px 0" }}>
+            <div style={{ fontFamily: STEEP.serif, fontSize: 18, color: T.text,
+              marginBottom: 8 }}>Remove this clip?</div>
+            <div style={{ fontSize: 14, color: T.textSec, marginBottom: 18, lineHeight: 1.45 }}>
+              It will leave your playbook. You can undo for a few seconds. Liked Plays stay in sync.
+            </div>
+            <button onClick={doDelete}
+              style={{ width: "100%", border: "none", borderRadius: 14, padding: "15px",
+                background: C.red, color: "#fff", fontWeight: 600, fontSize: 15,
+                cursor: "pointer", fontFamily: STEEP.sans, marginBottom: 8 }}>
+              Remove clip
+            </button>
+            <button onClick={() => setStep("menu")}
+              style={{ width: "100%", border: "none", borderRadius: 14, padding: "12px",
+                background: "transparent", color: T.textSec, fontSize: 15, cursor: "pointer",
+                fontFamily: STEEP.sans }}>
+              Cancel
+            </button>
+          </div>
+        )}
+        {step === "move" && (
+          <div style={{ padding: "8px 20px 0" }}>
+            <div style={{ fontFamily: STEEP.serif, fontSize: 18, color: T.text,
+              marginBottom: 14 }}>Move to…</div>
+            <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint,
+              letterSpacing: "0.07em", marginBottom: 7 }}>CATEGORY</div>
+            <select value={parentId} aria-label="Category"
+              onChange={e => { setParentId(e.target.value); setSubId(""); }}
+              style={{ width: "100%", padding: "13px 16px", borderRadius: 12, marginBottom: 12,
+                background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
+                border: `1px solid ${T.divider}`, color: T.text, fontSize: 15,
+                fontFamily: STEEP.sans }}>
+              <option value="">Select a play type…</option>
+              {parents.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            {parentId && subs.length > 0 && (
+              <>
+                <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint,
+                  letterSpacing: "0.07em", marginBottom: 7 }}>SUB-CATEGORY</div>
+                <select value={subId} aria-label="Sub-category"
+                  onChange={e => setSubId(e.target.value)}
+                  style={{ width: "100%", padding: "13px 16px", borderRadius: 12, marginBottom: 16,
+                    background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
+                    border: `1px solid ${T.divider}`, color: T.text, fontSize: 15,
+                    fontFamily: STEEP.sans }}>
+                  <option value="">Select a sub-category…</option>
+                  {subs.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </>
+            )}
+            <button onClick={doMove} disabled={!canMove}
+              style={{ width: "100%", border: "none", borderRadius: 14, padding: "15px",
+                background: canMove ? STEEP.ink : (isDark ? "rgba(255,255,255,0.07)" : STEEP.fog),
+                color: canMove ? STEEP.white : T.textFaint, fontWeight: 600, fontSize: 15,
+                cursor: canMove ? "pointer" : "default", fontFamily: STEEP.sans, marginBottom: 8 }}>
+              Move clip
+            </button>
+            <button onClick={() => setStep("menu")}
+              style={{ width: "100%", border: "none", background: "transparent",
+                color: T.textSec, fontSize: 15, cursor: "pointer", padding: "8px",
+                fontFamily: STEEP.sans }}>
+              Back
+            </button>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function SearchField({ value, onChange, placeholder, autoFocus }: {
+  value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean;
+}) {
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  return (
+    <div style={{ position: "relative" }}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
+        style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)",
+          pointerEvents: "none" }}>
+        <circle cx="7" cy="7" r="5" stroke={T.textFaint} strokeWidth="1.5" />
+        <path d="M11 11l3 3" stroke={T.textFaint} strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+      <input
+        type="search"
+        aria-label="Search your plays"
+        placeholder={placeholder ?? "Search your plays"}
+        value={value}
+        autoFocus={autoFocus}
+        onChange={e => onChange(e.target.value)}
+        style={{ width: "100%", boxSizing: "border-box", padding: "12px 40px 12px 40px",
+          borderRadius: 14, border: `1px solid ${T.divider}`,
+          background: isDark ? "rgba(255,255,255,0.06)" : STEEP.white,
+          color: T.text, fontSize: 15, fontFamily: STEEP.sans, outline: "none",
+          letterSpacing: "-0.009em" }}
+      />
+      {value && (
+        <button type="button" aria-label="Clear search" onClick={() => onChange("")}
+          style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)",
+            background: "none", border: "none", color: T.textFaint, cursor: "pointer",
+            fontSize: 18, lineHeight: 1, padding: 4 }}>×</button>
+      )}
+    </div>
+  );
+}
+
+function SearchResults({ query, onOpen, onActions }: {
+  query: string;
+  onOpen: (play: UserPlayItem) => void;
+  onActions: (play: UserPlayItem) => void;
+}) {
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  const { plays } = usePlays();
+  const own = plays.filter(p => isOwnLibraryPlay(p) && !isInboxPlay(p));
+  const hits = searchPlays(own, query, CATEGORIES);
+  if (!query.trim()) return null;
+  if (hits.length === 0) {
+    return (
+      <div style={{ padding: "36px 16px", textAlign: "center" }}>
+        <div style={{ fontSize: 15, color: T.text, marginBottom: 6 }}>
+          No plays match “{query.trim()}”
+        </div>
+        <div style={{ fontSize: 13, color: T.textFaint, lineHeight: 1.45 }}>
+          Try a title, note, category, or platform (X, Instagram, TikTok, Facebook).
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ fontSize: 12, color: T.textFaint, padding: "0 4px 4px" }}>
+        {hits.length} result{hits.length !== 1 ? "s" : ""}
+      </div>
+      {hits.map(p => {
+        const cat = CATEGORIES.find(c => c.id === p.categoryId);
+        const parent = cat?.parentId ? CATEGORIES.find(c => c.id === cat.parentId) : undefined;
+        return (
+          <div key={p.id} style={{
+            background: T.card, borderRadius: 16, border: `1px solid ${T.cardBorder}`,
+            boxShadow: T.cardShadow, display: "flex", alignItems: "center",
+            overflow: "hidden",
+          }}>
+            <button onClick={() => onOpen(p)}
+              style={{ flex: 1, minWidth: 0, background: "none", border: "none",
+                cursor: "pointer", textAlign: "left", padding: "12px 14px",
+                fontFamily: STEEP.sans }}>
+              <div style={{ fontSize: 15, fontWeight: 500, color: T.text,
+                letterSpacing: "-0.009em", marginBottom: 4 }}>{p.title}</div>
+              <div style={{ fontSize: 12, color: T.textFaint }}>
+                {[parent?.name, p.savedAt || cat?.name, platformSearchLabel(p.platform)]
+                  .filter(Boolean).join(" · ")}
+              </div>
+            </button>
+            {isOwnLibraryPlay(p) && (
+              <button aria-label="Clip actions" onClick={() => onActions(p)}
+                style={{ background: "none", border: "none", cursor: "pointer",
+                  padding: "12px 14px", color: T.textSec, fontSize: 18 }}>···</button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SearchScreen({ navigate, initialQuery = "" }: { navigate: (s: Screen) => void; initialQuery?: string }) {
+  const { isDark } = useTheme();
+  const T = th(isDark);
+  const [query, setQuery] = useState(initialQuery);
+  const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
+  const from: Screen = { id: "search", query };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", background: T.bg }}>
+      <div style={{ padding: "calc(14px + var(--pb-safe-top, env(safe-area-inset-top))) 16px 12px",
+        flexShrink: 0, borderBottom: `1px solid ${T.divider}` }}>
+        <button onClick={() => navigate({ id: "playbook" })} aria-label="Back"
+          style={{ background: "none", border: "none", cursor: "pointer",
+            padding: "4px 0 12px", display: "flex", alignItems: "center",
+            gap: 6, color: T.navBackText, fontSize: 13 }}>
+          <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
+            <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5"
+              strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+          Playbook
+        </button>
+        <div style={{ fontSize: 22, fontWeight: 400, color: T.text, fontFamily: STEEP.serif,
+          letterSpacing: "-0.025em", marginBottom: 12 }}>Search</div>
+        <SearchField value={query} onChange={setQuery} autoFocus />
+      </div>
+      <div style={{ flex: 1, overflowY: "auto", padding: "14px 16px 100px" }} className="hide-scrollbar">
+        {!query.trim() ? (
+          <div style={{ padding: "28px 8px", fontSize: 13, color: T.textFaint, textAlign: "center" }}>
+            Search your saved clips by title, notes, category, or platform.
+          </div>
+        ) : (
+          <SearchResults
+            query={query}
+            onOpen={p => navigate({ id: "clip", playId: p.id, from })}
+            onActions={p => setMenu({ play: p, from })}
+          />
+        )}
+      </div>
+      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
+    </div>
+  );
+}
+
+
 // ─── PLAYBOOK SCREEN ──────────────────────────────────────────────────────────
 function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
   const { plays, feed } = usePlays();
   const T = th(isDark);
+  const [query, setQuery] = useState("");
+  const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
   // Only the coach's own clips — the seeded sample FEED made an empty account
   // read "11 clips · 4 saved".
   const ownPlays = plays.filter(p => !SAMPLE_IDS.has(p.id));
@@ -2259,11 +2643,12 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
           fontFamily:STEEP.serif,
           letterSpacing:"-0.03em", lineHeight:1.1, marginBottom:6 }}>Playbook</div>
         <div style={{ fontSize:13, color:T.textFaint,
-          letterSpacing:"-0.009em", fontVariantNumeric:"tabular-nums" }}>
+          letterSpacing:"-0.009em", fontVariantNumeric:"tabular-nums", marginBottom:14 }}>
           {totalClips} clip{totalClips !== 1 ? "s" : ""}
           <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
           <span style={{ color:T.accent }}>{totalSaved} saved</span>
         </div>
+        <SearchField value={query} onChange={setQuery} />
       </div>
 
       {/* List */}
@@ -2271,6 +2656,13 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
         display:"flex", flexDirection:"column", gap:10 }}
         className="hide-scrollbar">
 
+        {query.trim() ? (
+          <SearchResults
+            query={query}
+            onOpen={p => navigate({ id:"clip", playId:p.id, from:{ id:"playbook" } })}
+            onActions={p => setMenu({ play:p, from:{ id:"playbook" } })}
+          />
+        ) : <>
         {/* Streak card — self-mastery reward, top of Playbook */}
         <StreakCard />
 
@@ -2378,7 +2770,9 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
             </PressRow>
           );
         })}
+        </>}
       </div>
+      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }
@@ -2716,6 +3110,7 @@ type GridFilter = "recent" | "most-viewed" | "saved";
 function GridScreen({ catId, label, navigate }: { catId:string; label:string; navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const T = th(isDark);
+  const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
   const col       = catColor(catId);
   const all       = playsInCat(catId);
   const total     = all.length;
@@ -2822,11 +3217,8 @@ function GridScreen({ catId, label, navigate }: { catId:string; label:string; na
         ) : (
           <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:2 }}>
             {sorted.map(p => (
-              <div key={p.id}
-                onClick={() => navigate({ id:"clip", playId:p.id, from:{ id:"grid", catId, label } })}
-                style={{ aspectRatio:"2/3",
-                  background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #111114 100%)`,
-                  cursor:"pointer", position:"relative", overflow:"hidden" }}>
+              <LibraryTile key={p.id} play={p} from={{ id:"grid", catId, label }}
+                navigate={navigate} onActions={isOwnLibraryPlay(p) ? (play => setMenu({ play, from:{ id:"grid", catId, label } })) : undefined}>
 
                 <PlaybookClipPreview play={p as FeedPlay} />
                 <TileCaption play={p as FeedPlay} />
@@ -2872,11 +3264,12 @@ function GridScreen({ catId, label, navigate }: { catId:string; label:string; na
                     background:col, borderRadius:3, padding:"2px 5px",
                     fontSize:9, fontWeight:600, color:"#000" }}>Saved</div>
                 )}
-              </div>
+              </LibraryTile>
             ))}
           </div>
         )}
       </div>
+      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }
@@ -3000,6 +3393,7 @@ function ClipPlayerScreen({ playId, from, navigate }:
   const startIdx = Math.max(0, reel.findIndex(p => p.id === playId));
   const [activeIdx, setActiveIdx] = useState(startIdx);
   const [paused, setPaused]       = useState(false);
+  const [menu, setMenu]           = useState<ClipMenuTarget | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Open on the clip that was tapped rather than the top of the category.
@@ -3082,17 +3476,34 @@ function ClipPlayerScreen({ playId, from, navigate }:
         Back
       </button>
 
-      {/* Position in the category */}
-      {reel.length > 1 && (
-        <div style={{ position:"absolute",
-          top:"calc(16px + var(--pb-safe-top, env(safe-area-inset-top)))", right:14, zIndex:10,
-          background:"rgba(0,0,0,0.45)", backdropFilter:"blur(12px)",
-          border:"1px solid rgba(255,255,255,0.15)", borderRadius:999,
-          padding:"6px 11px", color:"rgba(255,255,255,0.85)",
-          fontSize:12, fontWeight:500, fontVariantNumeric:"tabular-nums",
-          pointerEvents:"none" }}>
-          {activeIdx + 1} / {reel.length}
-        </div>
+      <div style={{ position:"absolute",
+        top:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top)))", right:14, zIndex:10,
+        display:"flex", alignItems:"center", gap:8 }}>
+        {reel.length > 1 && (
+          <div style={{
+            background:"rgba(0,0,0,0.45)", backdropFilter:"blur(12px)",
+            border:"1px solid rgba(255,255,255,0.15)", borderRadius:999,
+            padding:"6px 11px", color:"rgba(255,255,255,0.85)",
+            fontSize:12, fontWeight:500, fontVariantNumeric:"tabular-nums",
+            pointerEvents:"none" }}>
+            {activeIdx + 1} / {reel.length}
+          </div>
+        )}
+        {reel[activeIdx] && isOwnLibraryPlay(reel[activeIdx]) && (
+          <button type="button" aria-label="Clip actions"
+            onClick={e => { e.stopPropagation(); setMenu({ play: reel[activeIdx], from }); }}
+            style={{ background:"rgba(0,0,0,0.45)", backdropFilter:"blur(12px)",
+              border:"1px solid rgba(255,255,255,0.15)", borderRadius:999,
+              width:36, height:36, color:"#fff", fontSize:16, letterSpacing:1,
+              cursor:"pointer" }}>···</button>
+        )}
+      </div>
+      {menu && (
+        <ClipActionsSheet
+          target={menu}
+          onClose={() => setMenu(null)}
+          onDeleted={() => navigate(from ?? { id:"playbook" })}
+        />
       )}
     </div>
   );
@@ -3359,6 +3770,7 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { likedIds } = useLikes();
   const { plays, feed } = usePlays();
   const T = th(isDark);
+  const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
   const liked = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p)));
   const thisScreen: Screen = { id:"liked" };
   const [filter, setFilter] = useState<GridFilter>("recent");
@@ -3437,19 +3849,16 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
       <div style={{ flex:1, overflowY:"auto" }} className="hide-scrollbar">
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:2 }}>
           {sorted.map(p => (
-            <div key={p.id}
-              onClick={() => navigate({ id:"clip", playId:p.id, from:thisScreen })}
-              style={{ aspectRatio:"2/3",
-                background:`linear-gradient(160deg, ${p.gradient[0]} 0%, #111114 100%)`,
-                cursor:"pointer", position:"relative", overflow:"hidden" }}>
+            <LibraryTile key={p.id} play={p} from={thisScreen} navigate={navigate}
+              onActions={isOwnLibraryPlay(p) ? (play => setMenu({ play, from: thisScreen })) : undefined}>
               <PlaybookClipPreview play={p as FeedPlay} />
               <div style={{ position:"absolute", top:6, right:7 }}>
                 <svg width="10" height="11" viewBox="0 0 10 11" fill="white" opacity={0.8}>
                   <path d="M1 1.5l8 4-8 4V1.5z"/>
                 </svg>
               </div>
-              {/* Heart badge */}
-              <div style={{ position:"absolute", top:5, left:5 }}>
+              {/* Heart badge — bottom-left so it does not cover the actions button */}
+              <div style={{ position:"absolute", bottom:5, left:5 }}>
                 <svg width="10" height="9" viewBox="0 0 20 18" fill="#FF4D4D">
                   <path d="M10 16.5S1 11 1 5.5a4.5 4.5 0 018.54-1.97L10 4l.46-.47A4.5 4.5 0 0119 5.5C19 11 10 16.5 10 16.5z"/>
                 </svg>
@@ -3465,10 +3874,11 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
                   </span>
                 </div>
               )}
-            </div>
+            </LibraryTile>
           ))}
         </div>
       </div>
+      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }
@@ -6686,13 +7096,46 @@ export default function App() {
   // Likes start empty for every coach (no seeded sample likes) and survive
   // relaunches; they're cleared on sign-out / account deletion.
   const [likedIds, setLikedIds] = useState<Set<string>>(loadLikes);
+  const [likeCounts, setLikeCounts] = useState<Map<string, number>>(() => new Map());
   useEffect(() => { saveLikes(likedIds); }, [likedIds]);
-  const toggleLike = (id: string) =>
+  const likeCount = (sourceUrl?: string) => {
+    if (!sourceUrl) return 0;
+    return likeCounts.get(canonicalLikeUrl(sourceUrl)) ?? 0;
+  };
+  const toggleLike = (id: string, sourceUrl?: string) => {
+    const nowLiked = !likedIds.has(id);
     setLikedIds(prev => {
       const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
+      if (nowLiked) next.add(id); else next.delete(id);
       return next;
     });
+    if (sourceUrl) {
+      const url = canonicalLikeUrl(sourceUrl);
+      setLikeCounts(prev => {
+        const next = new Map(prev);
+        const cur = next.get(url) ?? 0;
+        const n = Math.max(0, cur + (nowLiked ? 1 : -1));
+        if (n === 0) next.delete(url); else next.set(url, n);
+        return next;
+      });
+      void setRemoteLike(sourceUrl, nowLiked);
+    }
+  };
+
+  useEffect(() => {
+    if (!authed) return;
+    let cancelled = false;
+    void (async () => {
+      const owned = await fetchOwnLikedUrls();
+      if (cancelled || !owned.length) return;
+      setLikedIds(prev => {
+        const next = new Set(prev);
+        for (const url of owned) next.add("url:" + url.toLowerCase());
+        return next;
+      });
+    })();
+    return () => { cancelled = true; };
+  }, [authed]);
 
   // ── User-imported plays (persisted to localStorage) ───────────────────────
   const [userPlays, setUserPlays] = useState<UserPlayItem[]>(loadUserPlays);
@@ -6789,8 +7232,27 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed, skipAuth]);
   const addPlay = (p: UserPlayItem) => {
-    USER_PLAYS = [p, ...USER_PLAYS];        // keep the module mirror current now
-    setUserPlays(prev => [p, ...prev]);
+    USER_PLAYS = [p, ...USER_PLAYS.filter(x => x.id !== p.id && x.sourceUrl !== p.sourceUrl)];
+    setUserPlays(USER_PLAYS);
+  };
+  const removePlay = (id: string) => {
+    const removed = USER_PLAYS.find(p => p.id === id);
+    if (!removed) return undefined;
+    USER_PLAYS = USER_PLAYS.filter(p => p.id !== id);
+    setUserPlays(USER_PLAYS);
+    void deletePlayFromAccount(removed.sourceUrl);
+    return removed;
+  };
+  const movePlay = (id: string, categoryId: string, categoryName: string) => {
+    USER_PLAYS = USER_PLAYS.map(p => p.id === id ? { ...p, categoryId, savedAt: categoryName } : p);
+    setUserPlays(USER_PLAYS);
+    const moved = USER_PLAYS.find(p => p.id === id);
+    if (moved) void updatePlayCategoryInAccount(moved.sourceUrl, categoryName);
+  };
+  // Restore a just-deleted clip without consuming a free save (undo, not a new save).
+  const restorePlay = (p: UserPlayItem) => {
+    addPlay(p);
+    void ingestPlayToAccount(p.sourceUrl, null, p.title, p.savedAt);
   };
   // Merged, stable list = imports (newest first) + seeded FEED.
   const allPlaysList = useMemo(() => [...userPlays, ...FEED], [userPlays]);
@@ -6804,6 +7266,18 @@ export default function App() {
       return true;
     });
   }, [userPlays, globalFeed]);
+
+  useEffect(() => {
+    if (!authed) return;
+    const urls = feedList.map(p => p.sourceUrl).filter(Boolean);
+    let cancelled = false;
+    void fetchLikeCounts(urls).then(map => { if (!cancelled && map.size) setLikeCounts(prev => {
+      const next = new Map(prev);
+      for (const [k, v] of map) next.set(k, v);
+      return next;
+    }); });
+    return () => { cancelled = true; };
+  }, [authed, feedList]);
 
   // ── Clips from Share Extension via native bridge contract ─────────────────
   // Native → web: pb-add-categorized + window.__pbPendingCategorized
@@ -7093,16 +7567,78 @@ export default function App() {
   const acknowledgeMilestone = (_m: number) => setPendingMilestone(null);
 
   function navigate(s: Screen) { setScreen(s); }
-  const tabId = ["feed","playbook","profile"].includes(screen.id) ? screen.id : null;
+
+  useEffect(() => {
+    const openSearch = () => navigate({ id: "search" });
+    window.addEventListener("pb-open-search", openSearch);
+    return () => window.removeEventListener("pb-open-search", openSearch);
+  }, []);
+
+  const appliedDeepLink = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authReady || !authed) return;
+
+    const apply = (link: DeepLink | null, token: string) => {
+      if (!link) return;
+      if (appliedDeepLink.current === token) return;
+      appliedDeepLink.current = token;
+      if (link.kind === "feed") navigate({ id: "feed" });
+      else if (link.kind === "playbook") navigate({ id: "playbook" });
+      else if (link.kind === "liked") navigate({ id: "liked" });
+      else if (link.kind === "profile") navigate({ id: "profile" });
+      else if (link.kind === "search") navigate({ id: "search", query: link.query });
+      else if (link.kind === "category") navigate({ id: "category", catId: link.catId });
+      else if (link.kind === "import") setDeepImportUrl(link.url);
+      else if (link.kind === "clip") {
+        const pool = likablePool(USER_PLAYS, feedList);
+        const hit = pool.find(p => p.id === link.playId || p.id === `remote-${link.playId}` || p.id === `user-${link.playId}` || p.sourceUrl === link.playId);
+        if (hit) navigate({ id: "clip", playId: hit.id, from: { id: "playbook" } });
+        else {
+          // Clip may still be loading from the server — allow one retry.
+          appliedDeepLink.current = null;
+          navigate({ id: "playbook" });
+        }
+      }
+    };
+
+    const readFromLocation = () => {
+      const pending = (window as unknown as { __pbPendingDeepLink?: string }).__pbPendingDeepLink;
+      if (pending) {
+        delete (window as unknown as { __pbPendingDeepLink?: string }).__pbPendingDeepLink;
+        apply(parsePlaySaveLink(pending), pending);
+        return;
+      }
+      const hash = window.location.hash;
+      const href = window.location.href;
+      const parsed = parsePlaySaveLink(href) ?? (hash ? parsePlaySaveLink(hash) : null);
+      if (parsed) apply(parsed, hash || href);
+    };
+
+    readFromLocation();
+    const onDeep = (e: Event) => {
+      const href = (e as CustomEvent<{ href?: string }>).detail?.href;
+      if (href) apply(parsePlaySaveLink(href), href);
+    };
+    window.addEventListener("pb-deep-link", onDeep as EventListener);
+    window.addEventListener("hashchange", readFromLocation);
+    return () => {
+      window.removeEventListener("pb-deep-link", onDeep as EventListener);
+      window.removeEventListener("hashchange", readFromLocation);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, authed]);
+
+  const tabId = ["feed","playbook","profile"].includes(screen.id) ? screen.id : screen.id === "search" ? "playbook" : null;
+  const [deepImportUrl, setDeepImportUrl] = useState<string | null>(null);
 
   return (
-    <LikesCtx.Provider value={{ likedIds, toggleLike }}>
+    <LikesCtx.Provider value={{ likedIds, toggleLike, likeCount }}>
     <ThemeCtx.Provider value={{ isDark, toggleTheme }}>
     <StreakCtx.Provider value={{ streak, recordSave, acknowledgeMilestone }}>
     <AffinityCtx.Provider value={{
       affinity, track: trackSignal, rerankFeed, topCategories, suggestSimilarPlays
     }}>
-    <PlaysCtx.Provider value={{ plays: allPlaysList, addPlay, feed: feedList }}>
+    <PlaysCtx.Provider value={{ plays: allPlaysList, addPlay, removePlay, movePlay, restorePlay, feed: feedList }}>
     <SaveGateCtx.Provider value={{ tryConsumeSave, isPro, savedCount, openUpgrade: () => setShowUpgrade(true) }}>
     <ToastProvider>
     <IPhoneSimulator lightStatusBar={isDark || screen.id === "feed" || screen.id === "clip"}>
@@ -7152,10 +7688,19 @@ export default function App() {
                       />
                     : screen.id === "share-ext"
                     ? <ShareExtPreview navigate={navigate} />
+                    : screen.id === "search"
+                    ? <SearchScreen navigate={navigate} initialQuery={(screen as any).query ?? ""} />
                     : null
                   }
                   {tabId && !activeIntake && (
-                    <TabBar active={screen.id} onTab={id => navigate({ id } as Screen)} />
+                    <TabBar active={tabId} onTab={id => navigate({ id } as Screen)} />
+                  )}
+                  {deepImportUrl != null && (
+                    <ImportLinkSheet
+                      initialUrl={deepImportUrl}
+                      onClose={() => setDeepImportUrl(null)}
+                      onImported={addPlay}
+                    />
                   )}
                 </div>
               </>

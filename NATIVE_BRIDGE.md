@@ -124,3 +124,43 @@ func injectPendingShares(_ urls: [URL]) {
 1. Production HTML must not reference purged hashes (confirm View Source).
 2. `?shareTest=1` on the web origin simulates intake without the extension.
 3. After Sign in with Apple / email, confirm Share Extension can read JWT (optional server ingest) and always shows **Saved to Playbook ✓**.
+
+## Deep links (`playsave://`)
+
+The web app routes these URLs after the shell forwards them (or when the
+same path appears as a hash / `?pb=` on `https://playbook-pink.vercel.app`).
+
+| Link | Opens |
+| --- | --- |
+| `playsave://playbook` | Playbook tab |
+| `playsave://feed` | For You feed |
+| `playsave://liked` | Liked Plays |
+| `playsave://profile` | Profile |
+| `playsave://search?q=rub` | Search (optional query) |
+| `playsave://category/<id>` | A playbook category |
+| `playsave://clip/<id>` | Clip player for that play id or source URL |
+| `playsave://import?url=<encoded>` | Import-link sheet (saving still hits the 5-free-save paywall) |
+
+Legacy `playbook://…` is accepted as an alias. The web app also understands:
+
+- `https://playbook-pink.vercel.app/#/playbook`
+- `https://playbook-pink.vercel.app/?pb=clip/<id>`
+- `CustomEvent('pb-deep-link', { detail: { href } })`
+- `window.__pbPendingDeepLink` (consumed once on load)
+
+### What the iOS shell must do
+
+1. Register **`playsave`** (and optionally `playbook`) in `CFBundleURLSchemes`.
+2. On `onOpenURL` / `application(_:open:)`, do **not** try to `webView.load` the custom scheme. Inject into the existing WKWebView:
+
+```javascript
+window.__pbPendingDeepLink = "playsave://clip/…";
+window.dispatchEvent(new CustomEvent('pb-deep-link', { detail: { href: "playsave://clip/…" } }));
+```
+
+3. If the web view has not finished its first load, keep the URL and inject from `didFinish`.
+
+The in-repo host (`ios/WebViewShell/PlaybookWebViewController.swift`) exposes
+`handleIncomingURL(_:)`. Shipping-app copy-paste steps live in
+`ios/ShippedShell/INTEGRATION.md` (on the splash / Keychain branch) and in
+`ios/WebViewShell/INTEGRATION.md`.

@@ -23,6 +23,12 @@ async function session({ signedIn = true, seedPlays = 0 } = {}) {
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   const ingests = [], auth = [];
   await ctx.route("**/functions/v1/ingest-shared-url", r => { ingests.push(JSON.parse(r.request().postData() || "{}")); return r.fulfill({ status: 200, contentType: "application/json", body: '{"play":{"id":"mock"}}' }); });
+  await ctx.route("**/rest/v1/rpc/feed_like_counts**", r => r.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+  await ctx.route("**/rest/v1/play_likes**", r => r.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+  await ctx.route("**/rest/v1/plays?**", r => {
+    if (r.request().method() === "GET") return r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    return r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+  });
   await ctx.route("**/auth/v1/signup**", r => { auth.push("signup"); return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "00000000-0000-0000-0000-000000000001", aud: "authenticated", role: "", email: "x@y.z", identities: [], user_metadata: {}, app_metadata: {}, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }) }); });
   await ctx.route("**/auth/v1/token?grant_type=password", r => { auth.push("signin"); return r.continue(); });
   await ctx.addInitScript(({ seedPlays }) => {
@@ -88,7 +94,7 @@ await test("new account: Playbook header and Liked Plays don't count sample clip
 
 await test("liking a feed clip shows in Liked Plays and survives a reload", async () => {
   const s = await session();
-  await s.page.evaluate(() => [...document.querySelectorAll("button")].find(b => /^\d+$/.test(b.innerText.trim())).click());
+  await s.page.getByRole("button", { name: "Like" }).first().click();
   await s.tab("Playbook");
   expect(/Liked Plays \| 1 clip/.test(await s.body()), "like not counted");
   await s.page.reload(); await s.page.locator('button[aria-label="Playbook"]').waitFor();
@@ -101,7 +107,7 @@ await test("liking a feed clip shows in Liked Plays and survives a reload", asyn
 await test("liked clip stays in Liked Plays after saving it; row count matches the list", async () => {
   const s = await session();
   const p = s.page;
-  await p.evaluate(() => [...document.querySelectorAll("button")].find(b => /^\d+$/.test(b.innerText.trim())).click());
+  await p.getByRole("button", { name: "Like" }).first().click();
   await p.getByText("Save to Playbook", { exact: true }).first().click(); await p.waitForTimeout(800);
   await p.locator("select").nth(0).selectOption({ label: "Pass Plays" }); await p.waitForTimeout(200);
   await p.locator("select").nth(1).selectOption({ label: "Rub Routes" }); await p.waitForTimeout(200);
