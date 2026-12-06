@@ -360,7 +360,7 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
       {msg && (
         <div role="status" aria-live="polite" data-testid="toast" style={{
           position:"fixed", bottom:"calc(max(18px, env(safe-area-inset-bottom, 0px)) + 70px)", left:"50%", transform:"translateX(-50%)",
-          background:"rgba(23,25,28,0.92)", backdropFilter:"blur(12px)",
+          background:"rgba(11,36,20,0.92)", backdropFilter:"blur(12px)",
           color:"#fff", fontSize:13, fontWeight:500, letterSpacing:"-0.01em",
           padding: action ? "8px 10px 8px 18px" : "10px 18px", borderRadius:999,
           whiteSpace:"nowrap",
@@ -373,7 +373,7 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
           <span>{msg}</span>
           {action && (
             <button type="button" onClick={() => { const fn = action.onPress; setMsg(null); setAction(null); fn(); }}
-              style={{ background:"rgba(255,255,255,0.16)", border:"none", color:"#fff", minHeight:44, minWidth:64,
+              style={{ background:STEEP.rust, border:"none", color:"#fff", minHeight:44, minWidth:64,
                 fontWeight:600, fontSize:14, borderRadius:999, padding:"6px 14px",
                 cursor:"pointer", fontFamily: STEEP.sans }}>
               {action.label}
@@ -388,21 +388,25 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
 
 // ─── Steep design tokens ─────────────────────────────────────────────────────
 const STEEP = {
-  // Core palette
-  ink:          "#17191c",
+  // Light colorway (chalk-green page, dark turf ink, burnt-orange accent,
+  // green-gray type and borders). Dark mode still uses the existing dark
+  // palette in th() — this is not theme PR #8's turf-dark overhaul.
+  ink:          "#0B2414",
   white:        "#ffffff",
-  fog:          "#f7f7f8",
-  ash:          "#4c4c4c",
-  graphite:     "#777b86",
-  dove:         "#a3a6af",
-  rust:         "#5d2a1a",
-  apricotWash:  "#fbe1d1",
-  skyWash:      "#d3e3fc",
+  fog:          "#F3F8F1",
+  ash:          "#3E5A47",
+  graphite:     "#55705E",
+  dove:         "#8FA898",
+  rust:         "#B84400",
+  orange:       "#FF8B2E",
+  field:        "#1A7338",
+  apricotWash:  "#FFEBDC",
+  skyWash:      "#DDEFE1",
   // Fonts
   serif:        "'Playfair Display', 'Georgia', serif",
   sans:         "'Inter', system-ui, -apple-system, sans-serif",
   // Shadow
-  cardShadow:   "rgba(4,23,43,0.06) 0px 0px 0px 1px, rgba(0,0,0,0.08) 0px 20px 25px -5px, rgba(0,0,0,0.06) 0px 8px 10px -6px",
+  cardShadow:   "rgba(11,36,20,0.06) 0px 0px 0px 1px, rgba(0,0,0,0.08) 0px 20px 25px -5px, rgba(0,0,0,0.06) 0px 8px 10px -6px",
 };
 
 // ─── Theme-aware color helper ─────────────────────────────────────────────────
@@ -414,7 +418,7 @@ function th(isDark: boolean) {
     text:            d("rgba(255,255,255,0.95)", STEEP.ink),
     textSec:         d("rgba(255,255,255,0.50)", STEEP.ash),
     textFaint:       d("rgba(255,255,255,0.28)", STEEP.graphite),
-    divider:         d("rgba(255,255,255,0.07)", `rgba(167,170,175,0.25)`),
+    divider:         d("rgba(255,255,255,0.07)", `rgba(143,168,152,0.30)`),
     card:            d("rgba(255,255,255,0.06)", STEEP.white),
     cardBorder:      d("rgba(255,255,255,0.10)", "transparent"),
     cardShadow:      d("none",                   STEEP.cardShadow),
@@ -433,7 +437,7 @@ function th(isDark: boolean) {
     glassBB:         d("rgba(255,255,255,0.05)", "transparent"),
     // Tab bar
     tabPill:         d("rgba(14,14,18,0.90)",    STEEP.white),
-    tabBorder:       d("rgba(255,255,255,0.12)", `rgba(167,170,175,0.30)`),
+    tabBorder:       d("rgba(255,255,255,0.12)", `rgba(143,168,152,0.35)`),
     tabText:         d("rgba(255,255,255,0.90)", STEEP.ink),
     tabIcon:         d("rgba(255,255,255,0.30)", STEEP.graphite),
     tabActiveBg:     d("rgba(255,255,255,0.14)", STEEP.ink),
@@ -477,7 +481,7 @@ function catColor(id: string): string {
   else if (["26","27","28","29"].includes(id))                    return PLAY_COLORS.special;
   const custom = CATEGORIES.find(c => c.id === id);
   if (custom?.parentId) return catColor(custom.parentId);
-  if (custom) return "#5b6470";
+  if (custom) return STEEP.graphite;
   return C.muted;
 }
 
@@ -1855,7 +1859,7 @@ function FeedCard({ play, isActive, warm = false }:
               background:"rgba(255,255,255,0.12)", border:"1px solid rgba(255,255,255,0.18)",
               borderRadius:999, padding:"0 16px 0 10px", backdropFilter:"blur(12px)", cursor:"pointer",
               fontFamily: STEEP.sans }}>
-            <span style={{ width:24, height:24, borderRadius:12, background:"#2fae6a",
+            <span style={{ width:24, height:24, borderRadius:12, background:STEEP.field,
               display:"flex", alignItems:"center", justifyContent:"center" }}>
               <svg width="12" height="10" viewBox="0 0 13 11" fill="none" aria-hidden="true">
                 <path d="M1 5.5l4 4L12 1" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
@@ -2192,7 +2196,7 @@ function LibraryTile({ play, from, navigate, onActions, children, ariaLabel, sel
           background: selected ? "rgba(255,255,255,0.22)" : "transparent",
           boxShadow: selected ? "inset 0 0 0 3px #fff" : "none", transition:"background .15s ease" }}>
           <span style={{ position:"absolute", right:6, bottom:6, width:24, height:24, borderRadius:12,
-            border:"2px solid #fff", background: selected ? "#2d6be4" : "rgba(0,0,0,0.25)",
+            border:"2px solid #fff", background: selected ? STEEP.ink : "rgba(0,0,0,0.25)",
             display:"flex", alignItems:"center", justifyContent:"center", boxShadow:"0 1px 4px rgba(0,0,0,0.3)" }}>
             {selected && <svg width="12" height="10" viewBox="0 0 13 11"><path d="M1 5.5l4 4L12 1" stroke="#fff" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round"/></svg>}
           </span>
@@ -2693,7 +2697,7 @@ function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismiss
               style={{ width: 88, height: 44, margin: "0 0 -18px", border: "none", background: "none", padding: 0,
                 display: "flex", alignItems: "center", justifyContent: "center", cursor: "inherit" }}>
               <span style={{ width: 36, height: 5, borderRadius: 3,
-                background: isDark ? "rgba(255,255,255,0.22)" : "rgba(60,60,67,0.30)" }} />
+                background: isDark ? "rgba(255,255,255,0.22)" : STEEP.dove }} />
             </button>
           </div>
           {header?.(api)}
@@ -2886,14 +2890,17 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
         aria-disabled={isCurrent || undefined}
         onClick={() => drillable ? drill(cat.id) : pick(cat)}
         style={{ ...rowBase, opacity: isCurrent ? 0.5 : 1,
-          background: flash ? (isDark ? "rgba(51,214,125,0.12)" : "rgba(47,174,106,0.10)") : "none",
+          background: flash ? (isDark ? "rgba(26,115,56,0.22)" : "rgba(26,115,56,0.12)") : "none",
           transition: "background .2s ease" }}>
         <div style={{ width: 44, height: 44, flexShrink: 0 }}>
           {allLabel ? <CategoryCollage catId={cat.id} radius={10} /> : <CoverTile play={recentPlaysIn(cat.id, 1)[0]} catId={cat.id} radius={10} />}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em",
-            whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: catColor(cat.id) }} />
+            <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em",
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
+          </div>
           <div style={{ fontSize: 12.5, color: T.textFaint, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {crumb ? `${crumb} · ` : ""}{isCurrent ? "Current" : catMeta(cat.id)}
           </div>
@@ -2902,7 +2909,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
           {busy || flash ? (
             flash ? (
               <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-                <circle cx="10" cy="10" r="10" fill="#2fae6a" />
+                <circle cx="10" cy="10" r="10" fill={STEEP.field} />
                 <path d="M5.5 10.2l3 3 6-6.4" stroke="#fff" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             ) : <span className="pb-spinner" aria-hidden="true" />
@@ -2925,7 +2932,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
           aria-label={parent ? `New subcategory in ${CATEGORIES.find(c => c.id === parent)?.name}` : "New category"}
           style={{ ...rowBase, color: T.text }}>
           <div style={{ width: 44, height: 44, borderRadius: 10, flexShrink: 0,
-            border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : "rgba(60,60,67,0.30)"}`,
+            border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : STEEP.dove}`,
             display: "flex", alignItems: "center", justifyContent: "center" }}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
           </div>
@@ -3030,7 +3037,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
                     <button type="button" data-testid="picker-create-from-search" onClick={() => createAndPick(query)}
                       style={{ ...rowBase }} aria-label={`Create category ${query.trim()} and save`}>
                       <div style={{ width: 44, height: 44, borderRadius: 10, flexShrink: 0,
-                        border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : "rgba(60,60,67,0.30)"}`,
+                        border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : STEEP.dove}`,
                         display: "flex", alignItems: "center", justifyContent: "center" }}>
                         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
                       </div>
@@ -3189,7 +3196,9 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
           </button>
         </div>
         <div style={{ fontSize:13, color:T.textFaint, margin:"4px 0 12px", fontVariantNumeric:"tabular-nums" }}>
-          {plural(totalSaved, "play")} · {plural(tops.length, "category", "categories")}
+          <span style={{ color: T.accent }}>{plural(totalSaved, "play")}</span>
+          <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
+          {plural(tops.length, "category", "categories")}
         </div>
         <SearchField value={query} onChange={setQuery} />
       </div>
@@ -3207,7 +3216,7 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
               onClick={() => window.dispatchEvent(new CustomEvent("pb-open-intake"))}
               style={{ display:"block", width:"100%", marginTop:10 }}>
               <div style={{ display:"flex", alignItems:"center", gap:12, padding:"10px 12px", borderRadius:18,
-                background: T.card, boxShadow: T.cardShadow, border:`1px solid ${T.cardBorder}` }}>
+                background: isDark ? T.card : T.warm, boxShadow: T.cardShadow, border:`1px solid ${isDark ? T.cardBorder : "transparent"}` }}>
                 <div style={{ display:"flex" }}>
                   {inbox.slice(0, 3).map((p, i) => (
                     <div key={p.id} style={{ width:30, height:40, borderRadius:6, overflow:"hidden", position:"relative",
@@ -3251,15 +3260,18 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
               <PressCard key={cat.id} testId="category-card" ariaLabel={`${cat.name}, ${catMeta(cat.id)}`}
                 onClick={() => navigate({ id:"category", catId:cat.id })}>
                 <div style={{ aspectRatio:"1 / 1", width:"100%" }}><CategoryCollage catId={cat.id} /></div>
-                <div style={{ fontSize:15, fontWeight:600, color:T.text, marginTop:8, letterSpacing:"-0.01em",
-                  whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{cat.name}</div>
+                <div style={{ display:"flex", alignItems:"center", gap:7, marginTop:8, minWidth:0 }}>
+                  <span style={{ width:8, height:8, borderRadius:"50%", flexShrink:0, background:catColor(cat.id) }} />
+                  <span style={{ fontSize:15, fontWeight:600, color:T.text, letterSpacing:"-0.01em",
+                    whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{cat.name}</span>
+                </div>
                 <div style={{ fontSize:12.5, color:T.textFaint, marginTop:1 }}>{catMeta(cat.id)}</div>
               </PressCard>
             ))}
 
             <PressCard testId="category-card-new" ariaLabel="New category" onClick={() => setNewCat(true)}>
               <div style={{ aspectRatio:"1 / 1", width:"100%", borderRadius:16, boxSizing:"border-box",
-                border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : "rgba(60,60,67,0.28)"}`,
+                border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : STEEP.dove}`,
                 display:"flex", alignItems:"center", justifyContent:"center" }}>
                 <svg width="22" height="22" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.6" strokeLinecap="round" /></svg>
               </div>
@@ -3377,7 +3389,10 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
                     onClick={() => navigate({ id:"category", catId:k.id })}
                     style={{ width:120, flexShrink:0, scrollSnapAlign:"start" }}>
                     <div style={{ width:120, aspectRatio:"3 / 4", opacity: n ? 1 : 0.85 }}><CategoryCollage catId={k.id} radius={14} /></div>
-                    <div style={{ fontSize:14, fontWeight:600, color:T.text, marginTop:6, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{k.name}</div>
+                    <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:6, minWidth:0 }}>
+                      <span style={{ width:7, height:7, borderRadius:"50%", flexShrink:0, background:catColor(k.id) }} />
+                      <span style={{ fontSize:14, fontWeight:600, color:T.text, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{k.name}</span>
+                    </div>
                     <div style={{ fontSize:12, color:T.textFaint }}>{plural(n, "play")}</div>
                   </PressCard>
                 );
@@ -3385,7 +3400,7 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
               <PressCard testId="subcategory-new" ariaLabel={`New subcategory in ${cat.name}`} onClick={() => setNewSub(true)}
                 style={{ width:120, flexShrink:0 }}>
                 <div style={{ width:120, aspectRatio:"3 / 4", borderRadius:14, boxSizing:"border-box",
-                  border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : "rgba(60,60,67,0.28)"}`,
+                  border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : STEEP.dove}`,
                   display:"flex", alignItems:"center", justifyContent:"center" }}>
                   <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.6" strokeLinecap="round" /></svg>
                 </div>
@@ -3449,8 +3464,8 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
           boxShadow:"0 8px 30px rgba(0,0,0,0.18)", border:`1px solid ${T.divider}` }}>
           <button type="button" disabled={!selected.size} onClick={moveSelected} data-testid="select-move"
             style={{ flex:1, height:48, borderRadius:14, border:"none", cursor:"pointer", fontFamily:STEEP.sans,
-              background: isDark ? "rgba(255,255,255,0.08)" : STEEP.fog, color:T.text, fontSize:15, fontWeight:600,
-              opacity: selected.size ? 1 : 0.4 }}>Move{selected.size ? ` (${selected.size})` : ""}</button>
+              background: selected.size ? STEEP.ink : (isDark ? "rgba(255,255,255,0.08)" : STEEP.fog),
+              color: selected.size ? STEEP.white : T.textFaint, fontSize:15, fontWeight:600 }}>Move{selected.size ? ` (${selected.size})` : ""}</button>
           <button type="button" disabled={!selected.size} onClick={removeSelected} data-testid="select-remove"
             style={{ flex:1, height:48, borderRadius:14, border:"none", cursor:"pointer", fontFamily:STEEP.sans,
               background: "rgba(192,57,43,0.10)", color:C.red, fontSize:15, fontWeight:600,
