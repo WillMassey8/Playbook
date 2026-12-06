@@ -210,3 +210,40 @@ The in-repo `PlaybookWebViewController` implements the same hook as
 `handleIncomingURL(_:)`. See also `ios/WebViewShell/INTEGRATION.md`.
 This native forwarding only takes effect after a new app build; no
 TestFlight / App Review submission is required from this doc change alone.
+
+## Build 11 — native feel (no web-page tells)
+
+Shipped in **1.0.1 (11)** (TestFlight, Dec 6 2026). Applied to `~/Desktop/Playbook` on the Mac
+(backup: `~/Desktop/Playbook-backup-before-build11`). The files here are exact copies of the
+shipping ones:
+
+| File | Where it goes in the Desktop project |
+|------|--------------------------------------|
+| `ContentView.swift` | replaces `Playbook/ContentView.swift` (full shipping copy) |
+| `PlaySaveNativeFeel.swift` | new file in `Playbook/` (the folder is a synchronized group, so dropping it in is enough) |
+| `UITests/NativeFeelTests.swift` | QA only — copy into `PlaybookUITests/` of a **throwaway copy** of the project, never the shipping one |
+
+Then set `CURRENT_PROJECT_VERSION = 11` for the app **and** the PlaySave share extension
+(`MARKETING_VERSION` stays `1.0.1`).
+
+What changed in the shell:
+
+- **WKWebView config**: `allowsLinkPreview = false` (no long-press link previews), `allowsBackForwardNavigationGestures = false`
+  (the web app does its own left-edge swipe-back), `dataDetectorTypes = []`, no PiP, `isOpaque = false` with the chalk-green
+  page colour (`#F3F8F1`) behind the page and the scroll view, no page scroll indicators, pinch disabled.
+- **`window.__pbShell`** is injected at document start: `{ version, build, caps: [haptic, share, statusBar, theme, openURL, offline, confirm] }`.
+  The web gates the new behaviour on these caps, so build 10 keeps its old fallbacks.
+- **New bridge messages** (`playbook` handler): `haptic {style: success|selection|light|medium|warning|error}` →
+  `UIFeedbackGenerator`; `share {url, title}` → `UIActivityViewController` (fires `pb-share-result`);
+  `statusBar {style: light|dark}` → `.preferredColorScheme` on the root view (light text over the feed / clip player);
+  `theme {background, dark}` → web-view background colour.
+- **Links** (`openURL`, `target=_blank`, off-host navigations): X / Instagram / TikTok / Facebook / YouTube open their native app via
+  universal link (`.universalLinksOnly`), otherwise an in-app `SFSafariViewController` (field-green tint, Done). Terms / Privacy /
+  Support also open in the in-app Safari sheet instead of jumping to the Safari app. App Store links still go to the App Store.
+- **Dialogs**: `confirm()` and `prompt()` now get native `UIAlertController`s (alert() already did).
+- **Offline / errors**: a native "You're offline · Try Again" screen (chalk green) when the page can't load, instead of a blank page;
+  `webViewWebContentProcessDidTerminate` reloads instead of leaving a white page.
+- **Keyboard**: the "‹ › Done" form accessory bar is removed (same technique as Cordova/Capacitor's HideKeyboardFormAccessoryBar);
+  the page offset is reset to 0 when the keyboard hides, so the layout is never left shifted up.
+
+Matching web changes: PR #13 and #14 (`preview/qa/native-feel.mjs`).
