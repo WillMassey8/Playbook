@@ -7932,6 +7932,16 @@ export default function App() {
     <ToastProvider>
     <IPhoneSimulator lightStatusBar={lightStatusBar}>
       <PhoneFrame>
+        {/* Status-bar backdrop: content scrolling up never shows through the
+            clock / battery (native nav bars blur what's under them). Not on the
+            full-bleed black feed / clip player. */}
+        {authed && screen.id !== "feed" && screen.id !== "clip" && (
+          <div aria-hidden="true" data-testid="status-scrim"
+            style={{ position:"absolute", top:0, left:0, right:0, height:"env(safe-area-inset-top, 0px)",
+              zIndex:80, pointerEvents:"none",
+              background: isDark ? "rgba(13,13,15,0.82)" : "rgba(243,248,241,0.86)",
+              backdropFilter:"saturate(180%) blur(14px)", WebkitBackdropFilter:"saturate(180%) blur(14px)" }} />
+        )}
         {offline && (
           <div role="status" data-testid="offline-pill"
             style={{ position:"absolute", top:"calc(env(safe-area-inset-top, 0px) + 8px)", left:"50%",
