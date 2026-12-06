@@ -34,8 +34,9 @@ targets:
     info:
       path: Playbook/Info.plist
       properties:
-        CFBundleDisplayName: Playbook
-        UILaunchScreen: {}
+        CFBundleDisplayName: PlaySave
+        UILaunchScreen:
+          UIColorName: pbBackground
         ITSAppUsesNonExemptEncryption: false
         CFBundleURLTypes:
           - CFBundleURLSchemes:
@@ -64,7 +65,7 @@ targets:
     info:
       path: PlaybookShareExtension/Info.plist
       properties:
-        CFBundleDisplayName: Playbook
+        CFBundleDisplayName: PlaySave
         SUPABASE_URL: https://riwjijzjqfdsfocnzria.supabase.co
         SUPABASE_ANON_KEY: sb_publishable_dDyrNmILRObvGMTsDTLb2g_uj94nVXj
 

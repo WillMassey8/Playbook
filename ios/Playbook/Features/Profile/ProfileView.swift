@@ -46,8 +46,8 @@ struct ProfileView: View {
                         settingsRow(
                             icon: "square.and.arrow.up",
                             title: "How to share clips",
-                            subtitle: "Share from Twitter/X or Instagram",
-                            color: Color.pbGreen,
+                            subtitle: "Share from X or Instagram",
+                            color: Color.pbAccent,
                             showChevron: true
                         ) {
                             showHowToShare = true
@@ -59,7 +59,7 @@ struct ProfileView: View {
                             icon: "hand.raised",
                             title: "Privacy Policy",
                             subtitle: "How we handle your data",
-                            color: Color(red: 0.5, green: 0.4, blue: 1.0),
+                            color: Color.pbAccent,
                             showChevron: true
                         ) {
                             openURL(AppURLs.privacyPolicy)
@@ -83,7 +83,7 @@ struct ProfileView: View {
                             icon: "envelope",
                             title: "Send Feedback",
                             subtitle: "Report a bug or suggest a feature",
-                            color: Color(red: 0.36, green: 0.61, blue: 1.0),
+                            color: Color(red: 0.62, green: 0.86, blue: 0.45),
                             showChevron: true
                         ) {
                             openURL(AppURLs.feedback)
@@ -93,9 +93,9 @@ struct ProfileView: View {
 
                         settingsRow(
                             icon: "star",
-                            title: "Rate Playbook",
+                            title: "Rate PlaySave",
                             subtitle: "Leave a review on the App Store",
-                            color: Color(red: 1, green: 0.78, blue: 0.2),
+                            color: Color(red: 1.0, green: 0.80, blue: 0.25),
                             showChevron: true
                         ) {
                             openURL(AppURLs.rateApp)
@@ -147,7 +147,7 @@ struct ProfileView: View {
                 Spacer(minLength: Spacing.xxl)
             }
         }
-        .confirmationDialog("Sign out of Playbook?", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
+        .confirmationDialog("Sign out of PlaySave?", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) {
                 Task { await vm.signOut() }
             }
@@ -184,12 +184,12 @@ struct ProfileView: View {
     private var header: some View {
         VStack(spacing: Spacing.sm) {
             Circle()
-                .fill(Color.pbGreen.opacity(0.2))
+                .fill(Color.pbAccent.opacity(0.2))
                 .frame(width: 80, height: 80)
                 .overlay(
                     Image(systemName: "person.fill")
                         .font(.system(size: 36))
-                        .foregroundStyle(Color.pbGreen)
+                        .foregroundStyle(Color.pbAccent)
                 )
 
             if let email = supabase.session?.user.email {
@@ -199,7 +199,7 @@ struct ProfileView: View {
             }
             Text(plan.displayName)
                 .font(.pbCallout)
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.7))
         }
         .padding(.top, Spacing.xxl)
     }
@@ -217,25 +217,25 @@ struct ProfileView: View {
                          ? "Personal playbook"
                          : "Free tier")
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
                 Spacer()
                 Text(plan.priceLabel)
                     .font(.pbCallout)
-                    .foregroundStyle(Color.pbGreen)
+                    .foregroundStyle(Color.pbAccent)
             }
 
             ProgressView(value: Double(clipsUsed), total: Double(plan.clipLimit))
-                .tint(Color.pbGreen)
+                .tint(Color.pbAccent)
 
             Text("\(clipsUsed) of \(plan.clipLimit) clips")
                 .font(.pbCaption)
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.7))
 
             if plan == .free {
                 Text("Upgrade to Individual or Team anytime.")
                     .font(.pbCaption)
-                    .foregroundStyle(.white.opacity(0.35))
+                    .foregroundStyle(.white.opacity(0.7))
             }
         }
         .padding(Spacing.md)
@@ -250,7 +250,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title.uppercased())
                 .font(.pbCaption)
-                .foregroundStyle(.white.opacity(0.35))
+                .foregroundStyle(.white.opacity(0.7))
                 .padding(.horizontal, Spacing.md)
                 .padding(.bottom, Spacing.xs)
 
@@ -285,7 +285,7 @@ struct ProfileView: View {
                         .foregroundStyle(.white)
                     Text(subtitle)
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
 
                 Spacer()
@@ -293,7 +293,7 @@ struct ProfileView: View {
                 if showChevron {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.25))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
             }
             .padding()

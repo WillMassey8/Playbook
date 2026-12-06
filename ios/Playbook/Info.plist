@@ -3,12 +3,18 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Playbook</string>
+    <string>PlaySave</string>
+    <key>UILaunchScreen</key>
+    <dict>
+        <key>UIColorName</key>
+        <string>pbBackground</string>
+    </dict>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>playsave</string>
                 <string>playbook</string>
             </array>
         </dict>

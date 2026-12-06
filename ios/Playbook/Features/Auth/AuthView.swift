@@ -25,7 +25,7 @@ struct AuthView: View {
                                     Text("Back")
                                 }
                                 .font(.pbCallout)
-                                .foregroundStyle(.white.opacity(0.5))
+                                .foregroundStyle(.white.opacity(0.7))
                             }
                             .buttonStyle(.plain)
                             Spacer()
@@ -38,10 +38,10 @@ struct AuthView: View {
                     VStack(spacing: Spacing.sm) {
                         Image(systemName: "film.stack")
                             .font(.system(size: 52, weight: .semibold))
-                            .foregroundStyle(Color.pbGreen)
+                            .foregroundStyle(Color.pbAccent)
                             .padding(.bottom, Spacing.sm)
 
-                        Text("Playbook")
+                        Text("PlaySave")
                             .font(.pbLargeTitle)
                             .foregroundStyle(.white)
 
@@ -49,7 +49,7 @@ struct AuthView: View {
                              ? "Create your account to start your trial"
                              : "Your football film library")
                             .font(.pbCallout)
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(.white.opacity(0.7))
                     }
                     .padding(.top, Spacing.xxl)
                     .padding(.bottom, Spacing.xl)
@@ -86,7 +86,7 @@ struct AuthView: View {
                                     .foregroundStyle(vm.mode == m ? .black : .white.opacity(0.5))
                                     .background(
                                         vm.mode == m
-                                        ? Color.pbGreen
+                                        ? Color.pbAccent
                                         : Color.clear
                                     )
                                     .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
@@ -151,7 +151,7 @@ struct AuthView: View {
                     if vm.mode == .signUp {
                         Text("A confirmation email may be sent if required by your auth settings.")
                             .font(.pbCaption)
-                            .foregroundStyle(.white.opacity(0.4))
+                            .foregroundStyle(.white.opacity(0.7))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, Spacing.xl)
                             .padding(.top, Spacing.md)

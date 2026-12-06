@@ -19,3 +19,12 @@ See also `/NATIVE_BRIDGE.md` and `/SHARE_EXTENSION_NOTES.md`.
 
 `PlaybookWebViewController` allows iframe loads for X / TikTok / Instagram / Facebook
 CDN hosts and opens unexpected top-level navigations in Safari.
+
+## Session persistence
+
+`PlaybookWebBridge.makeConfiguration` uses `WKWebsiteDataStore.default()` (persistent)
+and injects `PlaySaveSessionKeychain.startupUserScript()` at document start. The web
+app posts `{ type: "persistSession", session, hasSignedIn }` to mirror the supabase-js
+session JSON into the Keychain. See `ios/ShippedShell/INTEGRATION.md` for wiring this
+into the shipping Desktop Xcode project (which is not in this repo).
+

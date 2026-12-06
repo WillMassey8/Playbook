@@ -49,11 +49,11 @@ final class HomeViewModel {
             let channel = service.client
                 .realtimeV2
                 .channel("plays-feed")
-            await channel.on("postgres_changes", filter: ChannelFilter(
-                event: "*",
+            _ = channel.onPostgresChange(
+                AnyAction.self,
                 schema: "public",
                 table: "plays"
-            )) { [weak self] _ in
+            ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     // Re-fetch quietly (no loading spinner)

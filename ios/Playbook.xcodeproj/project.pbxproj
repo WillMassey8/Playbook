@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 	B180502751BF4A73A153516B /* PlaybookApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38BCF486B57F4E66B2DA939D /* PlaybookApp.swift */; };
+	A1B2C3D4E5F64A73B1234567 /* SplashView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E2D3C4B5A64A73B9876543 /* SplashView.swift */; };
 	53DC6FEB1C294626B240840A /* EmbedPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB7022B511484F35A324465B /* EmbedPlayerView.swift */; };
 	B7B1BFFEEA1845438707467A /* LoopingVideoPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B33DE07FAB844D74B2D2E78D /* LoopingVideoPlayer.swift */; };
 	FD08BF32EEFD4702A0AAFBCA /* PlayCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B42362A8FC44931AEFB4074 /* PlayCard.swift */; };
@@ -73,6 +74,7 @@
 	80E4CA773D9D43C69FBEC2AD /* HowToShareView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playbook/Features/Profile/HowToShareView.swift; sourceTree = SOURCE_ROOT; };
 	A58B089F21D3445EA47F3843 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playbook/Features/Profile/ProfileView.swift; sourceTree = SOURCE_ROOT; };
 	573DC9EA57834559A40B77E8 /* AddClipView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playbook/Features/Share/AddClipView.swift; sourceTree = SOURCE_ROOT; };
+	F1E2D3C4B5A64A73B9876543 /* SplashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playbook/Features/Splash/SplashView.swift; sourceTree = SOURCE_ROOT; };
 	B8D74874CE2A4397B25C1D69 /* PlaybookModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playbook/Models/PlaybookModels.swift; sourceTree = SOURCE_ROOT; };
 	EEEF47236FCD4C94ADDBC3CE /* PlaybackResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playbook/Services/PlaybackResolver.swift; sourceTree = SOURCE_ROOT; };
 	5B3EB2BC68F2485AAC365BD4 /* SharedURLStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playbook/Services/SharedURLStore.swift; sourceTree = SOURCE_ROOT; };
@@ -232,6 +234,7 @@
 			AE36FC8A4F894CAE84440955 /* HomeViewModel.swift in Sources */,
 			DFCF355067EB4A209B2B81C1 /* PlaybookViewModel.swift in Sources */,
 			925286707F334DA68357F26C /* ReelViewModel.swift in Sources */,
+			A1B2C3D4E5F64A73B1234567 /* SplashView.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 	D58AAB849E754D389F996A3A /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			2373F6387D7541CB828B0C1D /* ShareIngestService.swift in Sources */,

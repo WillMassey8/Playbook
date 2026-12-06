@@ -7,7 +7,13 @@ enum UnauthPhase {
 }
 
 struct AuthLandingView: View {
-    @State private var phase: UnauthPhase = .landing
+    @State private var phase: UnauthPhase = {
+        switch DebugPreview.phase {
+        case "onboarding": return .onboarding
+        case "signIn": return .signIn
+        default: return .landing
+        }
+    }()
 
     var body: some View {
         Group {
@@ -39,15 +45,15 @@ struct AuthLandingView: View {
                 VStack(spacing: Spacing.md) {
                     Image(systemName: "film.stack")
                         .font(.system(size: 52, weight: .semibold))
-                        .foregroundStyle(Color.pbGreen)
+                        .foregroundStyle(Color.pbAccent)
 
-                    Text("Playbook")
+                    Text("PlaySave")
                         .font(.system(size: 40, weight: .regular, design: .serif))
                         .foregroundStyle(.white)
 
                     Text("Gameplanning, made smarter.")
                         .font(.pbCallout)
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(0.7))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, Spacing.xl)
                 }
@@ -65,9 +71,9 @@ struct AuthLandingView: View {
                     }
                     .buttonStyle(SecondaryButtonStyle())
 
-                    Text("Onboarding → Sign in with Apple → your playbook.")
+                    Text("Save a play the moment you see it.")
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.35))
+                        .foregroundStyle(.white.opacity(0.7))
                         .multilineTextAlignment(.center)
                 }
                 .padding(.horizontal, Spacing.lg)

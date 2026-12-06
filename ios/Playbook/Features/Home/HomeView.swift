@@ -38,12 +38,12 @@ struct HomeView: View {
     private var headerSection: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Playbook")
+                Text("PlaySave")
                     .font(.pbLargeTitle)
                     .foregroundStyle(.white)
                 Text("Your film library")
                     .font(.pbCallout)
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.white.opacity(0.7))
             }
             Spacer()
             Button {
@@ -53,7 +53,7 @@ struct HomeView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.black)
                     .frame(width: 40, height: 40)
-                    .background(Color.pbGreen)
+                    .background(Color.pbAccent)
                     .clipShape(Circle())
             }
         }
@@ -88,7 +88,7 @@ struct HomeView: View {
         HStack(spacing: Spacing.sm) {
             ProgressView()
                 .scaleEffect(0.75)
-                .tint(Color.pbGreen)
+                .tint(Color.pbAccent)
             Text("\(vm.processingPlays.count) clip\(vm.processingPlays.count == 1 ? "" : "s") processing…")
                 .font(.pbCallout)
                 .foregroundStyle(.white.opacity(0.7))
@@ -96,7 +96,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, Spacing.md)
         .padding(.vertical, Spacing.sm)
-        .background(Color.pbGreen.opacity(0.08))
+        .background(Color.pbAccent.opacity(0.08))
     }
 
     private var recentSection: some View {
@@ -138,13 +138,13 @@ struct HomeView: View {
         VStack(spacing: Spacing.md) {
             Image(systemName: "film.stack")
                 .font(.system(size: 48))
-                .foregroundStyle(Color.pbGreen.opacity(0.6))
+                .foregroundStyle(Color.pbAccent.opacity(0.6))
             Text("No clips yet")
                 .font(.pbTitle2)
                 .foregroundStyle(.white)
-            Text("Share a play from Twitter/X or Instagram,\nor tap + to paste a link.")
+            Text("Share a play from X or Instagram,\nor tap + to paste a link.")
                 .font(.pbCallout)
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
             Button("Add a Clip") { showAdd = true }
                 .buttonStyle(PBButtonStyle())

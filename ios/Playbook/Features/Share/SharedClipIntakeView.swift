@@ -48,7 +48,7 @@ struct SharedClipIntakeView: View {
 
                     Text(sourceURL.host ?? "Shared clip")
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(1)
 
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -62,7 +62,7 @@ struct SharedClipIntakeView: View {
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.pbCaption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.pbAccent)
                     }
 
                     HStack(spacing: Spacing.sm) {
@@ -118,7 +118,7 @@ struct SharedClipIntakeView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .foregroundStyle(selected ? .black : .white.opacity(0.85))
-                .background(selected ? Color.pbGreen : Color.white.opacity(0.1))
+                .background(selected ? Color.pbAccent : Color.white.opacity(0.1))
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)

@@ -1,0 +1,161 @@
+name: Splash Screen Preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'cursor/animated-splash-screen-f32e'
+
+concurrency:
+  group: splash-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  record-splash:
+    runs-on: macos-15
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: List Xcode versions and simulators
+        run: |
+          # Prefer newest installed Xcode 26.x so simulator runtime matches SDK
+          X=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | grep -v '\.[0-9]*\.[0-9]*\.app' | sort -V | tail -1 || true)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
+          sw_vers
+          ls /Applications | grep -i xcode || true
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available
+
+      - name: Generate Xcode project (committed pbxproj is stale; project.yml is the source)
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Pick simulator
+        id: sim
+        run: |
+          # Pick the first available iPhone (prefer a "Pro" model) on the newest iOS runtime.
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, subprocess
+          d = json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","-j"]))["devices"]
+          def ver(k):
+              try: return tuple(int(x) for x in k.split("iOS-")[1].split("-"))
+              except Exception: return (0,)
+          best=None
+          for rt in sorted([k for k in d if "iOS" in k], key=ver, reverse=True):
+              phones=[x for x in d[rt] if x["name"].startswith("iPhone")]
+              pro=[x for x in phones if "Pro" in x["name"] and "Max" not in x["name"]]
+              pick=(pro or phones or [None])[0]
+              if pick: best=pick; break
+          assert best, "no iPhone simulator found"
+          print(f"udid={best['udid']}")
+          print(f"name={best['name']}")
+          PY
+          cat "$GITHUB_OUTPUT"
+
+      - name: Build for Simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Playbook.xcodeproj \
+            -scheme Playbook \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -configuration Debug \
+            -derivedDataPath ../DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            ASSETCATALOG_COMPILER_APPICON_NAME="" \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee ../build.log
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: build.log
+
+      - name: Boot simulator
+        run: |
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+          sleep 5
+
+      - name: Install, record splash and capture theme screenshots
+        run: |
+          APP_PATH=$(find DerivedData/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" -type d | head -1)
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
+          echo "App: $APP_PATH  Bundle id: $BUNDLE_ID"
+          # Share extension fails to install unsigned ("Invalid placeholder attributes"); not needed here
+          rm -rf "$APP_PATH/PlugIns"
+          xcrun simctl install booted "$APP_PATH"
+          xcrun simctl ui booted appearance dark || true
+          xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          mkdir -p theme
+
+          # --- Splash video: warmup the recorder, then two cold launches (first often missed)
+          xcrun simctl terminate booted "$BUNDLE_ID" || true
+          xcrun simctl io booted recordVideo --codec h264 --force splash-preview.mp4 > record.log 2>&1 &
+          RECORD_PID=$!
+          sleep 6
+          for i in 1 2; do
+            xcrun simctl terminate booted "$BUNDLE_ID" || true
+            sleep 1
+            xcrun simctl launch booted "$BUNDLE_ID"
+            sleep 5
+          done
+          kill -INT $RECORD_PID || true
+          wait $RECORD_PID || true
+          sleep 2
+          ls -la splash-preview.mp4
+          cat record.log || true
+
+          # --- Theme screenshots (DEBUG-only launch args; splash skipped)
+          shot() { # name, args...
+            name=$1; shift
+            xcrun simctl terminate booted "$BUNDLE_ID" || true
+            sleep 1
+            xcrun simctl launch booted "$BUNDLE_ID" -previewSkipSplash YES "$@"
+            sleep 5
+            xcrun simctl io booted screenshot "theme/$name.png"
+          }
+          shot 01-landing
+          shot 02-onboarding -previewPhase onboarding
+          shot 03-signin -previewPhase signIn
+          shot 04-home -previewMainTabs YES -previewTab 0
+          shot 05-playbook -previewMainTabs YES -previewTab 1
+          shot 06-profile -previewMainTabs YES -previewTab 2
+          ls -la theme
+
+      - name: Upload theme screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-screenshots
+          path: theme
+          if-no-files-found: ignore
+
+      - name: Upload splash video
+        uses: actions/upload-artifact@v4
+        with:
+          name: splash-preview
+          path: splash-preview.mp4
+          retention-days: 30
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-logs
+          path: |
+            record.log
+            build.log
+          if-no-files-found: ignore

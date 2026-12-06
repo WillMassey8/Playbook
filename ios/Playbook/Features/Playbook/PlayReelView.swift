@@ -18,7 +18,7 @@ struct PlayReelView: View {
 
             if plays.isEmpty {
                 Text("No clips to show")
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.7))
             } else {
                 reelPager
             }
@@ -148,7 +148,7 @@ struct PlayReelView: View {
 
                     Text(play.createdAt, style: .relative)
                         .font(.pbCaption)
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
             }
             .padding(.horizontal, Spacing.md)
@@ -174,7 +174,7 @@ struct PlayReelView: View {
                 case .success(let image):
                     image.resizable().scaledToFill()
                 default:
-                    Color(red: 0.12, green: 0.12, blue: 0.14)
+                    Color.pbCard
                 }
             }
             .ignoresSafeArea()
@@ -196,7 +196,7 @@ struct PlayReelView: View {
                     Label(openLabel(for: play.sourcePlatform), systemImage: "arrow.up.right.square")
                         .font(.pbCaptionBold)
                 }
-                .foregroundStyle(Color.pbGreen)
+                .foregroundStyle(Color.pbAccent)
             }
         }
         .padding(.horizontal, Spacing.xl)
@@ -232,7 +232,7 @@ struct PlayReelView: View {
             VStack(spacing: Spacing.md) {
                 ProgressView()
                     .scaleEffect(1.4)
-                    .tint(Color.pbGreen)
+                    .tint(Color.pbAccent)
                 Text("Processing clip…")
                     .font(.pbCallout)
                     .foregroundStyle(.white.opacity(0.6))
