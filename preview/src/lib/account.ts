@@ -16,11 +16,13 @@ export function clearLocalUserData() {
 }
 
 /** Sign out of Supabase and clear App Group token via native bridge. */
-export async function signOutAccount(): Promise<{ ok: boolean; error?: string }> {
+export function signOutAccount(): Promise<{ ok: boolean; error?: string }> {
+  // Clear local state synchronously so the UI can leave the signed-in
+  // screens even if supabase.auth.signOut() is slow or hangs.
+  clearLocalUserData();
   return withExplicitSignOut(async () => {
-    clearLocalUserData();
-    const { error } = await supabase.auth.signOut();
     clearCachedSession({ forgetDevice: false });
+    const { error } = await supabase.auth.signOut();
     if (error) return { ok: false, error: error.message };
     return { ok: true };
   });

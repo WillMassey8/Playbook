@@ -61,6 +61,15 @@ const hitNotNow = (page) => page.evaluate(() => {
     const r = b.getBoundingClientRect(); const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return t && (b === t || b.contains(t)); });
   if (b) b.click(); return !!b;
 });
+const clickFeedShare = (page) => page.evaluate(() => {
+  const b = [...document.querySelectorAll("button")].find(b => {
+    if (b.innerText.trim() !== "Share") return false;
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.top > 40 && r.top < window.innerHeight - 40;
+  });
+  if (b) b.click();
+  return !!b;
+});
 
 await test("tab bar buttons have accessible names", async () => {
   const s = await session();
@@ -108,14 +117,15 @@ await test("liked clip stays in Liked Plays after saving it; row count matches t
 
 await test("share sheet: Copy Link copies, app icons share, Report opens support", async () => {
   const s = await session();
-  await s.page.getByText("Share", { exact: true }).first().click(); await s.page.waitForTimeout(500);
+  await s.page.getByText("Share", { exact: true }).first().waitFor({ timeout: 15000 });
+  expect(await clickFeedShare(s.page), "feed Share button not found"); await s.page.waitForTimeout(500);
   await s.page.getByText("Copy Link", { exact: true }).click(); await s.page.waitForTimeout(300);
   expect((await s.fx("clip")).some(u => /^https:\/\//.test(u)), "Copy Link did not write the clipboard");
   await s.page.waitForTimeout(1400);
-  await s.page.getByText("Share", { exact: true }).first().click(); await s.page.waitForTimeout(500);
+  expect(await clickFeedShare(s.page), "feed Share button not found (2)"); await s.page.waitForTimeout(500);
   await s.page.locator('[aria-label="Share via Messages"]').click(); await s.page.waitForTimeout(300);
   expect((await s.fx("share")).length === 1, "share target did not call navigator.share");
-  await s.page.getByText("Share", { exact: true }).first().click(); await s.page.waitForTimeout(500);
+  expect(await clickFeedShare(s.page), "feed Share button not found (3)"); await s.page.waitForTimeout(500);
   await s.page.getByText("Report Clip", { exact: true }).click(); await s.page.waitForTimeout(300);
   const opened = (await s.fx("bridge")).filter(m => m.type === "openURL").map(m => m.url);
   expect(opened.some(u => /support\.html\?report=/.test(u)), `Report Clip opened: ${opened}`);

@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext, useMemo } from "react";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
-import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed } from "./lib/plays";
+import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, saveErrorMessage } from "./lib/plays";
 import { canonicalizeSourceUrl } from "./lib/urls";
 import { installPushBridge, refreshPushRegistration, onPushStatus, loadPrefs, savePrefs, DEFAULT_PREFS, type PushStatus, type NotificationPrefs } from "./lib/push";
 import {
@@ -1213,6 +1213,7 @@ function AddToPlaybookSheet({ play, onClose, onSaved }:
   const [subId,    setSubId]    = useState<string>("");
   const [saving, setSaving]     = useState(false);
   const [done,   setDone]       = useState(false);
+  const [saveErr, setSaveErr]   = useState<string | null>(null);
   const { addPlay } = usePlays();
   const { tryConsumeSave } = useSaveGate();
 
@@ -1228,18 +1229,28 @@ function AddToPlaybookSheet({ play, onClose, onSaved }:
   }
 
   async function save() {
-    if (!canSave) return;
+    if (!canSave || saving || done) return;
     if (!tryConsumeSave()) { onClose(); return; }
     setSaving(true);
+    setSaveErr(null);
     const cat = CATEGORIES.find(c => c.id === selectedId);
     const catName = cat?.name ?? "Playbook";
-    // Persist to the coach's account (edge fn resolves category by name).
-    await ingestPlayToAccount(play.sourceUrl, null, play.title, catName);
-    if (!play.id.startsWith("user-") && !play.id.startsWith("remote-")) {
-      addPlay({ ...makeCategorizedPlay(play.sourceUrl, selectedId, catName), title: play.title });
+    try {
+      const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, catName);
+      if (!remote.ok && remote.error !== "Not signed in") {
+        setSaveErr(saveErrorMessage(remote.error));
+        return;
+      }
+      if (!play.id.startsWith("user-") && !play.id.startsWith("remote-")) {
+        addPlay({ ...makeCategorizedPlay(play.sourceUrl, selectedId, catName), title: play.title });
+      }
+      setDone(true);
+      setTimeout(() => { onSaved(catName); }, 800);
+    } catch {
+      setSaveErr("Couldn't save — try again.");
+    } finally {
+      setSaving(false);
     }
-    setDone(true);
-    setTimeout(() => { onSaved(catName); }, 800);
   }
 
   const sheetBg   = isDark ? "#111114" : STEEP.white;
@@ -1353,6 +1364,10 @@ function AddToPlaybookSheet({ play, onClose, onSaved }:
 
             {/* Save button */}
             <div style={{ padding:"16px 20px 0" }}>
+              {saveErr && (
+                <div style={{ fontSize:13, color:"#c0392b", marginBottom:10,
+                  letterSpacing:"-0.009em" }}>{saveErr}</div>
+              )}
               <button onClick={save} disabled={!canSave || saving}
                 style={{ width:"100%", border:"none", borderRadius:14, padding:"15px",
                   background: canSave && !saving ? STEEP.ink : (isDark ? "rgba(255,255,255,0.07)" : STEEP.fog),
@@ -2412,7 +2427,7 @@ function CategoryScreen({ catId, navigate, from, highlightId }: { catId:string; 
 
       {/* Back nav */}
       <div style={{ padding:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 0", flexShrink:0 }}>
-        <button onClick={() => navigate({ id:"playbook" })}
+        <button onClick={() => navigate({ id:"playbook" })} aria-label="Back"
           style={{ background:"none", border:"none", cursor:"pointer",
             padding:"4px 0 14px", display:"flex", alignItems:"center",
             gap:6, color:T.navBackText, fontSize:13 }}>
@@ -2735,7 +2750,7 @@ function GridScreen({ catId, label, navigate }: { catId:string; label:string; na
 
       {/* Header */}
       <div style={{ padding:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 0", flexShrink:0 }}>
-        <button onClick={goBack}
+        <button onClick={goBack} aria-label="Back"
           style={{ background:"none", border:"none", cursor:"pointer",
             padding:"4px 0 12px", display:"flex", alignItems:"center",
             gap:6, color:T.navBackText, fontSize:13 }}>
@@ -3053,7 +3068,7 @@ function ClipPlayerScreen({ playId, from, navigate }:
       </div>
 
       {/* Back button */}
-      <button onClick={e => { e.stopPropagation(); navigate(from); }}
+      <button onClick={e => { e.stopPropagation(); navigate(from); }} aria-label="Back"
         style={{ position:"absolute", top:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top)))", left:14, zIndex:10,
           background:"rgba(0,0,0,0.45)", backdropFilter:"blur(12px)",
           border:"1px solid rgba(255,255,255,0.15)", borderRadius:999,
@@ -3365,7 +3380,7 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%", background:T.bg }}>
       <div style={{ padding:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 0", flexShrink:0 }}>
-        <button onClick={() => navigate({ id:"playbook" })}
+        <button onClick={() => navigate({ id:"playbook" })} aria-label="Back"
           style={{ background:"none", border:"none", cursor:"pointer",
             padding:"4px 0 12px", display:"flex", alignItems:"center",
             gap:6, color:T.navBackText, fontSize:13 }}>
@@ -3652,6 +3667,8 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
   const [title, setTitle]       = useState("");
   const [parentId, setParentId] = useState<string>("");
   const [subId, setSubId]       = useState<string>("");
+  const [saving, setSaving]     = useState(false);
+  const [importErr, setImportErr] = useState<string | null>(null);
 
   const parents    = CATEGORIES.filter(c => c.parentId === null);
   const subs       = parentId ? CATEGORIES.filter(c => c.parentId === parentId) : [];
@@ -3713,8 +3730,8 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
     } catch { /* clipboard blocked — user can paste manually into the field */ }
   }
 
-  function save() {
-    if (!canSave || step !== "questions") return;
+  async function save() {
+    if (!canSave || step !== "questions" || saving) return;
     let sourceUrl = url.trim();
     try { sourceUrl = canonicalizeSourceUrl(sourceUrl); } catch { /* keep raw */ }
     if (library.some(p => !SAMPLE_IDS.has(p.id) && p.sourceUrl === sourceUrl && !isInboxPlay(p))) {
@@ -3728,7 +3745,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
     const play: UserPlayItem = {
       id: `user-${Date.now()}`,
       categoryId: selectedId,
-      title: title.trim() || `${catName} clip`,
+      title: (title.trim() || `${catName} clip`).slice(0, 120),
       platform,
       sourceUrl,
       savedAt: catName,
@@ -3737,11 +3754,22 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
       addedAt: new Date(),
       gradient: ["#1a2440", "#0d0d0f"],
     };
-    onImported(play);
-    // Persist to the coach's account so imports survive reinstall / new device.
-    void ingestPlayToAccount(sourceUrl, null, play.title, catName);
-    setStep("done");
-    setTimeout(onClose, 1100);
+    setSaving(true);
+    setImportErr(null);
+    try {
+      const remote = await ingestPlayToAccount(sourceUrl, null, play.title, catName);
+      if (!remote.ok && remote.error !== "Not signed in") {
+        setImportErr(saveErrorMessage(remote.error));
+        return;
+      }
+      onImported(play);
+      setStep("done");
+      setTimeout(onClose, 1100);
+    } catch {
+      setImportErr("Couldn't save — try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -3789,7 +3817,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
               <div style={{ fontFamily: STEEP.serif, fontSize:18, fontWeight:500,
                 color: T.text, letterSpacing:"-0.01em" }}>Import a link</div>
               <div style={{ fontSize:13, color: T.textFaint, marginTop:3 }}>
-                Paste an X or Instagram link to a football clip.
+                Paste an X, Instagram, TikTok or Facebook link to a football clip.
               </div>
             </div>
 
@@ -3853,7 +3881,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
           <>
             <div style={{ padding:"6px 20px 14px", borderBottom:`1px solid ${T.divider}` }}>
               {!mandatory && (
-                <button onClick={() => setStep("paste")}
+                <button onClick={() => setStep("paste")} aria-label="Back"
                   style={{ background:"none", border:"none", cursor:"pointer", padding:"0 0 8px",
                     display:"flex", alignItems:"center", gap:6, color: T.textSec, fontSize:13,
                     fontFamily: STEEP.sans }}>
@@ -3915,7 +3943,11 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
             </div>
 
             <div style={{ padding:"16px 20px 0" }}>
-              {primaryBtn("Add to Playbook", save, canSave)}
+              {importErr && (
+                <div style={{ fontSize:13, color:"#c0392b", marginBottom:10,
+                  letterSpacing:"-0.009em" }}>{importErr}</div>
+              )}
+              {primaryBtn(saving ? "Saving…" : "Add to Playbook", save, canSave && !saving)}
               {!canSave && (
                 <div style={{ fontSize:12, color: T.textFaint, textAlign:"center",
                   marginTop:9 }}>
@@ -5915,7 +5947,7 @@ function SharedClipIntakeOverlay({
 
   const { tryConsumeSave } = useSaveGate();
   async function save() {
-    if (!canSave) return;
+    if (!canSave || saving) return;
     if (!tryConsumeSave()) return; // paywall shown; clip stays pending
     setSaving(true);
     setErr(null);
@@ -5931,7 +5963,7 @@ function SharedClipIntakeOverlay({
     );
     setSaving(false);
     if (!remote.ok && remote.error !== "Not signed in") {
-      setErr(remote.error || "Couldn't save — try again.");
+      setErr(saveErrorMessage(remote.error));
       return;
     }
     // Stay open on a "Saved" state so the coach can jump to the play.
@@ -6638,9 +6670,18 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
-  const [theme, setTheme]     = useState<ThemeMode>("light");
+  const [theme, setTheme]     = useState<ThemeMode>(() => {
+    try {
+      const v = localStorage.getItem("playbook.theme.v1");
+      if (v === "dark" || v === "light") return v;
+    } catch { /* private mode */ }
+    return "light";
+  });
   const isDark                = theme === "dark";
   const toggleTheme           = () => setTheme(t => t === "dark" ? "light" : "dark");
+  useEffect(() => {
+    try { localStorage.setItem("playbook.theme.v1", theme); } catch { /* ignore */ }
+  }, [theme]);
 
   // Likes start empty for every coach (no seeded sample likes) and survive
   // relaunches; they're cleared on sign-out / account deletion.
@@ -6835,8 +6876,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
 
-  // Dev/QA: ?shareTest=1 simulates a shared X clip → full-screen intake.
+  // Dev/QA only: ?shareTest=1 simulates a shared X clip → full-screen intake.
+  // This must not run in production — it would let anyone inject a URL into a
+  // signed-in coach's library via a query string.
   useEffect(() => {
+    if (!import.meta.env.DEV) return;
     if (!authed) return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("shareTest") !== "1") return;
@@ -7089,8 +7133,8 @@ export default function App() {
                     : screen.id === "profile"
                     ? <ProfileScreen
                         onHowItWorks={() => navigate({ id: "share-ext" })}
-                        onSignOut={async () => {
-                          await signOutAccount();
+                        onSignOut={() => {
+                          void signOutAccount();
                           setUserPlays([]);
                           setLikedIds(new Set());
                           setAuthed(false);

@@ -56,16 +56,19 @@ export function endExplicitSignOut(): void {
   explicitSignOut = Math.max(0, explicitSignOut - 1);
 }
 
-export async function withExplicitSignOut<T>(fn: () => Promise<T>): Promise<T> {
+export function withExplicitSignOut<T>(fn: () => Promise<T>): Promise<T> {
+  // Increment flags synchronously so callers can flip the UI in the same turn.
   beginExplicitSignOut();
   allowAuthClear += 1;
-  try {
-    return await fn();
-  } finally {
-    allowAuthClear = Math.max(0, allowAuthClear - 1);
-    // Leave the explicit flag up briefly so a trailing SIGNED_OUT is recognized.
-    setTimeout(() => endExplicitSignOut(), 1500);
-  }
+  return (async () => {
+    try {
+      return await fn();
+    } finally {
+      allowAuthClear = Math.max(0, allowAuthClear - 1);
+      // Leave the explicit flag up briefly so a trailing SIGNED_OUT is recognized.
+      setTimeout(() => endExplicitSignOut(), 1500);
+    }
+  })();
 }
 
 export function hasSignedInBefore(): boolean {
