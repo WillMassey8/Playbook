@@ -2,11 +2,43 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="format-detection" content="telephone=no, email=no, address=no, date=no" />
+    <meta name="theme-color" content="#F3F8F1" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="PlaySave" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>PlaySave</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=Playfair+Display:wght@400;500&display=swap" rel="stylesheet" />
+    <!-- Self-hosted fonts (no Google Fonts round-trip, no fallback-font flash, works offline). -->
+    <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/playfair-display-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <style>
+      @font-face { font-family: 'Inter'; font-style: normal; font-weight: 100 900; font-display: block;
+        src: url(/fonts/inter-latin-wght-normal.woff2) format('woff2'); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+      @font-face { font-family: 'Inter'; font-style: normal; font-weight: 100 900; font-display: block;
+        src: url(/fonts/inter-latin-ext-wght-normal.woff2) format('woff2'); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+      @font-face { font-family: 'Playfair Display'; font-style: normal; font-weight: 400; font-display: block;
+        src: url(/fonts/playfair-display-latin-400-normal.woff2) format('woff2'); }
+      @font-face { font-family: 'Playfair Display'; font-style: normal; font-weight: 500; font-display: block;
+        src: url(/fonts/playfair-display-latin-500-normal.woff2) format('woff2'); }
+    </style>
+    <script>
+      /* Paint the app's own page colour from the first frame (no white/black flash
+         between the native splash and the first React render). Desktop keeps the
+         dark backdrop around the simulator frame. */
+      (function () {
+        try {
+          var phone = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.playbook)
+            || window.matchMedia('(max-width: 500px)').matches;
+          if (!phone) return;
+          var dark = localStorage.getItem('playbook.theme.v1') === 'dark';
+          var c = dark ? '#0d0d0f' : '#F3F8F1';
+          document.documentElement.style.backgroundColor = c;
+          document.documentElement.setAttribute('data-pb-phone', '1');
+          document.addEventListener('DOMContentLoaded', function () { document.body.style.backgroundColor = c; });
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

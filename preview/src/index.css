@@ -22,6 +22,42 @@ button, input, select, textarea {
 }
 
 input::placeholder { color: currentColor; opacity: 0.42; }
+
+/* ── Native feel (WKWebView shell) ─────────────────────────────────────────
+   No gray tap flash, no long-press callout / text selection on UI chrome,
+   no double-tap zoom or 300ms delay, no whole-page rubber band, no font
+   inflation in landscape. Text fields keep normal selection. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+html, body {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  overscroll-behavior: none;
+}
+input, textarea, [contenteditable="true"], .pb-selectable, .pb-selectable * {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+img, video, svg, a, iframe {
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}
+a { -webkit-tap-highlight-color: transparent; }
+button:focus:not(:focus-visible), a:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible) { outline: none; }
+/* iOS zooms into any field under 16px when it is focused. */
+@media (pointer: coarse) {
+  input, textarea, select { font-size: max(16px, 1em) !important; }
+}
+/* Inner scrollers never chain their bounce to the page behind a sheet. */
+[role="dialog"], [data-testid="screen"] * { overscroll-behavior-y: contain; }
+@keyframes pbOfflineIn { from { transform: translate3d(-50%, -16px, 0); opacity: 0; } to { transform: translate3d(-50%, 0, 0); opacity: 1; } }
 .hide-scrollbar::-webkit-scrollbar { display: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
