@@ -1,4 +1,5 @@
 // Search, delete/recategorize, real like counts, and deep links.
+// QA_LOGIN=skip (local dev only) uses the ?skip=1 preview bypass instead of a real account.
 import { webkit, devices } from "playwright";
 
 const BASE = process.env.PB_WEB_URL ?? "http://127.0.0.1:5185/";
@@ -16,6 +17,12 @@ async function test(name, fn) {
 function expect(cond, msg) { if (!cond) throw new Error(msg); }
 const bodyOf = async (page) => (await page.innerText("body")).replace(/\n+/g, " | ");
 
+// QA_LOGIN=skip: a fake local session so share intake / ingest paths run (network is stubbed).
+const fakeSession = (ctx) => QA === "skip" ? ctx.addInitScript(() => {
+  if (sessionStorage.getItem("fakeSess")) return; sessionStorage.setItem("fakeSess", "1");
+  localStorage.setItem("sb-riwjijzjqfdsfocnzria-auth-token", JSON.stringify({ access_token: "qa.local", refresh_token: "qa", token_type: "bearer",
+    expires_in: 86400, expires_at: Math.floor(Date.now() / 1000) + 86400, user: { id: "00000000-0000-0000-0000-0000000000aa", email: "qa@local.test", aud: "authenticated" } }));
+}) : Promise.resolve();
 async function session() {
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   const likes = [];
@@ -34,10 +41,11 @@ async function session() {
     if (m === "GET") return r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     return r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
+  await fakeSession(ctx);
   const page = await ctx.newPage();
-  await page.goto(`${BASE}?qaLogin=${encodeURIComponent(QA)}`, { waitUntil: "domcontentloaded" });
+  await page.goto(QA === "skip" ? `${BASE}?skip=1` : `${BASE}?qaLogin=${encodeURIComponent(QA)}`, { waitUntil: "domcontentloaded" });
   await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
-  if (isLocal) {
+  if (isLocal && QA !== "skip") {
     await page.goto(BASE, { waitUntil: "domcontentloaded" });
     await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 20000 });
   }
@@ -134,15 +142,10 @@ await test("recategorize moves a clip without opening the paywall", async () => 
   await p.waitForTimeout(300);
   await p.getByRole("button", { name: "Clip actions" }).click();
   await p.getByText("Move to another category", { exact: true }).click();
-  await p.getByLabel("Category").selectOption({ label: "Run Plays" });
-  await p.waitForTimeout(200);
-  if (await p.getByLabel("Sub-category").count()) {
-    const opts = await p.getByLabel("Sub-category").locator("option").allTextContents();
-    const pick = opts.find(o => o && !/select/i.test(o));
-    if (pick) await p.getByLabel("Sub-category").selectOption({ label: pick });
-  }
-  await p.getByRole("button", { name: "Move clip" }).click();
+  await p.locator('[data-testid="picker-row"][data-cat="7"]').click();
   await p.waitForTimeout(500);
+  await p.locator('[data-testid="picker-row"][data-cat="8"]').click();
+  await p.waitForTimeout(700);
   const b = await bodyOf(p);
   expect(/Moved to/.test(b), "no moved toast: " + b.slice(0, 200));
   expect(!/You've used your 5 free saves|Get Unlimited/i.test(b), "recategorize hit the paywall");
@@ -177,7 +180,7 @@ await test("deep links route playbook, search, and import", async () => {
   });
   await p.waitForTimeout(700);
   b = await bodyOf(p);
-  expect(/Paste an X, Instagram, TikTok or Facebook|Add to Playbook|Continue/i.test(b), "import deep link missed: " + b.slice(0, 200));
+  expect(/Paste an X, Instagram, TikTok or Facebook|Add to Playbook|Save to Playbook|Continue/i.test(b), "import deep link missed: " + b.slice(0, 200));
   await s.ctx.close();
 });
 

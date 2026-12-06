@@ -1,4 +1,5 @@
 // Second break-test pass. Set PB_WEB_URL to hit live or a local Vite server.
+// QA_LOGIN=skip (local dev only) uses the ?skip=1 preview bypass instead of a real account.
 //   QA_LOGIN='email:password' PB_WEB_URL='https://playbook-pink.vercel.app/' node qa/break-round2.mjs
 import { webkit, devices } from "playwright";
 
@@ -44,11 +45,21 @@ async function signInEmail(page) {
   await page.getByRole("button", { name: "Continue" }).click();
   await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
 }
+// QA_LOGIN=skip: a fake local session so share intake / ingest paths run (network is stubbed).
+const fakeSession = (ctx) => QA === "skip" ? ctx.addInitScript(() => {
+  if (sessionStorage.getItem("fakeSess")) return; sessionStorage.setItem("fakeSess", "1");
+  localStorage.setItem("sb-riwjijzjqfdsfocnzria-auth-token", JSON.stringify({ access_token: "qa.local", refresh_token: "qa", token_type: "bearer",
+    expires_in: 86400, expires_at: Math.floor(Date.now() / 1000) + 86400, user: { id: "00000000-0000-0000-0000-0000000000aa", email: "qa@local.test", aud: "authenticated" } }));
+}) : Promise.resolve();
 async function signedIn() {
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   const ingests = await stubIngest(ctx);
+  await fakeSession(ctx);
   const page = await ctx.newPage();
-  if (isLocal) {
+  if (isLocal && QA === "skip") {
+    await page.goto(`${BASE}?skip=1`, { waitUntil: "domcontentloaded" });
+    await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
+  } else if (isLocal) {
     await page.goto(`${BASE}?qaLogin=${encodeURIComponent(QA)}`, { waitUntil: "domcontentloaded" });
     await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
     await page.goto(BASE, { waitUntil: "domcontentloaded" });
@@ -139,7 +150,7 @@ await test("tab crawl, Playbook empty state, Liked Plays, Profile rows", async (
   await page.locator('button[aria-label="Playbook"]').click();
   await page.waitForTimeout(700);
   let b = await bodyOf(page);
-  expect(/0 clips/.test(b) && /0 saved/.test(b), "empty playbook header: " + b.slice(0, 100));
+  expect(/0 plays ·/.test(b), "empty playbook header: " + b.slice(0, 100));
   expect(/Liked Plays/.test(b), "no Liked Plays row");
   await page.getByText("Liked Plays", { exact: false }).first().click();
   await page.waitForTimeout(500);
@@ -177,11 +188,11 @@ await test("tab crawl, Playbook empty state, Liked Plays, Profile rows", async (
 
 await test("shareTest hook is dev-only and does not inject in production builds", async () => {
   const { ctx, page } = await signedIn();
-  const target = BASE.replace(/\/?$/, "/") + "?shareTest=1";
+  const target = BASE.replace(/\/?$/, "/") + (QA === "skip" ? "?skip=1&shareTest=1" : "?shareTest=1");
   await page.goto(target, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(1500);
   const b = await bodyOf(page);
-  const injected = /Where does this go|Not now/i.test(b);
+  const injected = /File this play|Not now/i.test(b);
   if (isLocal) {
     expect(injected, "DEV shareTest hook should still open intake locally");
   } else {
@@ -316,26 +327,9 @@ await test("paywall appears at 5 free saves (report only, not changed)", async (
   await page.waitForTimeout(400);
   const box = page.locator("input, textarea").first();
   await box.fill("https://x.com/someone/status/1980441997854011558");
-  // advance through import wizard if needed
-  for (let i = 0; i < 6; i++) {
-    const b = await bodyOf(page);
-    if (/Unlimited|upgrade|You've used your 5/i.test(b)) break;
-    const btn = page.getByRole("button", { name: /Continue|Next|Save to Playbook|Import/i }).first();
-    if (await btn.count()) {
-      const disabled = await btn.isDisabled().catch(() => false);
-      if (!disabled) await btn.click();
-      else {
-        // pick a category if required
-        const chip = page.getByText("Offense", { exact: true }).first();
-        if (await chip.count()) await chip.click();
-        const sub = page.getByText("Rub Routes", { exact: false }).first();
-        if (await sub.count()) await sub.click();
-        await page.waitForTimeout(200);
-        if (!await btn.isDisabled().catch(() => true)) await btn.click();
-      }
-    }
-    await page.waitForTimeout(500);
-  }
+  await page.getByRole("button", { name: "Continue" }).first().click();
+  await page.locator('[data-testid="picker-row"][data-cat="20"]').click({ timeout: 8000 });
+  await page.waitForTimeout(900);
   const b = await bodyOf(page);
   if (/Unlimited|upgrade|5 free|You've used/i.test(b)) {
     note("Paywall shown after 5 saves (as designed). Not changing gating in this job.");
@@ -357,45 +351,28 @@ await test("failed ingest shows an error and does not pretend the clip was saved
   // Bypass the free-save cap for this test so a used-up throwaway
   // account still reaches the ingest-error path. Do not change product gating.
   await ctx.addInitScript(() => { try { localStorage.setItem("playbook.isPro", "1"); } catch {} });
+  await fakeSession(ctx);
   const page = await ctx.newPage();
   if (isLocal) {
-    await page.goto(`${BASE}?qaLogin=${encodeURIComponent(QA)}`, { waitUntil: "domcontentloaded" });
+    await page.goto(QA === "skip" ? `${BASE}?skip=1` : `${BASE}?qaLogin=${encodeURIComponent(QA)}`, { waitUntil: "domcontentloaded" });
     await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
   } else {
     await page.goto(BASE, { waitUntil: "networkidle", timeout: 30000 });
     await signInEmail(page);
   }
   await page.locator('button[aria-label="Feed"]').click();
-  await page.getByText("Save to Playbook", { exact: true }).first().waitFor({ timeout: 15000 });
-  await page.evaluate(() => {
-    const btn = [...document.querySelectorAll("button")].find(b =>
-      (b.innerText || "").includes("Save to Playbook") && b.getBoundingClientRect().width > 0);
-    if (btn) btn.click();
-  });
-  await page.locator("select").first().waitFor({ timeout: 8000 });
-  await page.locator("select").nth(0).selectOption({ label: "Pass Plays" });
-  await page.locator("select").nth(1).waitFor({ timeout: 5000 });
-  await page.locator("select").nth(1).selectOption({ label: "Rub Routes" });
-  await page.waitForTimeout(200);
-  const clickSheetSave = () => page.evaluate(() => {
-    let el = document.querySelector("select");
-    while (el) {
-      const txt = el.innerText || "";
-      const btn = [...el.querySelectorAll("button")].find(b =>
-        /^(Save to Playbook|Saving…)$/.test((b.innerText || "").trim())
-      );
-      if (btn && txt.includes("CATEGORY")) { btn.click(); return true; }
-      el = el.parentElement;
-    }
-    return false;
-  });
-  expect(await clickSheetSave(), "sheet Save button not found");
-  await clickSheetSave(); // second tap while saving must be ignored
+  await page.getByTestId("feed-save").first().waitFor({ timeout: 15000 });
+  await page.getByTestId("feed-save").first().click();
+  const row = page.locator('[data-testid="picker-row"][data-cat="20"]');
+  await row.waitFor({ timeout: 8000 });
+  // Two quick taps: the second one, sent while saving, must be ignored
+  await page.evaluate(() => { const r = document.querySelector('[data-testid="picker-row"][data-cat="20"]'); r.click(); setTimeout(() => r.click(), 40); });
   await page.getByText("Couldn't save", { exact: false }).waitFor({ timeout: 10000 });
   const b = await bodyOf(page);
   expect(/Couldn.t save — try again/i.test(b), "no friendly error after failed ingest: " + b.slice(0, 250));
-  // Success replaces the dropdowns with a "Saved" confirmation. The sheet must stay on the form.
-  expect(await page.locator("select").count() >= 2, "sheet left the form as if the clip was saved");
+  // The picker must stay open (no "Saved to" toast) so the user can try again.
+  expect(await page.getByTestId("picker").count() === 1, "picker closed as if the clip was saved");
+  expect(!/Saved to /.test(b), "showed a Saved toast after a failed ingest");
   expect(calls.length === 1, "repeat taps sent " + calls.length + " ingest requests");
   await ctx.close();
 });
