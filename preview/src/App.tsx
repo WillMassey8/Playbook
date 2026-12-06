@@ -21,13 +21,7 @@ import {
   readStoredSessionJson,
   rehydrateAuthStorageFromBackup,
 } from "./lib/session";
-import {
-  NativeBridge,
-  applyAppleSession,
-  openExternal,
-  type AppleSessionDetail,
-  type PendingShareItem,
-} from "./lib/nativeBridge";
+import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo } from "./lib/nativeBridge";
 
 /** Hosted on the same Vercel origin the WebView loads — required for App Store Connect. */
 /** Same-origin on Vercel preview/prod; absolute fallback for App Store / odd hosts. */
@@ -1310,6 +1304,9 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   // The app-icon row used to just close the sheet. Hand the link to the iOS
   // share sheet (AirDrop, Messages, Mail, Instagram, X…), else copy it.
   async function shareVia() {
+    const r = await shareNative(shareUrl, play.title);
+    if (r === "cancelled") return;
+    if (r === "shared") { onClose(); return; }
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({ title: play.title, url: shareUrl });
@@ -1794,7 +1791,8 @@ function FeedCard({ play, isActive, warm = false }:
         </button>
 
         {/* Share */}
-        <button onClick={e => { e.stopPropagation(); trackSignal(play.id, "share"); setShowShareSheet(true); }}
+        <button onClick={async e => { e.stopPropagation(); trackSignal(play.id, "share"); haptic("light");
+          if (!(await shareNative(play.sourceUrl, play.title))) setShowShareSheet(true); }}
           style={{ background:"none", border:"none", cursor:"pointer",
             display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
           <div style={{ width:42, height:42, borderRadius:"50%",
@@ -1809,7 +1807,7 @@ function FeedCard({ play, isActive, warm = false }:
 
         {/* Source platform — links back to original post (ToS + DMCA compliance) */}
         <a href={play.sourceUrl} target="_blank" rel="noopener noreferrer"
-          onClick={e => e.stopPropagation()}
+          onClick={e => { e.preventDefault(); e.stopPropagation(); haptic("light"); openExternal(play.sourceUrl); }}
           style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:5,
             textDecoration:"none" }}>
           <div style={{ width:42, height:42, borderRadius:"50%",
@@ -1834,6 +1832,7 @@ function FeedCard({ play, isActive, warm = false }:
 
         {/* Source attribution — required by platform ToS */}
         <a href={play.sourceUrl} target="_blank" rel="noopener noreferrer"
+          onClick={e => { e.preventDefault(); e.stopPropagation(); openExternal(play.sourceUrl); }}
           style={{ display:"inline-flex", alignItems:"center", gap:5,
             marginBottom:8, textDecoration:"none" }}>
           <span style={{ opacity:0.45, display:"flex", alignItems:"center" }}>
@@ -2351,28 +2350,47 @@ function ClipActionsSheet({ target, onClose, onDeleted }: {
               marginBottom: 14 }}>Move to…</div>
             <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint,
               letterSpacing: "0.07em", marginBottom: 7 }}>CATEGORY</div>
-            <select value={parentId} aria-label="Category"
-              onChange={e => { setParentId(e.target.value); setSubId(""); }}
-              style={{ width: "100%", padding: "13px 16px", borderRadius: 12, marginBottom: 12,
-                background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
-                border: `1px solid ${T.divider}`, color: T.text, fontSize: 15,
-                fontFamily: STEEP.sans }}>
-              <option value="">Select a play type…</option>
-              {parents.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
+            <div role="radiogroup" aria-label="Category" data-testid="move-cats"
+              style={{ display: "flex", flexDirection: "column", gap: 2, marginBottom: 12,
+                maxHeight: 220, overflowY: "auto", WebkitOverflowScrolling: "touch",
+                borderRadius: 12, background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
+                border: `1px solid ${T.divider}` }}>
+              {parents.map(p => {
+                const on = parentId === p.id;
+                return (
+                  <button key={p.id} type="button" role="radio" aria-checked={on} data-testid="move-cat"
+                    onClick={() => { haptic("selection"); setParentId(p.id); setSubId(""); }}
+                    style={{ display: "flex", alignItems: "center", gap: 10, width: "100%",
+                      padding: "13px 14px", border: "none", background: "transparent", cursor: "pointer",
+                      color: T.text, fontSize: 16, fontFamily: STEEP.sans, textAlign: "left" }}>
+                    <span style={{ width: 10, height: 10, borderRadius: 5, background: catColor(p.id), flexShrink: 0 }} />
+                    <span style={{ flex: 1, fontWeight: on ? 600 : 400 }}>{p.name}</span>
+                    {on && <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M3 8.5l3.2 3.2L13 5" stroke={isDark ? "#fff" : STEEP.field} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+                  </button>
+                );
+              })}
+            </div>
             {parentId && subs.length > 0 && (
               <>
                 <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint,
                   letterSpacing: "0.07em", marginBottom: 7 }}>SUB-CATEGORY</div>
-                <select value={subId} aria-label="Sub-category"
-                  onChange={e => setSubId(e.target.value)}
-                  style={{ width: "100%", padding: "13px 16px", borderRadius: 12, marginBottom: 16,
-                    background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
-                    border: `1px solid ${T.divider}`, color: T.text, fontSize: 15,
-                    fontFamily: STEEP.sans }}>
-                  <option value="">Select a sub-category…</option>
-                  {subs.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
+                <div role="radiogroup" aria-label="Sub-category" data-testid="move-subs"
+                  style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
+                  {subs.map(sc => {
+                    const on = subId === sc.id;
+                    return (
+                      <button key={sc.id} type="button" role="radio" aria-checked={on} data-testid="move-sub"
+                        onClick={() => { haptic("selection"); setSubId(on ? "" : sc.id); }}
+                        style={{ padding: "9px 14px", borderRadius: 999, cursor: "pointer", fontSize: 15,
+                          fontFamily: STEEP.sans, border: `1px solid ${on ? (isDark ? "#fff" : STEEP.ink) : T.divider}`,
+                          background: on ? (isDark ? "#fff" : STEEP.ink) : (isDark ? "rgba(255,255,255,0.06)" : STEEP.white),
+                          color: on ? (isDark ? "#000" : STEEP.white) : T.text }}>
+                        {sc.name}
+                      </button>
+                    );
+                  })}
+                </div>
               </>
             )}
             <button onClick={doMove} disabled={!canMove}
@@ -2410,6 +2428,7 @@ function SearchField({ value, onChange, placeholder, autoFocus }: {
       </svg>
       <input
         type="search"
+        autoCorrect="off" autoCapitalize="none" spellCheck={false} enterKeyHint="search"
         aria-label={placeholder ?? "Search your plays"}
         placeholder={placeholder ?? "Search your plays"}
         value={value}
@@ -2553,10 +2572,6 @@ function useReducedMotion(): boolean {
   return reduced;
 }
 
-/** Success / selection haptics. The shell maps {type:"haptic"} to UIFeedbackGenerator; no-op on web. */
-function haptic(style: "success" | "selection") {
-  try { NativeBridge.post({ type: "haptic", style }); } catch { /* not bridged */ }
-}
 
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -3017,6 +3032,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
                     <path d="M11 11l3 3" stroke={T.textFaint} strokeWidth="1.6" strokeLinecap="round" />
                   </svg>
                   <input type="search" value={query} data-testid="picker-search"
+                    autoCorrect="off" spellCheck={false} enterKeyHint="search"
                     onChange={e => setQuery(e.target.value)} onFocus={() => api.expand()}
                     placeholder="Search categories" aria-label="Search categories"
                     style={{ width: "100%", boxSizing: "border-box", height: 40, borderRadius: 12, padding: "0 12px 0 34px",
@@ -3106,6 +3122,119 @@ function NewCategorySheet({ parentId, onClose, onCreated }: { parentId: string |
 }
 
 /** iOS-style push/pop between Playbook screens; no motion when reduced. */
+/**
+ * Things a native iOS app does that a web page doesn't:
+ *  - tells the shell which status-bar style the current screen needs
+ *  - paints html/body in the page colour (no flash behind sheets / on bounce)
+ *  - an offline pill instead of silent failures
+ *  - left-edge swipe-back on pushed screens (UINavigationController behaviour)
+ *  - dragging anywhere dismisses the keyboard (keyboardDismissMode = .onDrag)
+ */
+function useNativeFeel({ lightStatusBar, isDark }: { lightStatusBar: boolean; isDark: boolean }) {
+  const [offline, setOffline] = useState(() => typeof navigator !== "undefined" && navigator.onLine === false);
+  useEffect(() => {
+    if (NativeBridge.available) NativeBridge.post({ type: "statusBar", style: lightStatusBar ? "light" : "dark" });
+  }, [lightStatusBar]);
+  useEffect(() => {
+    const phone = NativeBridge.available || window.matchMedia?.("(max-width: 500px)").matches;
+    if (!phone) return;
+    const c = isDark ? "#0d0d0f" : STEEP.fog;
+    document.documentElement.style.backgroundColor = c;
+    document.body.style.backgroundColor = c;
+    if (NativeBridge.available) NativeBridge.post({ type: "theme", background: c, dark: isDark });
+  }, [isDark]);
+  useEffect(() => {
+    const on = () => setOffline(false);
+    const off = () => { setOffline(true); haptic("warning"); };
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
+  useEffect(() => {
+    const EDGE = 24;
+    let tracking = false, decided = false, sx = 0, sy = 0, dx = 0;
+    let el: HTMLElement | null = null;
+    const backButton = (): HTMLElement | null => {
+      if (document.querySelector('[role="dialog"]')) return null;
+      const screens = document.querySelectorAll<HTMLElement>('[data-testid="screen"]');
+      const screen = screens[screens.length - 1];
+      if (!screen) return null;
+      return screen.querySelector<HTMLElement>('button[aria-label="Back"], [data-testid="nav-back"], [data-pb-back]');
+    };
+    const reset = (target: HTMLElement | null, animate: boolean) => {
+      if (!target) return;
+      target.style.transition = animate ? "transform .25s cubic-bezier(.32,.72,0,1), box-shadow .25s" : "";
+      target.style.transform = "";
+      target.style.boxShadow = "";
+      if (animate) window.setTimeout(() => { target.style.transition = ""; }, 260);
+    };
+    const start = (e: TouchEvent) => {
+      tracking = false; decided = false; dx = 0;
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (t.clientX > EDGE || !backButton()) return;
+      tracking = true; sx = t.clientX; sy = t.clientY;
+      const screens = document.querySelectorAll<HTMLElement>('[data-testid="screen"]');
+      el = screens[screens.length - 1] ?? null;
+    };
+    const move = (e: TouchEvent) => {
+      if (!tracking) return;
+      const t = e.touches[0];
+      dx = t.clientX - sx;
+      const dy = t.clientY - sy;
+      if (!decided) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        decided = true;
+        if (Math.abs(dy) > Math.abs(dx) || dx < 0) { tracking = false; return; }
+      }
+      if (e.cancelable) e.preventDefault();
+      if (el) {
+        el.style.transition = "none";
+        el.style.transform = `translate3d(${Math.max(0, dx)}px,0,0)`;
+        el.style.boxShadow = "-10px 0 28px rgba(11,36,20,0.14)";
+      }
+    };
+    const end = () => {
+      if (!tracking) return;
+      tracking = false;
+      const target = el; el = null;
+      const w = window.innerWidth || 390;
+      if (decided && dx > Math.min(120, w * 0.33)) {
+        const btn = backButton();
+        if (target) {
+          target.style.transition = "transform .2s cubic-bezier(.32,.72,0,1)";
+          target.style.transform = `translate3d(${w}px,0,0)`;
+        }
+        window.setTimeout(() => { if (btn) btn.click(); else reset(target, true); }, 190);
+      } else reset(target, true);
+    };
+    // Drag to dismiss the keyboard, like UIScrollView.keyboardDismissMode = .onDrag.
+    let ky = 0;
+    const kStart = (e: TouchEvent) => { ky = e.touches[0]?.clientY ?? 0; };
+    const kMove = (e: TouchEvent) => {
+      const a = document.activeElement as HTMLElement | null;
+      if (!a || !/^(INPUT|TEXTAREA)$/.test(a.tagName)) return;
+      if (e.target instanceof Node && a.contains(e.target)) return;
+      if (Math.abs((e.touches[0]?.clientY ?? 0) - ky) > 24) a.blur();
+    };
+    document.addEventListener("touchstart", start, { passive: true });
+    document.addEventListener("touchmove", move, { passive: false });
+    document.addEventListener("touchend", end, { passive: true });
+    document.addEventListener("touchcancel", end, { passive: true });
+    document.addEventListener("touchstart", kStart, { passive: true });
+    document.addEventListener("touchmove", kMove, { passive: true });
+    return () => {
+      document.removeEventListener("touchstart", start);
+      document.removeEventListener("touchmove", move);
+      document.removeEventListener("touchend", end);
+      document.removeEventListener("touchcancel", end);
+      document.removeEventListener("touchstart", kStart);
+      document.removeEventListener("touchmove", kMove);
+    };
+  }, []);
+  return offline;
+}
+
 function ScreenStack({ screenKey, depth, children: content }: { screenKey: string; depth: number; children: React.ReactNode }) {
   const reduced = useReducedMotion();
   // Derived from the previous screen during render (React's "store info from previous renders" pattern),
@@ -4578,7 +4707,8 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
                 <div style={labelStyle}>LINK</div>
                 <div style={{ display:"flex", gap:8 }}>
                   <input value={url} onChange={e => setUrl(e.target.value)}
-                    placeholder="https://x.com/…" autoCapitalize="none"
+                    placeholder="https://x.com/…" autoCapitalize="none" autoCorrect="off"
+                    spellCheck={false} inputMode="url" enterKeyHint="go"
                     style={{ ...fieldStyle, flex:1, minWidth:0 }} />
                   <button onClick={pasteFromClipboard}
                     style={{ padding:"0 16px", borderRadius:12, flexShrink:0,
@@ -4682,6 +4812,7 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
   const [signOutConfirm, setSignOutConfirm]   = useState(false);
   const [deleteStep, setDeleteStep]           = useState<0|1|2>(0); // 0=hidden 1=confirm 2=typed
   const [deleting, setDeleting]               = useState(false);
+  const [deleteError, setDeleteError]         = useState<string | null>(null);
 
   const planColor = C.accent;
 
@@ -4963,20 +5094,28 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
                 busy={deleting}
                 onConfirmed={async () => {
                   setDeleting(true);
+                  setDeleteError(null);
                   try {
                     await onDeleteAccount();
+                    setDeleteStep(0);
+                  } catch (err) {
+                    haptic("warning");
+                    setDeleteError(err instanceof Error ? err.message : "Could not delete account. Try again.");
                   } finally {
                     setDeleting(false);
-                    setDeleteStep(0);
                   }
                 }}
-                onCancel={() => setDeleteStep(0)}
+                onCancel={() => { setDeleteError(null); setDeleteStep(0); }}
               />
+              {deleteError && (
+                <div role="alert" data-testid="delete-error"
+                  style={{ marginTop:10, fontSize:13, color:C.red, lineHeight:1.4 }}>{deleteError}</div>
+              )}
             </div>
           )}
 
           <div style={{ textAlign:"center", padding:"28px 0 8px" }}>
-            <div style={{ fontSize:12, color:T.textFaint }}>PlaySave 1.0.0</div>
+            <div style={{ fontSize:12, color:T.textFaint }}>PlaySave {shellInfo()?.version ?? "1.0.1"}{shellInfo()?.build ? ` (${shellInfo()?.build})` : ""}</div>
           </div>
 
         </div>
@@ -5002,7 +5141,7 @@ function DeleteConfirmInput({ onConfirmed, onCancel, busy }:
         value={val}
         onChange={e => setVal(e.target.value)}
         placeholder="Type DELETE"
-        autoCapitalize="none"
+        autoCapitalize="characters" autoCorrect="off" spellCheck={false}
         disabled={busy}
         style={{ background: isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)",
           border:`1px solid ${ready ? "rgba(255,77,77,0.5)" : T.glassBT}`,
@@ -6790,14 +6929,16 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
           </div>
           <div style={{ display:"flex", flexDirection:"column", gap:10, marginBottom:20 }}>
             <input placeholder="Email address" value={email} type="email"
-              autoComplete="email" autoCapitalize="none" autoCorrect="off" inputMode="email"
+              autoComplete="username email" autoCapitalize="none" autoCorrect="off" inputMode="email"
+              spellCheck={false} enterKeyHint="next"
               onChange={e => setEmail(e.target.value)}
               style={{ background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
                 borderRadius:16, padding:"15px 16px",
                 color:STEEP.ink, fontSize:15, outline:"none",
                 letterSpacing:"-0.009em" }} />
             <input placeholder="Password (6+ chars)" type="password" value={pass}
-              autoComplete="current-password"
+              autoComplete="current-password" autoCapitalize="none" autoCorrect="off"
+              spellCheck={false} enterKeyHint="go"
               onChange={e => setPass(e.target.value)}
               style={{ background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
                 borderRadius:16, padding:"15px 16px",
@@ -7201,6 +7342,7 @@ export default function App() {
   };
   const toggleLike = (id: string, sourceUrl?: string) => {
     const nowLiked = !likedIds.has(id);
+    haptic(nowLiked ? "light" : "selection");
     setLikedIds(prev => {
       const next = new Set(prev);
       if (nowLiked) next.add(id); else next.delete(id);
@@ -7774,6 +7916,8 @@ export default function App() {
   }, [authReady, authed]);
 
   const tabId = ["feed","playbook","profile"].includes(screen.id) ? screen.id : screen.id === "search" ? "playbook" : null;
+  const lightStatusBar = isDark || screen.id === "feed" || screen.id === "clip";
+  const offline = useNativeFeel({ lightStatusBar, isDark });
 
   return (
     <LikesCtx.Provider value={{ likedIds, toggleLike, likeCount }}>
@@ -7786,8 +7930,19 @@ export default function App() {
     <SaveGateCtx.Provider value={{ tryConsumeSave, isPro, savedCount, openUpgrade: () => setShowUpgrade(true) }}>
     <PickerCtx.Provider value={{ openPicker: (r: PickerRequest) => setPickerReq(r) }}>
     <ToastProvider>
-    <IPhoneSimulator lightStatusBar={isDark || screen.id === "feed" || screen.id === "clip"}>
+    <IPhoneSimulator lightStatusBar={lightStatusBar}>
       <PhoneFrame>
+        {offline && (
+          <div role="status" data-testid="offline-pill"
+            style={{ position:"absolute", top:"calc(env(safe-area-inset-top, 0px) + 8px)", left:"50%",
+              transform:"translate3d(-50%,0,0)", zIndex:90, display:"flex", alignItems:"center", gap:8,
+              padding:"8px 14px", borderRadius:999, background: STEEP.ink, color: STEEP.white,
+              fontSize:13, fontWeight:600, fontFamily: STEEP.sans, boxShadow:"0 6px 20px rgba(0,0,0,0.18)",
+              animation:"pbOfflineIn .28s cubic-bezier(.32,.72,0,1)", pointerEvents:"none" }}>
+            <span style={{ width:7, height:7, borderRadius:4, background: STEEP.orange }} />
+            No internet connection
+          </div>
+        )}
         <div style={{
           flex:1, overflow:"hidden", display:"flex", flexDirection:"column",
           fontFamily: STEEP.sans, WebkitFontSmoothing:"antialiased",
@@ -7824,8 +7979,7 @@ export default function App() {
                         onDeleteAccount={async () => {
                           const result = await deleteAccount();
                           if (!result.ok) {
-                            window.alert(result.error ?? "Could not delete account. Try again.");
-                            return;
+                            throw new Error(result.error ?? "Could not delete account. Try again.");
                           }
                           USER_PLAYS = []; setUserPlays([]);
                           setLikedIds(new Set());
@@ -7840,7 +7994,7 @@ export default function App() {
                   }
                   </ScreenStack>
                   {tabId && !activeIntake && (
-                    <TabBar active={tabId} onTab={id => navigate({ id } as Screen)} />
+                    <TabBar active={tabId} onTab={id => { if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
                   )}
                   {deepImportUrl != null && (
                     <ImportLinkSheet

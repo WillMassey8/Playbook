@@ -114,6 +114,37 @@ export const NativeBridge = {
   },
 };
 
+/** What the native shell build supports (window.__pbShell is injected at
+ *  document start by build 11+; older builds have no capabilities list). */
+export type ShellInfo = { version?: string; build?: string; caps?: string[] };
+export function shellInfo(): ShellInfo | null {
+  if (typeof window === "undefined") return null;
+  return (window as unknown as { __pbShell?: ShellInfo }).__pbShell ?? null;
+}
+export function shellCan(cap: string): boolean {
+  return !!shellInfo()?.caps?.includes(cap);
+}
+
+/** Success / selection / light / warning haptics → UIFeedbackGenerator in the shell; no-op on the web. */
+export function haptic(style: "success" | "selection" | "light" | "warning") {
+  try { if (NativeBridge.available) NativeBridge.post({ type: "haptic", style }); } catch { /* not bridged */ }
+}
+
+/** Hand a link to the native iOS share sheet. Returns false when there is no
+ *  native share (desktop web), so callers can fall back to their own UI. */
+export async function shareNative(url: string, title?: string): Promise<"shared" | "cancelled" | false> {
+  if (shellCan("share")) {
+    NativeBridge.post({ type: "share", url, title: title ?? "" });
+    return "shared";
+  }
+  const coarse = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+  if ((NativeBridge.available || coarse) && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try { await navigator.share({ title, url }); return "shared"; }
+    catch (e) { if ((e as DOMException)?.name === "AbortError") return "cancelled"; }
+  }
+  return false;
+}
+
 /** Open a URL via native Safari when bridged; otherwise window.open / navigate. */
 export function openExternal(url: string) {
   if (!url) return;
