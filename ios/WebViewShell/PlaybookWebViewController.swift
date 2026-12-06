@@ -7,6 +7,7 @@ import WebKit
 final class PlaybookWebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     private let bridge = PlaybookWebBridge()
     private var webView: WKWebView!
+    private var pendingDeepLink: URL?
 
     /// Production by default. Use the PR preview URL while testing before Promote:
     /// https://playbook-git-cursor-share-intake-a-c09719-will-masseys-projects.vercel.app
@@ -65,6 +66,30 @@ final class PlaybookWebViewController: UIViewController, WKNavigationDelegate, W
         webView.load(URLRequest(url: startURL))
     }
 
+    /// Call from the scene `onOpenURL` / AppDelegate open-URL handler.
+    /// `playsave://clip/<id>`, `playsave://playbook`, `playsave://import?url=...`
+    /// are forwarded into the already-loaded web app (or queued until it is).
+    func handleIncomingURL(_ url: URL) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard scheme == "playsave" || scheme == "playbook" else { return }
+        if webView.url != nil {
+            injectDeepLink(url)
+        } else {
+            pendingDeepLink = url
+        }
+    }
+
+    private func injectDeepLink(_ url: URL) {
+        let href = url.absoluteString
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let js = """
+        window.__pbPendingDeepLink = "\(href)";
+        window.dispatchEvent(new CustomEvent('pb-deep-link', { detail: { href: "\(href)" } }));
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
@@ -81,6 +106,10 @@ final class PlaybookWebViewController: UIViewController, WKNavigationDelegate, W
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pullPendingShares()
+        if let pending = pendingDeepLink {
+            pendingDeepLink = nil
+            injectDeepLink(pending)
+        }
     }
 
     func webView(

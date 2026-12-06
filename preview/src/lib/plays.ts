@@ -103,3 +103,46 @@ export async function fetchGlobalFeed(limit = 100): Promise<FeedPlayRow[]> {
   if (error || !data) return [];
   return data as FeedPlayRow[];
 }
+
+/** Update the signed-in coach's play category by canonical source URL. */
+export async function updatePlayCategoryInAccount(
+  sourceUrl: string,
+  categoryName: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (!sessionData.session) return { ok: false, error: "Not signed in" };
+
+  let normalized = sourceUrl;
+  try { normalized = canonicalizeSourceUrl(sourceUrl); } catch { /* keep raw */ }
+
+  const cats = await fetchRemoteCategories();
+  const cat = cats.find(c => c.name.toLowerCase() === categoryName.trim().toLowerCase());
+
+  const patch = { category_id: cat?.id ?? null, updated_at: new Date().toISOString() };
+  const urls = normalized === sourceUrl ? [normalized] : [normalized, sourceUrl];
+  const { error } = await supabase
+    .from("plays")
+    .update(patch)
+    .in("source_url", urls);
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+/** Delete the signed-in coach's play row. Does not unlike the clip. */
+export async function deletePlayFromAccount(
+  sourceUrl: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (!sessionData.session) return { ok: false, error: "Not signed in" };
+
+  let normalized = sourceUrl;
+  try { normalized = canonicalizeSourceUrl(sourceUrl); } catch { /* keep raw */ }
+
+  const { error } = await supabase
+    .from("plays")
+    .delete()
+    .in("source_url", normalized === sourceUrl ? [sourceUrl] : [normalized, sourceUrl]);
+
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
