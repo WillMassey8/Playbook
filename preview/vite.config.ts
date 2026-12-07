@@ -53,6 +53,12 @@ function twitterVideoProxy(): Plugin {
 
 export default defineConfig({
   plugins: [react(), twitterVideoProxy()],
+  // Analytics (src/lib/analytics.ts): tell the client which Vercel environment
+  // built it (previews never send events) and which commit it is.
+  define: {
+    'import.meta.env.VITE_VERCEL_ENV': JSON.stringify(process.env.VERCEL_ENV ?? ''),
+    'import.meta.env.VITE_GIT_SHA': JSON.stringify((process.env.VERCEL_GIT_COMMIT_SHA ?? '').slice(0, 7)),
+  },
   server: {
     host: true,
     port: 5174,

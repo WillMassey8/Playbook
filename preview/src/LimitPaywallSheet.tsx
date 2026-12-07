@@ -40,6 +40,8 @@ export interface LimitPaywallSheetProps {
   weeklyPrice?: string;
   initialPlan?: LimitPlan;
   busy?: boolean;
+  /** Analytics hook: fired when the coach taps a different plan row. */
+  onSelectPlan?: (p: LimitPlan) => void;
   onSubscribe: (plan: LimitPlan) => void;
   onKeepBrowsing: () => void;
   onRestore: () => void;
@@ -78,9 +80,10 @@ function PlanRow({ id, name, price, per, tag, selected, onSelect }: {
 
 export default function LimitPaywallSheet({
   annualPrice = "$49.99", weeklyPrice = "$4.99", initialPlan = "annual", busy = false,
-  onSubscribe, onKeepBrowsing, onRestore, onTerms, onPrivacy,
+  onSubscribe, onKeepBrowsing, onRestore, onTerms, onPrivacy, onSelectPlan,
 }: LimitPaywallSheetProps) {
-  const [plan, setPlan] = useState<LimitPlan>(initialPlan);
+  const [plan, setPlanState] = useState<LimitPlan>(initialPlan);
+  const setPlan = (p: LimitPlan) => { if (p !== plan) onSelectPlan?.(p); setPlanState(p); };
 
   const quiet: CSSProperties = {
     minHeight: 44, minWidth: 44, padding: "0 8px", background: "none", border: "none",
