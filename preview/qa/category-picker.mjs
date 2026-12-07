@@ -79,14 +79,14 @@ const U1 = "https://x.com/CoachDanCasey/status/2109849384997294188";
 const U2 = "https://x.com/CoachDanCasey/status/2109849384997294100";
 const U3 = "https://x.com/CoachDanCasey/status/2109849384997294111";
 
-await test("share pickup opens the picker sheet with thumbnail, title and suggestions", async () => {
+await test("share pickup opens the picker sheet with a clip preview, title and suggestions", async () => {
   const s = await session();
   await share(s.page, [U1]);
   await picker(s.page).waitFor({ timeout: 8000 });
-  expect(await s.page.getByTestId("picker-thumb").count() === 1, "no clip thumbnail");
+  expect(await s.page.getByTestId("picker-preview").count() === 1, "no clip video preview");
   const b = await bodyOf(s.page);
   expect(/File this play/.test(b), "no title");
-  expect(/Recent|Suggested/.test(b) && /All categories/.test(b), "no recent/suggested + all sections: " + b.slice(0, 200));
+  expect(/Recent|Suggested/i.test(b) && /All categories/i.test(b), "no recent/suggested + all sections: " + b.slice(0, 200));
   expect(await picker(s.page).getAttribute("role") === "dialog", "picker is not a dialog");
   expect(await s.page.getByRole("button", { name: /Expand sheet|Shrink sheet/ }).count() === 1, "grabber is not a labelled button");
   expect(s.ingests.length === 1, "share was not ingested once");
@@ -143,22 +143,19 @@ await test("create a new category inline and file into it", async () => {
   await close(s);
 });
 
-await test("search in the picker filters and offers Create", async () => {
+await test("picker is compact: no search bar and no category cover tiles", async () => {
   const s = await session();
   await share(s.page, [U1]);
   await picker(s.page).waitFor({ timeout: 8000 });
-  await s.page.getByTestId("picker-search").fill("mesh");
-  await s.page.waitForTimeout(300);
-  let b = await bodyOf(s.page);
-  expect(/Create “mesh”|Create "mesh"/i.test(b) || await s.page.getByTestId("picker-create-from-search").count() === 1, "no create-from-search");
-  await s.page.getByTestId("picker-search").fill("inside");
-  await s.page.waitForTimeout(300);
-  expect(await row(s.page, "8").count() === 1, "Inside Zone not found by search");
-  expect(await row(s.page, "3").count() === 0, "search did not filter out Rub Routes");
+  await s.page.waitForTimeout(500);
+  expect(await s.page.getByTestId("picker-search").count() === 0, "search bar still shown");
+  expect(await s.page.locator('[data-testid="picker-row"] img').count() === 0, "category rows still have cover tiles");
+  const h = await row(s.page, "3").evaluate(el => el.getBoundingClientRect().height).catch(() => 0);
+  expect(h === 0 || h <= 56, "category rows are not compact: " + h);
   await close(s);
 });
 
-await test("dismiss: drag the grabber down closes and keeps the clip in To file", async () => {
+await test("intake cannot be dismissed: no close button, no skip, drag down keeps it open", async () => {
   const s = await session();
   await share(s.page, [U1]);
   await picker(s.page).waitFor({ timeout: 8000 });
@@ -169,13 +166,11 @@ await test("dismiss: drag the grabber down closes and keeps the clip in To file"
   for (let i = 1; i <= 12; i++) { await s.page.mouse.move(g.x + g.width / 2, g.y + i * 30); await s.page.waitForTimeout(16); }
   await s.page.mouse.up();
   await s.page.waitForTimeout(900);
-  expect(await picker(s.page).count() === 0, "drag did not dismiss the sheet");
-  await s.page.locator('button[aria-label="Playbook"]').click(); await s.page.waitForTimeout(700);
-  expect(await s.page.getByTestId("to-file-tray").count() === 1, "no To file tray for the dismissed clip");
-  await s.page.getByTestId("to-file-tray").click();
-  await picker(s.page).waitFor({ timeout: 4000 });
-  await s.page.getByTestId("picker-close").click(); await s.page.waitForTimeout(800);
-  expect(await picker(s.page).count() === 0, "Not now did not close");
+  expect(await picker(s.page).count() === 1, "drag dismissed the intake sheet");
+  expect(await s.page.getByTestId("picker-close").count() === 0, "intake still has a close button");
+  expect(await s.page.getByTestId("picker-skip").count() === 0, "intake still has a skip button");
+  await s.page.keyboard.press("Escape"); await s.page.waitForTimeout(600);
+  expect(await picker(s.page).count() === 1, "Escape dismissed the intake sheet");
   await close(s);
 });
 
@@ -187,14 +182,14 @@ await test("queue: three shares are filed one after another (1 of 3 → 3 of 3)"
   expect(/1 of 3/.test(await s.page.getByTestId("picker-queue").innerText()), "queue pill not 1 of 3");
   await row(s.page, "20").click(); await s.page.waitForTimeout(1300);
   expect(/2 of 3/.test(await s.page.getByTestId("picker-queue").innerText()), "did not advance to 2 of 3");
-  await s.page.getByTestId("picker-skip").click(); await s.page.waitForTimeout(1000);
-  expect(/3 of 3/.test(await s.page.getByTestId("picker-queue").innerText()), "skip did not advance to 3 of 3");
+  await row(s.page, "20").click(); await s.page.waitForTimeout(1300);
+  expect(/3 of 3/.test(await s.page.getByTestId("picker-queue").innerText()), "did not advance to 3 of 3");
   await row(s.page, "7").click(); await s.page.waitForTimeout(600);
   await row(s.page, "8").click(); await s.page.waitForTimeout(1500);
   expect(await picker(s.page).count() === 0, "picker still open after the last clip");
   const plays = await userPlays(s.page);
   const cat = u => plays.find(p => p.sourceUrl === u)?.categoryId;
-  expect(cat(U1) === "20" && cat(U2) === "inbox" && cat(U3) === "8", `queue results ${cat(U1)} ${cat(U2)} ${cat(U3)}`);
+  expect(cat(U1) === "20" && cat(U2) === "20" && cat(U3) === "8", `queue results ${cat(U1)} ${cat(U2)} ${cat(U3)}`);
   await close(s);
 });
 
@@ -307,7 +302,7 @@ await test("accessibility: picker and category controls are ≥44pt and labelled
     .filter(b => { const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44 || !(b.getAttribute("aria-label") || b.innerText.trim()); })
     .map(b => (b.getAttribute("aria-label") || b.innerText.trim() || b.outerHTML.slice(0, 60)) + ` ${Math.round(b.getBoundingClientRect().width)}x${Math.round(b.getBoundingClientRect().height)}`));
   expect(bad.length === 0, "small/unlabelled picker buttons: " + bad.join("; "));
-  await s.page.getByTestId("picker-close").click(); await s.page.waitForTimeout(800);
+  await row(s.page, "20").click(); await s.page.waitForTimeout(1200);
   await s.page.locator('button[aria-label="Playbook"]').click(); await s.page.waitForTimeout(700);
   await s.page.getByTestId("category-card").nth(1).click(); await s.page.waitForTimeout(800);
   const bad2 = await s.page.evaluate(() => [...document.querySelectorAll('[data-testid="screen"] button, [data-testid="screen"] [role=button]')]

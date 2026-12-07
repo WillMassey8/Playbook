@@ -3143,6 +3143,46 @@ function ChevronRight({ color }: { color: string }) {
   );
 }
 
+/** Playing preview of the clip being filed, so the coach knows what they saved. */
+function PickerClipPreview({ play }: { play: FeedPlay }) {
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); setAttempt(0); }, [play.id]);
+  const streamSrc = useTwitterAutoplay(play, true, false, attempt);
+  const embedUrl = !streamSrc ? officialEmbedUrl(play) : null;
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const noVideo = streamSrc === "" && !embedUrl;
+  return (
+    <div data-testid="picker-preview" style={{ margin: "0 20px 4px", flexShrink: 0 }}>
+      <div style={{ position: "relative", width: "100%", height: 240, borderRadius: 18,
+        overflow: "hidden", background: "#000" }}>
+        <PlaybookClipPreview play={play} />
+        {streamSrc && !failed && (
+          <NativeClipVideo key={streamSrc + attempt} src={streamSrc} isActive={true} paused={false}
+            videoRef={videoRef} onFailed={() => setFailed(true)} />
+        )}
+        {!streamSrc && embedUrl && (
+          <OfficialEmbedPlayer embedUrl={embedUrl} isActive={true} onUnavailable={() => setFailed(true)} />
+        )}
+        {(failed || noVideo) && (
+          <div style={{ position: "absolute", inset: 0, zIndex: 3, display: "flex", flexDirection: "column",
+            alignItems: "center", justifyContent: "center", gap: 8, background: "rgba(0,0,0,0.45)" }}>
+            {failed && streamSrc && (
+              <button type="button" onClick={() => { forgetTwitterStream(play.sourceUrl); setFailed(false); setAttempt(a => a + 1); }}
+                style={{ minHeight: 44, padding: "0 18px", borderRadius: 999, border: "none", background: STEEP.field,
+                  color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: STEEP.sans }}>Try again</button>
+            )}
+            <button type="button" onClick={() => openExternal(play.sourceUrl)}
+              style={{ minHeight: 44, padding: "0 18px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.3)",
+                background: "rgba(255,255,255,0.12)", color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer",
+                fontFamily: STEEP.sans }}>{platformOpenLabel(play.platform)}</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => void }) {
   const { isDark } = useTheme();
   const T = th(isDark);
@@ -3183,7 +3223,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
     .filter(x => x.n > 0 && children(x.c.id).length === 0 && x.c.id !== req.currentCatId)
     .sort((a, b) => b.n - a.n).slice(0, 3).map(x => x.c);
   const quick = recent.length ? recent : suggested;
-  const showSearch = CATEGORIES.length > 8;
+  const showSearch = false;
   const q = query.trim().toLowerCase();
   const hits = q ? CATEGORIES.filter(c => c.name.toLowerCase().includes(q) ||
     (parentName(c.id) ?? "").toLowerCase().includes(q)) : [];
@@ -3212,11 +3252,6 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
     }
   }
 
-  function skipOne() {
-    setFiled(f => f + 1); setLevel(null); setQuery("");
-    req.onAdvance?.(play);
-  }
-
   function drill(id: string | null) {
     haptic("selection");
     setDir(id ? "push" : "pop");
@@ -3233,8 +3268,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   }
 
   const rowBase: React.CSSProperties = {
-    width: "100%", minHeight: 64, display: "flex", alignItems: "center", gap: 12,
-    padding: "10px 20px", background: "none", border: "none", textAlign: "left",
+    width: "100%", minHeight: 50, display: "flex", alignItems: "center", gap: 12,
+    padding: "0 20px", background: "none", border: "none", textAlign: "left",
     cursor: "pointer", fontFamily: STEEP.sans, color: T.text,
   };
 
@@ -3254,18 +3289,15 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
         style={{ ...rowBase, opacity: isCurrent ? 0.5 : 1,
           background: flash ? (isDark ? "rgba(26,115,56,0.22)" : "rgba(26,115,56,0.12)") : "none",
           transition: "background .2s ease" }}>
-        <div style={{ width: 44, height: 44, flexShrink: 0 }}>
-          {allLabel ? <CategoryCollage catId={cat.id} radius={10} /> : <CoverTile play={recentPlaysIn(cat.id, 1)[0]} catId={cat.id} radius={10} />}
-        </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: catColor(cat.id) }} />
-            <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em",
-              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
-          </div>
-          <div style={{ fontSize: 12.5, color: T.textFaint, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {crumb ? `${crumb} · ` : ""}{isCurrent ? "Current" : catMeta(cat.id)}
-          </div>
+        <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: catColor(cat.id) }} />
+        <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 8,
+          borderBottom: `0.5px solid ${T.divider}`, alignSelf: "stretch", paddingRight: 4 }}>
+          <span style={{ fontSize: 16, fontWeight: 500, letterSpacing: "-0.01em", lineHeight: "50px",
+            whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
+          {crumb && <span style={{ fontSize: 13, color: T.textFaint, whiteSpace: "nowrap" }}>{crumb}</span>}
+          <span style={{ marginLeft: "auto", fontSize: 13, color: T.textFaint, whiteSpace: "nowrap", flexShrink: 0 }}>
+            {isCurrent ? "Current" : drillable ? "" : `${playsInCat(cat.id).filter(p => !isInboxPlay(p)).length}`}
+          </span>
         </div>
         <div style={{ width: 24, display: "flex", justifyContent: "flex-end", flexShrink: 0 }}>
           {busy || flash ? (
@@ -3282,8 +3314,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   }
 
   function sectionLabel(c: React.ReactNode) {
-    return <div style={{ fontSize: 12, fontWeight: 600, color: T.textFaint, letterSpacing: "0.02em",
-      padding: "14px 20px 4px" }}>{c}</div>;
+    return <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint, letterSpacing: "0.06em",
+      textTransform: "uppercase", padding: "16px 20px 2px" }}>{c}</div>;
   }
 
   function renderCreate(parent: string | null) {
@@ -3293,12 +3325,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
         <button type="button" data-testid="picker-create" onClick={() => { setCreating(true); setNewName(""); }}
           aria-label={parent ? `New subcategory in ${CATEGORIES.find(c => c.id === parent)?.name}` : "New category"}
           style={{ ...rowBase, color: T.text }}>
-          <div style={{ width: 44, height: 44, borderRadius: 10, flexShrink: 0,
-            border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : STEEP.dove}`,
-            display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
-          </div>
-          <span style={{ fontSize: 16, fontWeight: 600 }}>{label}</span>
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
+          <span style={{ fontSize: 16, fontWeight: 500, color: T.textSec }}>{label}</span>
         </button>
       );
     }
@@ -3326,14 +3354,15 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
 
   return (
     <BottomSheet label={title} onClose={() => { req.onClosed?.(); onClose(); }} testId="picker"
-      detent="medium"
+      dismissible={req.mode !== "intake"}
+      detent={req.mode === "intake" ? "large" : "medium"}
       header={(api) => { apiRef.current = api; return (
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "2px 12px 12px 20px" }}>
-          <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
+          {req.mode !== "intake" && <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
             flexShrink: 0, background: "#111", animation: reduced ? undefined : `pbFadeIn 260ms ease` }}
             data-testid="picker-thumb">
             <PlaybookClipPreview play={play as FeedPlay} />
-          </div>
+          </div>}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <div style={{ fontFamily: STEEP.serif, fontSize: 20, color: T.text, letterSpacing: "-0.02em",
@@ -3347,7 +3376,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
             <div data-testid="picker-clip-title" style={{ fontSize: 13, color: T.textFaint, marginTop: 2,
               whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{clipTitle}</div>
           </div>
-          <button type="button" aria-label={req.mode === "intake" ? "Not now" : "Close"} data-testid="picker-close"
+          {req.mode !== "intake" && <button type="button" aria-label="Close" data-testid="picker-close"
             onClick={() => api.close()}
             style={{ width: 44, height: 44, borderRadius: 22, border: "none", flexShrink: 0, cursor: "pointer",
               background: "none", display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -3355,11 +3384,12 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
               display: "flex", alignItems: "center", justifyContent: "center" }}>
               <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><path d="M1 1l9 9M10 1l-9 9" stroke={T.textSec} strokeWidth="1.7" strokeLinecap="round" /></svg>
             </span>
-          </button>
+          </button>}
         </div>
       ); }}>
       {(api) => (
         <>
+          {req.mode === "intake" && <PickerClipPreview key={play.id} play={play as FeedPlay} />}
           {(showSearch || level) && (
             <div style={{ padding: "0 20px 8px", display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
               {level && !q && (
@@ -3425,13 +3455,6 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
               )}
             </div>
           </div>
-          {req.mode === "intake" && total > 1 && req.plays.length > 1 && (
-            <div style={{ padding: "6px 20px 10px", borderTop: `1px solid ${T.divider}`, flexShrink: 0, display: "flex", justifyContent: "center" }}>
-              <button type="button" onClick={skipOne} data-testid="picker-skip"
-                style={{ height: 44, border: "none", background: "none", color: T.textSec, fontSize: 15,
-                  fontWeight: 500, cursor: "pointer", fontFamily: STEEP.sans }}>Skip this one — file it later</button>
-            </div>
-          )}
         </>
       )}
     </BottomSheet>
