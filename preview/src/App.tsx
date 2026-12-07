@@ -3223,7 +3223,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
     .filter(x => x.n > 0 && children(x.c.id).length === 0 && x.c.id !== req.currentCatId)
     .sort((a, b) => b.n - a.n).slice(0, 3).map(x => x.c);
   const quick = recent.length ? recent : suggested;
-  const showSearch = CATEGORIES.length > 8;
+  const showSearch = false;
   const q = query.trim().toLowerCase();
   const hits = q ? CATEGORIES.filter(c => c.name.toLowerCase().includes(q) ||
     (parentName(c.id) ?? "").toLowerCase().includes(q)) : [];
@@ -3273,8 +3273,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   }
 
   const rowBase: React.CSSProperties = {
-    width: "100%", minHeight: 64, display: "flex", alignItems: "center", gap: 12,
-    padding: "10px 20px", background: "none", border: "none", textAlign: "left",
+    width: "100%", minHeight: 52, display: "flex", alignItems: "center", gap: 12,
+    padding: "8px 20px", background: "none", border: "none", textAlign: "left",
     cursor: "pointer", fontFamily: STEEP.sans, color: T.text,
   };
 
@@ -3294,9 +3294,6 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
         style={{ ...rowBase, opacity: isCurrent ? 0.5 : 1,
           background: flash ? (isDark ? "rgba(26,115,56,0.22)" : "rgba(26,115,56,0.12)") : "none",
           transition: "background .2s ease" }}>
-        <div style={{ width: 44, height: 44, flexShrink: 0 }}>
-          {allLabel ? <CategoryCollage catId={cat.id} radius={10} /> : <CoverTile play={recentPlaysIn(cat.id, 1)[0]} catId={cat.id} radius={10} />}
-        </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: catColor(cat.id) }} />
@@ -3333,11 +3330,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
         <button type="button" data-testid="picker-create" onClick={() => { setCreating(true); setNewName(""); }}
           aria-label={parent ? `New subcategory in ${CATEGORIES.find(c => c.id === parent)?.name}` : "New category"}
           style={{ ...rowBase, color: T.text }}>
-          <div style={{ width: 44, height: 44, borderRadius: 10, flexShrink: 0,
-            border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : STEEP.dove}`,
-            display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
-          </div>
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
           <span style={{ fontSize: 16, fontWeight: 600 }}>{label}</span>
         </button>
       );
