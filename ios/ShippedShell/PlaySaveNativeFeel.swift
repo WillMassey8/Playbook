@@ -64,12 +64,30 @@ enum PlaySaveHaptics {
 /// Injected at document start so the web app knows which native features this
 /// build has (older builds have no __pbShell and the web keeps its fallbacks).
 enum PlaySaveShellInfo {
-    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit"]
+    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv"]
+
+    /// Where this binary is running, so the web app's analytics can flag internal
+    /// traffic (is_internal / environment=test) without guessing:
+    ///   "simulator"  – iOS Simulator
+    ///   "debug"      – Xcode debug build on a device
+    ///   "testflight" – TestFlight build (receipt is sandboxReceipt)
+    ///   "appstore"   – App Store release
+    static var runtimeEnv: String {
+        #if targetEnvironment(simulator)
+        return "simulator"
+        #elseif DEBUG
+        return "debug"
+        #else
+        if Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" { return "testflight" }
+        return "appstore"
+        #endif
+    }
+
     static var userScript: WKUserScript {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         let capsJSON = "[" + caps.map { "\"\($0)\"" }.joined(separator: ",") + "]"
-        let js = "window.__pbShell = { version: \"\(v)\", build: \"\(b)\", caps: \(capsJSON) };"
+        let js = "window.__pbShell = { version: \"\(v)\", build: \"\(b)\", env: \"\(runtimeEnv)\", caps: \(capsJSON) };"
         return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 }

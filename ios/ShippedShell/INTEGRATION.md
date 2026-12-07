@@ -231,7 +231,7 @@ What changed in the shell:
 - **WKWebView config**: `allowsLinkPreview = false` (no long-press link previews), `allowsBackForwardNavigationGestures = false`
   (the web app does its own left-edge swipe-back), `dataDetectorTypes = []`, no PiP, `isOpaque = false` with the chalk-green
   page colour (`#F3F8F1`) behind the page and the scroll view, no page scroll indicators, pinch disabled.
-- **`window.__pbShell`** is injected at document start: `{ version, build, caps: [haptic, share, statusBar, theme, openURL, offline, confirm] }`.
+- **`window.__pbShell`** is injected at document start: `{ version, build, env, caps: [haptic, share, statusBar, theme, openURL, offline, confirm] }`. `env` (cap `analyticsEnv`, next build after 11) is `simulator`, `debug`, `testflight` (receipt = `sandboxReceipt`, which App Review also gets) or `appstore`; the web app's PostHog analytics tags simulator/debug/testflight as `is_internal=true`, `environment=test`.
   The web gates the new behaviour on these caps, so build 10 keeps its old fallbacks.
 - **New bridge messages** (`playbook` handler): `haptic {style: success|selection|light|medium|warning|error}` →
   `UIFeedbackGenerator`; `share {url, title}` → `UIActivityViewController` (fires `pb-share-result`);
