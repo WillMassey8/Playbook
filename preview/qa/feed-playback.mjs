@@ -17,7 +17,9 @@ const SHOTS = process.env.SHOTS_DIR;
 const VIDEO = process.env.VIDEO_DIR;
 const browser = await webkit.launch();
 let failures = 0;
+const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
 async function test(name, fn) {
+  if (ONLY && !ONLY.test(name)) return;
   try { await fn(); console.log("PASS  " + name); }
   catch (e) { failures++; console.log("FAIL  " + name + " — " + String(e.message).split("\n")[0]); }
 }
@@ -171,6 +173,8 @@ await test("failed clip: shows 'This clip didn't load' with Try again / Next cli
 await test("failed clip: Next clip moves to the next play", async () => {
   const { ctx, page } = await freshLogin({ seed: true, breakVideo: true });
   await page.locator('[data-testid="clip-failed"]').waitFor({ timeout: 16000 });
+  await page.waitForTimeout(2500);   // let the signed-in feed finish loading
+  await page.locator('[data-testid="clip-failed"]').waitFor({ timeout: 16000 });
   const before = await page.evaluate(() => [...document.querySelectorAll("div")].find(d => d.style.scrollSnapType?.startsWith("y")).scrollTop);
   await page.locator('[data-testid="clip-next"]').click();
   await page.waitForTimeout(1200);
@@ -192,11 +196,31 @@ await test("autoplay blocked (Low Power Mode): 'Tap to play' instead of a spinne
   const st2 = await activeState(page);
   expect(!st2.paused, "tap to play left the clip paused (pause toggle fired)");
   // Any later tap/swipe also unlocks the neighbours: next clip plays.
+  // A swipe ends with touchend (a user gesture): the next clip starts, or at
+  // worst shows Tap to play — never a spinner.
   await scrollFeed(page, 1);
-  await page.mouse.click(200, 300);   // a tap (user gesture) on the new clip
-  await page.waitForTimeout(400);
+  await page.evaluate(() => document.body.dispatchEvent(new Event("touchend", { bubbles: true })));
+  await page.waitForTimeout(1500);
   const st3 = await activeState(page);
-  expect(st3.has && (!st3.paused || st3.tapToPlay), "next clip stuck: " + JSON.stringify(st3));
+  expect(st3.has && (!st3.paused || st3.tapToPlay) && st3.spin === 0, "next clip stuck: " + JSON.stringify(st3));
+  // Instagram / Facebook / TikTok cards: the platform's own player is shown
+  // and tappable (nothing can autoplay), never a hidden frame + spinner.
+  let embed = null;
+  for (let i = 2; i < 14 && !embed; i++) {
+    await scrollFeed(page, i); await page.waitForTimeout(700);
+    embed = await page.evaluate(() => {
+      const f = document.querySelector("iframe");
+      if (!f) return null;
+      const spin = [...document.querySelectorAll("div")].filter(d => d.style.animation?.includes("spin") && d.offsetParent).length;
+      return { src: f.src.slice(0, 40), opacity: getComputedStyle(f).opacity, pe: getComputedStyle(f).pointerEvents, spin };
+    });
+  }
+  if (embed) {
+    await page.waitForTimeout(1200);
+    console.log("      embed in Low Power Mode: " + JSON.stringify(embed));
+    expect(embed.opacity === "1" && embed.pe === "auto" && embed.spin === 0, "embed hidden or spinning: " + JSON.stringify(embed));
+    await shot(page, "fp-04b-embed-low-power");
+  }
   await ctx.close();
 });
 
@@ -217,7 +241,9 @@ await test("feed: hold the right side → 2x + pill + haptic; release → 1x, st
   const t1 = (await activeState(page)).t;
   await page.waitForTimeout(1000);
   const t2 = (await activeState(page)).t;
-  console.log(`      advanced ${(t2 - t1).toFixed(2)} s in 1 s of holding`);
+  // Linux WebKit (GStreamer) ignores rate on looping video; iOS (AVFoundation)
+  // honours it — checked in the simulator. Logged, not asserted.
+  console.log(`      advanced ${(t2 - t1).toFixed(2)} s in 1 s of holding (rate ${st.rate})`);
   await page.mouse.up();
   await page.waitForTimeout(450);
   const after = await activeState(page);
@@ -275,9 +301,9 @@ await test("feed: IG/FB embed cards ignore the hold (no pill, no error)", async 
 await test("clip viewer: hold the right side → 2x + pill; release → 1x", async () => {
   const { ctx, page } = await freshLogin({ seed: true, record: true });
   await page.evaluate(() => { location.hash = "#/clip/user-seed0"; });
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(2500);
   expect(await timeToPlaying(page, 12000) >= 0, "viewer clip not playing");
-  await hold(page, 0.86, 0.3, 750);
+  await hold(page, 0.86, 0.3, 900);
   const st = await activeState(page);
   await shot(page, "fp-06-viewer-2x");
   expect(st.rate === 2 && st.pill, `viewer hold: ${JSON.stringify(st)}`);

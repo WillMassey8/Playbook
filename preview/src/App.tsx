@@ -1007,9 +1007,12 @@ function OfficialEmbedPlayer({
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
   const isTikTok = /tiktok\.com\/player\//.test(embedUrl);
+  // Low Power Mode: nothing can autoplay, so show the platform's own player
+  // and let the coach tap it, instead of a hidden frame and a spinner.
+  const autoplayOff = useAutoplayBlocked();
   // In the iOS app, an injected script autoplays IG/FB embeds and signals
   // "playing"; keep the frame invisible until then so no loading UI shows.
-  const nativeAutoplay = !isTikTok && NativeBridge.available;
+  const nativeAutoplay = !isTikTok && NativeBridge.available && !autoplayOff;
   const [embedPlaying, setEmbedPlaying] = useState(false);
   const [embedReady, setEmbedReady] = useState(false);
   useEffect(() => {
@@ -1017,7 +1020,7 @@ function OfficialEmbedPlayer({
     setEmbedReady(false);
   }, [embedUrl]);
   useEffect(() => {
-    if (!nativeAutoplay) return;
+    if (!nativeAutoplay && !(autoplayOff && !isTikTok && NativeBridge.available)) return;
     const onMsg = (e: MessageEvent) => {
       if (e.source !== frameRef.current?.contentWindow) return;
       const st = (e.data as { pbEmbed?: string })?.pbEmbed;
@@ -1026,14 +1029,14 @@ function OfficialEmbedPlayer({
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [nativeAutoplay, embedUrl]);
+  }, [nativeAutoplay, embedUrl, autoplayOff, isTikTok]);
   // A clip that never reports playback must not sit on screen as a black frame.
   useEffect(() => {
-    if (!isActive || embedReady || embedPlaying) return;
+    if (!isActive || embedReady || embedPlaying || autoplayOff) return;
     const limit = isTikTok ? 8000 : 7000;
     const t = window.setTimeout(() => unavailableRef.current?.(), limit);
     return () => window.clearTimeout(t);
-  }, [isActive, embedReady, embedPlaying, embedUrl, isTikTok]);
+  }, [isActive, embedReady, embedPlaying, embedUrl, isTikTok, autoplayOff]);
   useEffect(() => {
     if (!isActive || !isTikTok) return;
     const send = (type: string, value?: number) =>
@@ -1079,7 +1082,7 @@ function OfficialEmbedPlayer({
         transition: "opacity .15s",
         // TikTok autoplays via its player API and IG/FB via the app's injected
         // script, so taps go to our UI. On the plain web, IG/FB stay tappable.
-        pointerEvents: isTikTok || nativeAutoplay ? "none" : "auto",
+        pointerEvents: (isTikTok && !autoplayOff) || nativeAutoplay ? "none" : "auto",
       }}
     />
   );
@@ -1097,6 +1100,40 @@ function OfficialEmbedPlayer({
  */
 const gestureVideos = new Set<HTMLVideoElement>();
 let autoplayBlockedSeen = false;
+const AUTOPLAY_BLOCKED_EVENT = "pb-autoplay-blocked";
+function noteAutoplayBlocked() {
+  if (autoplayBlockedSeen) return;
+  autoplayBlockedSeen = true;
+  window.dispatchEvent(new Event(AUTOPLAY_BLOCKED_EVENT));
+}
+/** True once this phone has refused muted autoplay (Low Power Mode). */
+function useAutoplayBlocked(): boolean {
+  const [blocked, setBlocked] = useState(autoplayBlockedSeen);
+  useEffect(() => {
+    const on = () => setBlocked(true);
+    window.addEventListener(AUTOPLAY_BLOCKED_EVENT, on);
+    if (autoplayBlockedSeen) on();
+    return () => window.removeEventListener(AUTOPLAY_BLOCKED_EVENT, on);
+  }, []);
+  return blocked;
+}
+/** One silent 0.2 s probe at feed start, so even an Instagram/TikTok first
+ *  card (no <video> of ours) learns that autoplay is off and stays tappable. */
+let autoplayProbed = false;
+function probeAutoplay() {
+  if (autoplayProbed || typeof document === "undefined") return;
+  autoplayProbed = true;
+  try {
+    const v = document.createElement("video");
+    v.muted = true; v.defaultMuted = true; v.playsInline = true;
+    v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
+    v.preload = "auto";
+    v.src = "/autoplay-probe.mp4";
+    const p = v.play();
+    p?.then(() => { v.pause(); v.removeAttribute("src"); v.load(); })
+      .catch((e: unknown) => { if ((e as { name?: string })?.name === "NotAllowedError") noteAutoplayBlocked(); });
+  } catch { /* no media support */ }
+}
 let gestureUnlockInstalled = false;
 function installGestureUnlock() {
   if (gestureUnlockInstalled || typeof document === "undefined") return;
@@ -1197,7 +1234,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
       const p = v.play();
       p?.catch?.((e: unknown) => {
         if ((e as { name?: string })?.name === "NotAllowedError") {
-          autoplayBlockedSeen = true;
+          noteAutoplayBlocked();
           markBlocked(true);
         }
       });
@@ -1950,7 +1987,8 @@ function FeedCard({ play, isActive, warm = false }:
 
   // Spinner only while a real <video> is unresolved, or while an IG/FB embed
   // is held invisible in the iOS app. TikTok's player is visible on its own.
-  const coverEmbed = hasEmbed && NativeBridge.available && play.platform !== "tiktok";
+  const autoplayOff = useAutoplayBlocked();
+  const coverEmbed = hasEmbed && NativeBridge.available && play.platform !== "tiktok" && !autoplayOff;
   const showWait = isActive && !videoReady && !loadFailed && !tapToPlay && (!hasEmbed || coverEmbed);
   const chromeStyle: React.CSSProperties = { opacity: hold.fast ? 0 : 1, transition:"opacity .15s",
     pointerEvents: hold.fast ? "none" : undefined };
@@ -2172,6 +2210,7 @@ function FeedScreen() {
 
   const { rerankFeed } = useAffinity();
   const { plays: libraryPlays, feed } = usePlays();
+  useEffect(() => { probeAutoplay(); }, []);
   // Shared feed = my clips + every coach's shared clips + demo clips.
   const plays = feed ?? libraryPlays;
   // Personalized order, but always surface freshly-imported clips first so a
