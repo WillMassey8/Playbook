@@ -58,7 +58,7 @@ async function freshLogin({ seed = false, blockAutoplay = false, breakVideo = fa
       const realPlay = HTMLMediaElement.prototype.play;
       window.__blockedPlays = 0;
       HTMLMediaElement.prototype.play = function () {
-        if (!inGesture && this.dataset.pbLpmOk !== "1") {
+        if (!inGesture && !window.__gesture && this.dataset.pbLpmOk !== "1") {
           window.__blockedPlays++;
           return Promise.reject(new DOMException("The request is not allowed by the user agent", "NotAllowedError"));
         }
@@ -103,7 +103,7 @@ const activeState = page => page.evaluate(() => {
   return { has: !!v, paused: v?.paused, t: v?.currentTime ?? 0, rate: v?.playbackRate,
     pill: !!document.querySelector('[data-testid="speed-pill"]'),
     failed: !!document.querySelector('[data-testid="clip-failed"]'),
-    tapToPlay: !!document.querySelector('[data-testid="clip-tap-to-play"]'), spin };
+    tapToPlay: !!document.querySelector('[data-testid="clip-tap-to-play"]') || /tap to play/i.test(document.body.innerText), spin };
 });
 async function scrollFeed(page, idx) {
   await page.evaluate(i => {
@@ -143,7 +143,7 @@ await test("scrolling: the next three X clips autoplay (or fail visibly, never s
     const ms = await timeToPlaying(page, 14000);
     const st = await activeState(page);
     results.push(`#${i}:${ms}ms${st.failed ? ":failed-ui" : ""}`);
-    expect(ms >= 0 || st.failed || st.tapToPlay, `clip ${i} neither played nor showed an error: ${JSON.stringify(st)}`);
+    expect(ms >= 0 || st.failed, `clip ${i} neither played nor showed an error: ${JSON.stringify(st)}`);
   }
   await shot(page, "fp-02-after-scroll");
   console.log("      " + results.join("  "));
@@ -183,28 +183,36 @@ await test("failed clip: Next clip moves to the next play", async () => {
   await ctx.close();
 });
 
-// ── 4. iOS refused autoplay (Low Power Mode) → Tap to play ─────────────────
-await test("autoplay blocked (Low Power Mode): 'Tap to play' instead of a spinner, tap starts it", async () => {
+// ── 4. iOS refused autoplay (Low Power Mode): silent, no overlay ─────────────
+await test("autoplay blocked (Low Power Mode): no 'Tap to play' anywhere; the shell's gesture kick starts every clip", async () => {
   const { ctx, page } = await freshLogin({ seed: true, blockAutoplay: true });
-  await page.locator('[data-testid="clip-tap-to-play"]').waitFor({ timeout: 8000 });
-  const st = await activeState(page);
-  expect(st.spin === 0, "spinner showing with Tap to play");
-  await shot(page, "fp-04-tap-to-play");
-  await page.locator('[data-testid="clip-tap-to-play"]').click();
+  await page.waitForTimeout(3500);
+  let st = await activeState(page);
+  expect(!st.tapToPlay, "a Tap to play control/label is on screen");
+  expect(st.spin === 0, "spinner showing while autoplay is restricted");
+  await shot(page, "fp-04-lpm-silent");
+  // The iOS shell runs window.__pbKick() through evaluateJavaScript, which
+  // WebKit treats as a user gesture (WKWebView.mm forceUserGesture:YES).
+  await page.evaluate(() => { window.__gesture = true; try { window.__pbKick(); } finally { window.__gesture = false; } });
   const ms = await timeToPlaying(page, 8000);
-  expect(ms >= 0, "tap did not start the clip");
-  const st2 = await activeState(page);
-  expect(!st2.paused, "tap to play left the clip paused (pause toggle fired)");
-  // Any later tap/swipe also unlocks the neighbours: next clip plays.
-  // A swipe ends with touchend (a user gesture): the next clip starts, or at
-  // worst shows Tap to play — never a spinner.
-  await scrollFeed(page, 1);
+  expect(ms >= 0, "clip did not start after the shell kick");
+  expect(!(await activeState(page)).paused, "kick left the clip paused");
+  // Next clips: the kick also covers whatever is on screen after a scroll.
+  for (let i = 1; i <= 2; i++) {
+    await scrollFeed(page, i); await page.waitForTimeout(900);
+    const hasVideo = await page.evaluate(() => !!document.querySelector('[data-testid="clip-video-active"]'));
+    if (!hasVideo) continue;
+    await page.evaluate(() => { window.__gesture = true; try { window.__pbKick(); } finally { window.__gesture = false; } });
+    expect(await timeToPlaying(page, 8000) >= 0, `clip ${i} not playing after kick`);
+    expect(!(await activeState(page)).tapToPlay, "Tap to play on clip " + i);
+  }
+  // With no shell at all, any touch anywhere also starts it silently.
+  await scrollFeed(page, 0); await page.waitForTimeout(600);
   await page.evaluate(() => document.body.dispatchEvent(new Event("touchend", { bubbles: true })));
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(1200);
   const st3 = await activeState(page);
-  expect(st3.has && (!st3.paused || st3.tapToPlay) && st3.spin === 0, "next clip stuck: " + JSON.stringify(st3));
-  // Instagram / Facebook / TikTok cards: the platform's own player is shown
-  // and tappable (nothing can autoplay), never a hidden frame + spinner.
+  expect(!st3.tapToPlay && st3.spin === 0, "overlay or spinner: " + JSON.stringify(st3));
+  // Instagram / Facebook / TikTok cards never show the platform's own UI.
   let embed = null;
   for (let i = 2; i < 14 && !embed; i++) {
     await scrollFeed(page, i); await page.waitForTimeout(700);
@@ -212,13 +220,14 @@ await test("autoplay blocked (Low Power Mode): 'Tap to play' instead of a spinne
       const f = document.querySelector("iframe");
       if (!f) return null;
       const spin = [...document.querySelectorAll("div")].filter(d => d.style.animation?.includes("spin") && d.offsetParent).length;
-      return { src: f.src.slice(0, 40), opacity: getComputedStyle(f).opacity, pe: getComputedStyle(f).pointerEvents, spin };
+      return { src: f.src.slice(0, 40), opacity: getComputedStyle(f).opacity, pe: getComputedStyle(f).pointerEvents, spin, tt: /tap to play/i.test(document.body.innerText) };
     });
   }
   if (embed) {
     await page.waitForTimeout(1200);
     console.log("      embed in Low Power Mode: " + JSON.stringify(embed));
-    expect(embed.opacity === "1" && embed.pe === "auto" && embed.spin === 0, "embed hidden or spinning: " + JSON.stringify(embed));
+    const tiktok = /tiktok/.test(embed.src);
+    expect((tiktok || embed.opacity === "0") && embed.pe === "none" && !embed.tt, "platform UI visible/tappable: " + JSON.stringify(embed));
     await shot(page, "fp-04b-embed-low-power");
   }
   await ctx.close();
@@ -294,6 +303,89 @@ await test("feed: IG/FB embed cards ignore the hold (no pill, no error)", async 
   expect(!(await activeState(page)).pill, "pill on an embed");
   await page.mouse.up();
   expect(!errors.length, "page errors: " + errors.join("; "));
+  await ctx.close();
+});
+
+// ── 5b. Hold smoothness: same position, no restart, release returns to 1x ──
+/** Samples the on-screen clip every 50 ms and counts seeks/reloads. */
+const installTrace = page => page.evaluate(() => {
+  const v = document.querySelector('[data-testid="clip-video-active"]');
+  window.__fp = { v, samples: [], ev: { seeking: 0, emptied: 0, loadstart: 0 }, src: v.currentSrc };
+  for (const k of Object.keys(window.__fp.ev)) v.addEventListener(k, () => { window.__fp.ev[k]++; });
+  const T0 = performance.now();
+  window.__fp.iv = setInterval(() => window.__fp.samples.push([Math.round(performance.now() - T0), v.currentTime, v.playbackRate, v.paused ? 1 : 0, v.duration]), 50);
+});
+/** Backward jumps that are not the loop wrap at the very end of the clip. */
+const stray = page => page.evaluate(() => {
+  const s = window.__fp.samples; const out = [];
+  for (let i = 1; i < s.length; i++) if (s[i][1] < s[i - 1][1] - 0.4 && s[i - 1][1] < s[i][4] - 0.7) out.push({ at: s[i][0], from: +s[i - 1][1].toFixed(2), to: +s[i][1].toFixed(2) });
+  return { stray: out, ev: window.__fp.ev, sameSrc: window.__fp.v.currentSrc === window.__fp.src, n: s.length };
+});
+await test("hold 2x for 6 s: no restart, no reload, same clip; release returns to 1x where it was", async () => {
+  const { ctx, page } = await freshLogin({ seed: true });
+  expect(await timeToPlaying(page, 12000) >= 0, "clip not playing");
+  await page.waitForTimeout(800);
+  await installTrace(page);
+  await hold(page, 0.86, 0.22, 6200);
+  const during = await activeState(page);
+  const tRel = (await activeState(page)).t;
+  await page.mouse.up(); await page.waitForTimeout(500);
+  const after = await activeState(page);
+  const r = await stray(page);
+  console.log("      " + JSON.stringify({ rate: during.rate, stray: r.stray, ev: r.ev }));
+  expect(during.rate === 2 && during.pill, "not at 2x during the hold");
+  expect(r.stray.length === 0, "position jumped back mid-clip: " + JSON.stringify(r.stray));
+  expect(r.ev.emptied === 0 && r.ev.loadstart === 0 && r.sameSrc, "video was reloaded: " + JSON.stringify(r.ev));
+  expect(after.rate === 1 && !after.paused && !after.pill, "release did not return to 1x playing: " + JSON.stringify(after));
+  expect(Math.abs(after.t - tRel) < 1.5 || after.t < tRel, `release jumped (${tRel} → ${after.t})`);
+  await ctx.close();
+});
+await test("repeated holds (x5) never restart the clip", async () => {
+  const { ctx, page } = await freshLogin({ seed: true });
+  expect(await timeToPlaying(page, 12000) >= 0, "clip not playing");
+  await page.waitForTimeout(800);
+  await installTrace(page);
+  for (let i = 0; i < 5; i++) { await hold(page, 0.86, 0.22, 800); await page.mouse.up(); await page.waitForTimeout(350); }
+  const r = await stray(page);
+  const st = await activeState(page);
+  expect(r.stray.length === 0 && r.ev.emptied === 0 && r.ev.loadstart === 0, JSON.stringify(r));
+  expect(st.rate === 1 && !st.paused, "after repeated holds: " + JSON.stringify(st));
+  await ctx.close();
+});
+await test("hold across the loop point: wraps once, keeps playing at 2x, never freezes", async () => {
+  const { ctx, page } = await freshLogin({ seed: true });
+  expect(await timeToPlaying(page, 12000) >= 0, "clip not playing");
+  // jump to ~1.5 s before the end, then hold through the wrap
+  await page.evaluate(() => { const v = document.querySelector('[data-testid="clip-video-active"]'); v.currentTime = Math.max(0, v.duration - 1.6); });
+  await page.waitForTimeout(500);
+  await installTrace(page);
+  await hold(page, 0.86, 0.22, 3500);
+  const a = await activeState(page);
+  await page.waitForTimeout(1500);
+  const b = await activeState(page);
+  await page.mouse.up(); await page.waitForTimeout(400);
+  const r = await stray(page);
+  expect(a.rate === 2 && b.rate === 2, "left 2x at the wrap");
+  expect(!b.paused && b.t !== a.t, `frozen after the wrap (${a.t} → ${b.t})`);
+  expect(r.stray.length === 0 && r.ev.emptied === 0 && r.ev.loadstart === 0, JSON.stringify(r));
+  await ctx.close();
+});
+await test("hold then the feed scrolls away: 2x drops to 1x, nothing restarts", async () => {
+  const { ctx, page } = await freshLogin({ seed: true });
+  expect(await timeToPlaying(page, 12000) >= 0, "clip not playing");
+  await page.waitForTimeout(800);
+  await installTrace(page);
+  await hold(page, 0.86, 0.22, 900);
+  expect((await activeState(page)).rate === 2, "no 2x");
+  await scrollFeed(page, 1);                    // scroll while the finger is still down
+  await page.waitForTimeout(800);
+  await page.mouse.up(); await page.waitForTimeout(500);
+  const gone = await page.evaluate(() => ({ rate: window.__fp.v.playbackRate, paused: window.__fp.v.paused, connected: window.__fp.v.isConnected }));
+  const r = await stray(page);
+  expect(r.stray.length === 0, "restart on scroll: " + JSON.stringify(r.stray));
+  expect(gone.rate === 1 || !gone.connected, "left clip still at 2x: " + JSON.stringify(gone));
+  const st = await activeState(page);
+  expect(!st.pill && st.rate === 1, "pill or rate stuck after scroll: " + JSON.stringify(st));
   await ctx.close();
 });
 
