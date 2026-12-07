@@ -1011,12 +1011,13 @@ function OfficialEmbedPlayer({
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
   const isTikTok = /tiktok\.com\/player\//.test(embedUrl);
-  // Low Power Mode: nothing can autoplay, so show the platform's own player
-  // and let the coach tap it, instead of a hidden frame and a spinner.
+  // IG / FB frames are NEVER shown until they report that their own <video>
+  // is playing (the app's injected script then hides every piece of platform
+  // UI and fills the frame with just the video). Until then — loading, blocked
+  // by Low Power Mode, error — the card shows our own poster/loading frame,
+  // never Instagram's or Facebook's interface.
   const autoplayOff = useAutoplayBlocked();
-  // In the iOS app, an injected script autoplays IG/FB embeds and signals
-  // "playing"; keep the frame invisible until then so no loading UI shows.
-  const nativeAutoplay = !isTikTok && NativeBridge.available && !autoplayOff;
+  const nativeAutoplay = !isTikTok && NativeBridge.available;
   const [embedPlaying, setEmbedPlaying] = useState(false);
   const [embedReady, setEmbedReady] = useState(false);
   useEffect(() => {
@@ -1024,7 +1025,7 @@ function OfficialEmbedPlayer({
     setEmbedReady(false);
   }, [embedUrl]);
   useEffect(() => {
-    if (!nativeAutoplay && !(autoplayOff && !isTikTok && NativeBridge.available)) return;
+    if (isTikTok) return;
     const onMsg = (e: MessageEvent) => {
       if (e.source !== frameRef.current?.contentWindow) return;
       const st = (e.data as { pbEmbed?: string })?.pbEmbed;
@@ -1033,10 +1034,12 @@ function OfficialEmbedPlayer({
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [nativeAutoplay, embedUrl, autoplayOff, isTikTok]);
-  // A clip that never reports playback must not sit on screen as a black frame.
+  }, [embedUrl, isTikTok]);
+  // An embed the owner disabled (or that never reports) must not sit on screen
+  // as a dead frame. Not while autoplay is merely restricted: it is retried.
   useEffect(() => {
     if (!isActive || embedReady || embedPlaying || autoplayOff) return;
+    if (!isTikTok && !NativeBridge.available) return;
     const limit = isTikTok ? 8000 : 7000;
     const t = window.setTimeout(() => unavailableRef.current?.(), limit);
     return () => window.clearTimeout(t);
@@ -1082,11 +1085,11 @@ function OfficialEmbedPlayer({
         border: "none",
         background: "transparent",
         zIndex: 1,
-        opacity: nativeAutoplay && !embedPlaying ? 0 : 1,
+        opacity: !isTikTok && !embedPlaying ? 0 : 1,
         transition: "opacity .15s",
         // TikTok autoplays via its player API and IG/FB via the app's injected
-        // script, so taps go to our UI. On the plain web, IG/FB stay tappable.
-        pointerEvents: (isTikTok && !autoplayOff) || nativeAutoplay ? "none" : "auto",
+        // script, so every touch goes to our UI (hold-for-2x, pause, buttons).
+        pointerEvents: "none",
       }}
     />
   );
@@ -1097,10 +1100,11 @@ function OfficialEmbedPlayer({
  * (or under heavy thermal throttling): play() rejects with NotAllowedError and
  * WKWebView's mediaTypesRequiringUserActionForPlayback = [] does not override
  * it (WebKit MediaElementSession "Video low power mode restriction"). The
- * restriction is per element and lifts when play() runs inside a user gesture,
- * so: (1) any tap/swipe in the app plays the clip that should be playing and
- * pre-unlocks the preloaded neighbours, and (2) the clip shows "Tap to play"
- * instead of an endless spinner.
+ * restriction is per element and lifts when play() runs inside a user gesture.
+ * There is NO "Tap to play" UI: the clip simply keeps retrying silently (every
+ * second, on visibility, on scroll settle, on any touch anywhere), and the iOS
+ * shell runs window.__pbKick() through evaluateJavaScript, which WebKit treats
+ * as a user gesture.
  */
 const gestureVideos = new Set<HTMLVideoElement>();
 let autoplayBlockedSeen = false;
@@ -1139,22 +1143,27 @@ function probeAutoplay() {
   } catch { /* no media support */ }
 }
 let gestureUnlockInstalled = false;
+/** Plays the clip that should be playing and pre-unlocks the preloaded
+ *  neighbours. Runs from a real tap/swipe, and from the iOS shell, whose
+ *  evaluateJavaScript runs as a user gesture (WebKit WKWebView.mm passes
+ *  forceUserGesture:YES), so Low Power Mode cannot hold a clip back. */
+function unlockVideos() {
+  for (const v of gestureVideos) {
+    if (v.dataset.pbWant === "1") {
+      if (v.paused) v.play().catch(() => {});
+    } else if (v.dataset.pbUnlocked !== "1") {
+      v.dataset.pbUnlocked = "1";
+      const p = v.play();
+      v.pause();
+      p?.catch?.(() => {});
+    }
+  }
+}
 function installGestureUnlock() {
   if (gestureUnlockInstalled || typeof document === "undefined") return;
   gestureUnlockInstalled = true;
-  const unlock = () => {
-    if (!autoplayBlockedSeen) return;
-    for (const v of gestureVideos) {
-      if (v.dataset.pbWant === "1") {
-        if (v.paused) v.play().catch(() => {});
-      } else if (v.dataset.pbUnlocked !== "1") {
-        v.dataset.pbUnlocked = "1";
-        const p = v.play();
-        v.pause();
-        p?.catch?.(() => {});
-      }
-    }
-  };
+  (window as unknown as { __pbKick?: () => void }).__pbKick = unlockVideos;
+  const unlock = () => { if (autoplayBlockedSeen) unlockVideos(); };
   document.addEventListener("touchend", unlock, { capture: true, passive: true });
   document.addEventListener("click", unlock, { capture: true });
 }
@@ -1225,7 +1234,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
     if (!v) return;
     installGestureUnlock();
     // React doesn't reliably emit the `muted` attribute; iOS requires it for autoplay.
-    v.muted = true; v.defaultMuted = true; v.loop = true; v.playsInline = true;
+    v.muted = true; v.defaultMuted = true; v.loop = v.playbackRate === 1; v.playsInline = true;
     v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
     v.setAttribute("webkit-playsinline", "");
     // Set before src. video.twimg.com 403s when the Referer is this app.
@@ -1272,7 +1281,11 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
     if (shouldPlay) kick(); else v.pause();
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("pageshow", kick);
+    // Silent retry: a clip that should be playing but isn't (autoplay refused,
+    // iOS paused it) is nudged again every second. No overlay, no label.
+    const retry = shouldPlay ? window.setInterval(() => { if (v.paused && v.readyState >= 2) kick(); }, 1000) : 0;
     return () => {
+      if (retry) window.clearInterval(retry);
       v.removeEventListener("canplay", kick);
       v.removeEventListener("loadeddata", kick);
       v.removeEventListener("playing", onPlay);
@@ -1288,9 +1301,40 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
   }, [isActive, paused, src, videoRef]);
 
   // Hold-for-2x. Leaving the clip always drops back to 1x.
+  // The native `loop` attribute is seek-based in WebKit (HTMLMediaElement
+  // mediaPlayerTimeChanged → seekInternal(0)), and in real WebKit a looping
+  // video at playbackRate 2 restarts from 0 in the middle of the clip and then
+  // freezes. While the rate is not 1 we therefore loop by hand: wrap just
+  // before the end, and never let the position fall back mid-clip.
   useEffect(() => {
     const v = videoRef.current;
-    if (v) v.playbackRate = isActive ? rate : 1;
+    if (!v) return;
+    const r = isActive ? rate : 1;
+    v.playbackRate = r;
+    try { v.preservesPitch = false; } catch { /* older WebKit */ }
+    if (r === 1) { v.loop = true; return; }
+    v.loop = false;
+    let raf = 0;
+    let last = v.currentTime;
+    const tick = () => {
+      const dur = v.duration;
+      const t = v.currentTime;
+      if (dur && isFinite(dur)) {
+        if (t < last - 0.4 && last < dur - 0.5 && !v.seeking) {
+          v.currentTime = last;                       // stray restart: stay put
+        } else if (dur - t < 0.12 * r) {
+          last = 0; v.currentTime = 0;                // the one real wrap
+          if (v.paused) v.play().catch(() => {});
+        } else last = t;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      v.loop = true;
+      v.playbackRate = 1;
+    };
   }, [rate, isActive, src, videoRef]);
 
   if (!isActive && !warm) return null;
@@ -1311,28 +1355,6 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
           opacity: visible ? 1 : 0,
         }}
       />
-      {blocked && isActive && !paused && (
-        <button type="button" data-testid="clip-tap-to-play" aria-label="Play clip"
-          onClick={e => {
-            e.stopPropagation();
-            // Must run inside the tap: that is what lifts iOS's restriction.
-            videoRef.current?.play().catch(() => {});
-          }}
-          style={{ position:"absolute", inset:0, zIndex:2, background:"transparent",
-            border:"none", display:"flex", flexDirection:"column", alignItems:"center",
-            justifyContent:"center", gap:10, cursor:"pointer", fontFamily: STEEP.sans }}>
-          <span style={{ width:68, height:68, borderRadius:34, background:"rgba(0,0,0,0.45)",
-            backdropFilter:"blur(12px)", WebkitBackdropFilter:"blur(12px)",
-            border:"1px solid rgba(255,255,255,0.22)",
-            display:"flex", alignItems:"center", justifyContent:"center" }}>
-            <svg width="24" height="26" viewBox="0 0 24 26" fill="#fff" aria-hidden="true">
-              <path d="M4 2.5v21c0 1 1.1 1.6 2 1.1l17-10.5c.8-.5.8-1.7 0-2.2L6 1.4c-.9-.5-2 .1-2 1.1z"/>
-            </svg>
-          </span>
-          <span style={{ fontSize:15, fontWeight:600, color:"#fff",
-            textShadow:"0 1px 8px rgba(0,0,0,0.6)" }}>Tap to play</span>
-        </button>
-      )}
     </>
   );
 }
@@ -2005,7 +2027,8 @@ function FeedCard({ play, isActive, warm = false }:
   return (
     <div ref={hold.rootRef} data-testid={isActive ? "feed-card-active" : undefined}
       style={{ width:"100%", height:"100%", position:"relative",
-      overflow:"hidden", background:"#0d0d0f" }}
+      overflow:"hidden", background:"#0d0d0f",
+      WebkitTouchCallout:"none", WebkitUserSelect:"none", userSelect:"none" }}
       {...hold.holdHandlers}
       onClick={autoplaySrc ? handleTap : undefined}>
 
@@ -4081,7 +4104,8 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
 
   return (
     <div ref={hold.rootRef} style={{ position:"relative", width:"100%", height:"100%",
-      background:"#000", overflow:"hidden" }}
+      background:"#000", overflow:"hidden",
+      WebkitTouchCallout:"none", WebkitUserSelect:"none", userSelect:"none" }}
       {...hold.holdHandlers}
       onClick={() => { if (autoplaySrc) onTogglePause(); }}>
 

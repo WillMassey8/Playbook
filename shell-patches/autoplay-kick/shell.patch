@@ -1,0 +1,39 @@
+--- /Users/jolietaylor/Desktop/Playbook/Playbook/EmbedAutoplay.swift	2026-10-29 07:44:47
++++ EmbedAutoplay.swift	2026-12-06 21:01:24
+@@ -16,7 +16,7 @@
+     if (v.__pb) return; v.__pb = 1;
+     v.muted = true; v.defaultMuted = true; v.setAttribute('muted',''); v.setAttribute('playsinline',''); v.setAttribute('webkit-playsinline','');
+     v.playsInline = true; v.loop = true; v.controls = false;
+-    v.addEventListener('playing', function(){ if(!playing){playing=1; diag('playing', v.currentSrc.slice(0,60)); fill(v); try{ parent.postMessage({pbEmbed:'playing'}, '*'); }catch(e){} } });
++    v.addEventListener('playing', function(){ fill(v); if(!playing){playing=1; diag('playing', v.currentSrc.slice(0,60)); } try{ parent.postMessage({pbEmbed:'playing'}, '*'); }catch(e){} });
+     v.addEventListener('ended', function(){ v.currentTime = 0; v.play().catch(function(){}); });
+     v.addEventListener('pause', function(){ setTimeout(function(){ if (v.paused) v.play().catch(function(){}); }, 50); });
+     diag('video-found', (v.currentSrc||v.src||'').slice(0,60));
+@@ -39,6 +39,9 @@
+         ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(n){ try{ b.dispatchEvent(new MouseEvent(n,{bubbles:true,cancelable:true,view:window})); }catch(e){} }); }
+     }
+   }
++  // The app calls this through WKWebView.evaluateJavaScript, which WebKit runs as a
++  // user gesture, so play() (and IG's own play control) work even in Low Power Mode.
++  window.__pbKickEmbed = function(){ clicked = 0; kick(); };
+   new MutationObserver(kick).observe(document.documentElement, {childList:true, subtree:true});
+   document.addEventListener('DOMContentLoaded', kick);
+   setInterval(kick, 700);
+--- /Users/jolietaylor/Desktop/Playbook/Playbook/ContentView.swift	2026-12-06 19:35:40
++++ ContentView.swift	2026-12-06 21:01:24
+@@ -100,6 +100,7 @@
+         webView.navigationDelegate = context.coordinator
+         webView.uiDelegate = context.coordinator
+         context.coordinator.webView = webView
++        PlaySaveAutoplayKick.shared.attach(webView)
+         PlaySaveShellState.shared.webView = webView
+         context.coordinator.observeKeyboard()
+         PlaySaveDeepLinkBus.shared.attach(context.coordinator)
+@@ -267,6 +268,7 @@
+         func userContentController(_ userContentController: WKUserContentController,
+                                    didReceive message: WKScriptMessage) {
+             if message.name == "pbdiag" {
++                PlaySaveAutoplayKick.shared.note(message.frameInfo)
+                 #if DEBUG
+                 let line = "\(Date().timeIntervalSince1970) frameMain=\(message.frameInfo.isMainFrame) \(message.body)\n"
+                 NSLog("PBDIAG %@", line)
