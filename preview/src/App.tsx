@@ -6896,7 +6896,14 @@ function AuthSheet({ title, onEmailPress, onClose, onDone }:
 }
 
 /** Full-screen first screen after sharing: video + categorize into playbook. */
-function friendlyAuthError(msg: string): string {
+function friendlyAuthError(msg: string): string | null {
+  // Native Sign in with Apple errors arrive as raw NSError text, e.g.
+  // "The operation couldn't be completed. (com.apple.AuthenticationServices.AuthorizationError error 1000.)"
+  if (/AuthorizationError error 1001|cancel+ed/i.test(msg)) return null; // the user closed the Apple sheet
+  if (/AuthorizationError error 1000/i.test(msg))
+    return "Sign in with Apple isn't available on this device. Make sure you're signed in to your Apple Account in Settings, or sign in with email.";
+  if (/com\.apple\.AuthenticationServices|AuthorizationError/i.test(msg))
+    return "Sign in with Apple didn't finish. Try again, or sign in with email.";
   if (/provider is not enabled|unsupported provider/i.test(msg))
     return "Sign in with Apple isn't available right now. Please try again shortly.";
   if (/email not confirmed/i.test(msg))
