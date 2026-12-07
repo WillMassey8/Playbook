@@ -20,6 +20,9 @@
  *   { type: "pushStatus" }        → native replies with pb-push-status (+ pb-push-token if registered)
  *   { type: "requestPush" }       → shows the iOS permission prompt, then pb-push-status
  *   { type: "openSettings" }      → opens PlaySave in iOS Settings (to re-enable notifications)
+ *   { type: "freeLimit", blocked, used, limit }  (build 12+, cap "freeLimit")
+ *     Free limit state (5 saves or shares) for the Share Extension: when blocked it
+ *     shows "open PlaySave to upgrade" and still queues the clip for later.
  *
  * Native → web
  *   CustomEvent "pb-apple-session"
@@ -134,8 +137,23 @@ export function haptic(style: "success" | "selection" | "light" | "warning") {
  *  native share (desktop web), so callers can fall back to their own UI. */
 export async function shareNative(url: string, title?: string): Promise<"shared" | "cancelled" | false> {
   if (shellCan("share")) {
-    NativeBridge.post({ type: "share", url, title: title ?? "" });
-    return "shared";
+    // Build 11+ reports whether the share actually went out (pb-share-result),
+    // so opening the iOS sheet and dismissing it isn't counted as a share.
+    return await new Promise<"shared" | "cancelled">(resolve => {
+      let done = false;
+      const finish = (r: "shared" | "cancelled") => {
+        if (done) return;
+        done = true;
+        window.removeEventListener("pb-share-result", onResult as EventListener);
+        window.clearTimeout(timer);
+        resolve(r);
+      };
+      const onResult = (e: Event) =>
+        finish((e as CustomEvent<{ completed?: boolean }>).detail?.completed ? "shared" : "cancelled");
+      const timer = window.setTimeout(() => finish("cancelled"), 10 * 60 * 1000);
+      window.addEventListener("pb-share-result", onResult as EventListener);
+      NativeBridge.post({ type: "share", url, title: title ?? "" });
+    });
   }
   const coarse = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
   if ((NativeBridge.available || coarse) && typeof navigator !== "undefined" && typeof navigator.share === "function") {

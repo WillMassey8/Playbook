@@ -1,10 +1,12 @@
 import { supabase } from "./supabase";
 import { canonicalizeSourceUrl } from "./urls";
+import { awaitEntitlementSync, isFreeLimitBody, announceFreeLimit, FREE_SAVED_EVENT } from "./freeLimit";
 
 /** Coach-facing copy for a failed ingest. Hide raw supabase / HTTP errors. */
 export function saveErrorMessage(error?: string | null): string {
   const raw = (error ?? "").trim();
   if (!raw) return "Couldn't save — try again.";
+  if (raw === "free_limit_reached") return "You've used your free saves and shares";
   if (/^not signed in$/i.test(raw)) return "Not signed in";
   if (/already (saved|exists)|duplicate/i.test(raw)) return raw;
   if (/edge function|non-2xx|functions\/v1|failed to fetch|network error|internal server|status code/i.test(raw)) {
@@ -20,7 +22,8 @@ export async function ingestPlayToAccount(
   categoryId?: string | null,
   title?: string | null,
   categoryName?: string | null,
-): Promise<{ ok: boolean; error?: string; play?: Record<string, unknown> }> {
+  opts?: { source?: "save" | "pending-share" },
+): Promise<{ ok: boolean; error?: string; limitReached?: boolean; play?: Record<string, unknown> }> {
   const { data: sessionData } = await supabase.auth.getSession();
   if (!sessionData.session) {
     return { ok: false, error: "Not signed in" };
@@ -33,8 +36,26 @@ export async function ingestPlayToAccount(
   if (categoryName) body.category_name = categoryName;
   if (title) body.title = title;
 
+  await awaitEntitlementSync();
   const { data, error } = await supabase.functions.invoke("ingest-shared-url", { body });
-  if (error) return { ok: false, error: error.message };
+  if (error) {
+    // 402 free_limit_reached → the app shows the limit paywall instead of an error.
+    let errBody: unknown = data;
+    const ctx = (error as { context?: unknown }).context;
+    if (!isFreeLimitBody(errBody) && ctx && typeof (ctx as Response).clone === "function") {
+      try { errBody = await (ctx as Response).clone().json(); } catch { /* not JSON */ }
+    }
+    if (isFreeLimitBody(errBody)) {
+      announceFreeLimit(opts?.source ?? "save", normalized);
+      return { ok: false, error: "free_limit_reached", limitReached: true };
+    }
+    return { ok: false, error: error.message };
+  }
+  if (isFreeLimitBody(data)) {
+    announceFreeLimit(opts?.source ?? "save", normalized);
+    return { ok: false, error: "free_limit_reached", limitReached: true };
+  }
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(FREE_SAVED_EVENT));
   if (data && typeof data === "object" && "error" in data && (data as { error?: string }).error) {
     return { ok: false, error: String((data as { error: string }).error) };
   }
