@@ -3143,6 +3143,46 @@ function ChevronRight({ color }: { color: string }) {
   );
 }
 
+/** Playing preview of the clip being filed, so the coach knows what they saved. */
+function PickerClipPreview({ play }: { play: FeedPlay }) {
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); setAttempt(0); }, [play.id]);
+  const streamSrc = useTwitterAutoplay(play, true, false, attempt);
+  const embedUrl = !streamSrc ? officialEmbedUrl(play) : null;
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const noVideo = streamSrc === "" && !embedUrl;
+  return (
+    <div data-testid="picker-preview" style={{ margin: "0 20px 10px", flexShrink: 0 }}>
+      <div style={{ position: "relative", width: "100%", height: 220, borderRadius: 14,
+        overflow: "hidden", background: "#000" }}>
+        <PlaybookClipPreview play={play} />
+        {streamSrc && !failed && (
+          <NativeClipVideo key={streamSrc + attempt} src={streamSrc} isActive={true} paused={false}
+            videoRef={videoRef} onFailed={() => setFailed(true)} />
+        )}
+        {!streamSrc && embedUrl && (
+          <OfficialEmbedPlayer embedUrl={embedUrl} isActive={true} onUnavailable={() => setFailed(true)} />
+        )}
+        {(failed || noVideo) && (
+          <div style={{ position: "absolute", inset: 0, zIndex: 3, display: "flex", flexDirection: "column",
+            alignItems: "center", justifyContent: "center", gap: 8, background: "rgba(0,0,0,0.45)" }}>
+            {failed && streamSrc && (
+              <button type="button" onClick={() => { forgetTwitterStream(play.sourceUrl); setFailed(false); setAttempt(a => a + 1); }}
+                style={{ minHeight: 40, padding: "0 18px", borderRadius: 999, border: "none", background: STEEP.field,
+                  color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: STEEP.sans }}>Try again</button>
+            )}
+            <button type="button" onClick={() => openExternal(play.sourceUrl)}
+              style={{ minHeight: 40, padding: "0 18px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.3)",
+                background: "rgba(255,255,255,0.12)", color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer",
+                fontFamily: STEEP.sans }}>{platformOpenLabel(play.platform)}</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => void }) {
   const { isDark } = useTheme();
   const T = th(isDark);
@@ -3326,7 +3366,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
 
   return (
     <BottomSheet label={title} onClose={() => { req.onClosed?.(); onClose(); }} testId="picker"
-      detent="medium"
+      detent={req.mode === "intake" ? "large" : "medium"}
       header={(api) => { apiRef.current = api; return (
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "2px 12px 12px 20px" }}>
           <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
@@ -3360,6 +3400,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
       ); }}>
       {(api) => (
         <>
+          {req.mode === "intake" && <PickerClipPreview key={play.id} play={play as FeedPlay} />}
           {(showSearch || level) && (
             <div style={{ padding: "0 20px 8px", display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
               {level && !q && (
