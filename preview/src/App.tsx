@@ -1545,6 +1545,8 @@ function FeedCard({ play, isActive, warm = false }:
         } });
       return;
     }
+    // Over the free limit: show the limit paywall instead of the picker.
+    if (!gateSave()) return;
     openPicker({ mode: "save", plays: [play as UserPlayItem],
       onPick: async (_p, cat) => {
         if (!gateSave()) return { ok: false };
