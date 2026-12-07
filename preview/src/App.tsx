@@ -876,17 +876,26 @@ function resolveTwitterStream(sourceUrl: string): Promise<string | null> {
   return lookup;
 }
 
+/** Drop a cached X stream so "Try again" re-resolves a fresh (unexpired) URL. */
+function forgetTwitterStream(sourceUrl: string) {
+  const id = extractTweetId(sourceUrl);
+  if (id) { streamCache.delete(id); streamInFlight.delete(id); }
+}
+
+/** X stream for a card: null while resolving, "" once resolved with no
+ *  playable stream (deleted / private / no video), else the URL. */
 function useTwitterAutoplay(
   play: FeedPlay | null | undefined,
   isActive: boolean,
   warm = false,
+  attempt = 0,
 ): string | null {
   const [src, setSrc] = useState<string | null>(() => {
     if (!play || play.platform !== "twitter") return null;
     if (play.videoStoragePath) return play.videoStoragePath;
     const id = extractTweetId(play.sourceUrl);
     if (id && PREVIEW_LOCAL_STREAM[id]) return PREVIEW_LOCAL_STREAM[id];
-    if (id && streamCache.has(id)) return streamCache.get(id)!;
+    if (id && streamCache.has(id)) return streamCache.get(id) ?? "";
     return null;
   });
   const wanted = isActive || warm;
@@ -897,10 +906,10 @@ function useTwitterAutoplay(
     if (!wanted) return;
     let cancelled = false;
     resolveTwitterStream(play.sourceUrl).then(url => {
-      if (!cancelled) setSrc(url);
+      if (!cancelled) setSrc(url ?? "");
     });
     return () => { cancelled = true; };
-  }, [wanted, play, play?.platform, play?.sourceUrl, play?.videoStoragePath]);
+  }, [wanted, play, play?.platform, play?.sourceUrl, play?.videoStoragePath, attempt]);
 
   return src;
 }
@@ -1076,43 +1085,104 @@ function OfficialEmbedPlayer({
   );
 }
 
+/**
+ * iOS refuses muted autoplay for <video> while the phone is in Low Power Mode
+ * (or under heavy thermal throttling): play() rejects with NotAllowedError and
+ * WKWebView's mediaTypesRequiringUserActionForPlayback = [] does not override
+ * it (WebKit MediaElementSession "Video low power mode restriction"). The
+ * restriction is per element and lifts when play() runs inside a user gesture,
+ * so: (1) any tap/swipe in the app plays the clip that should be playing and
+ * pre-unlocks the preloaded neighbours, and (2) the clip shows "Tap to play"
+ * instead of an endless spinner.
+ */
+const gestureVideos = new Set<HTMLVideoElement>();
+let autoplayBlockedSeen = false;
+let gestureUnlockInstalled = false;
+function installGestureUnlock() {
+  if (gestureUnlockInstalled || typeof document === "undefined") return;
+  gestureUnlockInstalled = true;
+  const unlock = () => {
+    if (!autoplayBlockedSeen) return;
+    for (const v of gestureVideos) {
+      if (v.dataset.pbWant === "1") {
+        if (v.paused) v.play().catch(() => {});
+      } else if (v.dataset.pbUnlocked !== "1") {
+        v.dataset.pbUnlocked = "1";
+        const p = v.play();
+        v.pause();
+        p?.catch?.(() => {});
+      }
+    }
+  };
+  document.addEventListener("touchend", unlock, { capture: true, passive: true });
+  document.addEventListener("click", unlock, { capture: true });
+}
+
 /** Coach-owned uploads and temporary X streams — never stored social files. */
-function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFailed, onPlaying, failAfterMs = 10000 }: {
+function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFailed, onPlaying, onBlocked, failAfterMs = 6000, rate = 1 }: {
   src: string; isActive: boolean; paused: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   warm?: boolean;
   onFailed?: () => void;
   onPlaying?: () => void;
+  /** true when iOS blocked autoplay and the clip is waiting for a tap. */
+  onBlocked?: (blocked: boolean) => void;
   failAfterMs?: number;
+  /** Playback rate while active (hold-for-2x). */
+  rate?: number;
 }) {
   const failedRef = useRef(onFailed);
   const playingRef = useRef(onPlaying);
+  const blockedCb = useRef(onBlocked);
   failedRef.current = onFailed;
   playingRef.current = onPlaying;
+  blockedCb.current = onBlocked;
   const [visible, setVisible] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const blockedRef = useRef(false);
   const reported = useRef(false);
   const played = useRef(false);
+  // The clip on screen gets the bandwidth first; neighbours only fetch
+  // metadata until it has had a moment to start.
+  const [fullPreload, setFullPreload] = useState(isActive);
+  useEffect(() => {
+    if (isActive) { setFullPreload(true); return; }
+    if (!warm) return;
+    const t = window.setTimeout(() => setFullPreload(true), 1500);
+    return () => window.clearTimeout(t);
+  }, [isActive, warm]);
+
+  const markBlocked = (b: boolean) => {
+    if (blockedRef.current === b) return;
+    blockedRef.current = b;
+    setBlocked(b);
+    blockedCb.current?.(b);
+  };
 
   useEffect(() => {
     setVisible(false);
     reported.current = false;
     played.current = false;
+    blockedRef.current = false;
+    setBlocked(false);
+    blockedCb.current?.(false);
   }, [src]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || blocked) return;
     const t = window.setTimeout(() => {
-      if (!played.current && !reported.current) {
+      if (!played.current && !reported.current && !blockedRef.current) {
         reported.current = true;
         failedRef.current?.();
       }
     }, failAfterMs);
     return () => window.clearTimeout(t);
-  }, [isActive, src, failAfterMs]);
+  }, [isActive, src, failAfterMs, blocked]);
 
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
+    installGestureUnlock();
     // React doesn't reliably emit the `muted` attribute; iOS requires it for autoplay.
     v.muted = true; v.defaultMuted = true; v.loop = true; v.playsInline = true;
     v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
@@ -1120,10 +1190,21 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
     // Set before src. video.twimg.com 403s when the Referer is this app.
     v.setAttribute("referrerpolicy", "no-referrer");
     const shouldPlay = isActive && !paused;
-    const kick = () => { if (shouldPlay && v.paused) v.play().catch(() => {}); };
+    v.dataset.pbWant = shouldPlay ? "1" : "0";
+    gestureVideos.add(v);
+    const kick = () => {
+      if (!shouldPlay || !v.paused) return;
+      const p = v.play();
+      p?.catch?.((e: unknown) => {
+        if ((e as { name?: string })?.name === "NotAllowedError") {
+          autoplayBlockedSeen = true;
+          markBlocked(true);
+        }
+      });
+    };
     const onEnded = () => { if (shouldPlay) { v.currentTime = 0; kick(); } };
     // iOS can pause inline video on its own (backgrounding, interruptions).
-    const onPause = () => { if (shouldPlay) window.setTimeout(kick, 200); };
+    const onPause = () => { if (shouldPlay && !blockedRef.current) window.setTimeout(kick, 200); };
     const onVis = () => { if (document.visibilityState === "visible") kick(); };
     const onErr = () => {
       if (reported.current) return;
@@ -1133,6 +1214,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
     const onPlay = () => {
       played.current = true;
       setVisible(true);
+      markBlocked(false);
       playingRef.current?.();
     };
     v.addEventListener("canplay", kick);
@@ -1158,26 +1240,206 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
       v.removeEventListener("pause", onPause);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("pageshow", kick);
+      gestureVideos.delete(v);
     };
+    // markBlocked only touches refs/state setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive, paused, src, videoRef]);
+
+  // Hold-for-2x. Leaving the clip always drops back to 1x.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.playbackRate = isActive ? rate : 1;
+  }, [rate, isActive, src, videoRef]);
 
   if (!isActive && !warm) return null;
 
   return (
-    <video
-      ref={videoRef}
-      loop muted playsInline
-      autoPlay={isActive}
-      controls={false}
-      disablePictureInPicture
-      disableRemotePlayback
-      preload="auto"
-      style={{
-        position:"absolute", inset:0, width:"100%", height:"100%",
-        objectFit:"contain", objectPosition:"center", background:"transparent",
-        opacity: visible ? 1 : 0,
-      }}
-    />
+    <>
+      <video
+        ref={videoRef}
+        loop muted playsInline
+        controls={false}
+        disablePictureInPicture
+        disableRemotePlayback
+        preload={fullPreload ? "auto" : "metadata"}
+        data-testid={isActive ? "clip-video-active" : undefined}
+        style={{
+          position:"absolute", inset:0, width:"100%", height:"100%",
+          objectFit:"contain", objectPosition:"center", background:"transparent",
+          opacity: visible ? 1 : 0,
+        }}
+      />
+      {blocked && isActive && !paused && (
+        <button type="button" data-testid="clip-tap-to-play" aria-label="Play clip"
+          onClick={e => {
+            e.stopPropagation();
+            // Must run inside the tap: that is what lifts iOS's restriction.
+            videoRef.current?.play().catch(() => {});
+          }}
+          style={{ position:"absolute", inset:0, zIndex:2, background:"transparent",
+            border:"none", display:"flex", flexDirection:"column", alignItems:"center",
+            justifyContent:"center", gap:10, cursor:"pointer", fontFamily: STEEP.sans }}>
+          <span style={{ width:68, height:68, borderRadius:34, background:"rgba(0,0,0,0.45)",
+            backdropFilter:"blur(12px)", WebkitBackdropFilter:"blur(12px)",
+            border:"1px solid rgba(255,255,255,0.22)",
+            display:"flex", alignItems:"center", justifyContent:"center" }}>
+            <svg width="24" height="26" viewBox="0 0 24 26" fill="#fff" aria-hidden="true">
+              <path d="M4 2.5v21c0 1 1.1 1.6 2 1.1l17-10.5c.8-.5.8-1.7 0-2.2L6 1.4c-.9-.5-2 .1-2 1.1z"/>
+            </svg>
+          </span>
+          <span style={{ fontSize:15, fontWeight:600, color:"#fff",
+            textShadow:"0 1px 8px rgba(0,0,0,0.6)" }}>Tap to play</span>
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Press-and-hold time before 2x kicks in (Android's long-press timeout is
+ *  400 ms; iOS UILongPressGestureRecognizer defaults to 500 ms). */
+const HOLD_FOR_SPEED_MS = 400;
+/** Hold zone: the right side of the clip (TikTok / Reels hold either edge;
+ *  the left edge is iOS's swipe-back, and the coach asked for the right). */
+const HOLD_ZONE_FROM = 0.6;
+
+/** TikTok / Reels "hold for 2x" on a full-screen clip. Only real <video>
+ *  playback can change rate; IG/FB/TikTok embeds simply never trigger it. */
+function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, enabled: boolean) {
+  const [fast, setFast] = useState(false);
+  const fastRef = useRef(false);
+  const timer = useRef<number | null>(null);
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  const swallowClick = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const cancelTimer = () => {
+    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+  };
+  const release = () => {
+    cancelTimer();
+    origin.current = null;
+    if (!fastRef.current) return;
+    fastRef.current = false;
+    setFast(false);
+    const v = videoRef.current;
+    if (v) v.playbackRate = 1;
+  };
+
+  // While 2x is held the feed must not scroll (React touch listeners are passive).
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const onMove = (e: TouchEvent) => { if (fastRef.current && e.cancelable) e.preventDefault(); };
+    el.addEventListener("touchmove", onMove, { passive: false });
+    return () => el.removeEventListener("touchmove", onMove);
+  }, []);
+  useEffect(() => {
+    if (!enabled) release();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled]);
+  useEffect(() => () => cancelTimer(), []);
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    swallowClick.current = false;
+    if (!enabled || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest("button, a, input, textarea, select, [data-no-hold]")) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    if (e.clientX - r.left < r.width * HOLD_ZONE_FROM) return;
+    origin.current = { x: e.clientX, y: e.clientY };
+    cancelTimer();
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      const v = videoRef.current;
+      if (!v || v.paused || !origin.current) return;
+      v.playbackRate = 2;
+      fastRef.current = true;
+      swallowClick.current = true;   // the release is not a pause tap
+      setFast(true);
+      haptic("light");
+    }, HOLD_FOR_SPEED_MS);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const o = origin.current;
+    if (!o || fastRef.current) return;
+    if (Math.hypot(e.clientX - o.x, e.clientY - o.y) > 10) { cancelTimer(); origin.current = null; }
+  };
+  const onClickCapture = (e: React.MouseEvent) => {
+    if (!swallowClick.current) return;
+    swallowClick.current = false;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  return {
+    fast,
+    rootRef,
+    holdHandlers: {
+      onPointerDown, onPointerMove,
+      onPointerUp: release, onPointerCancel: release,
+      onClickCapture,
+      onContextMenu: (e: React.MouseEvent) => { if (fastRef.current || timer.current) e.preventDefault(); },
+    },
+  };
+}
+
+/** "2x speed ▶▶" — bottom-centre like TikTok and Reels. */
+function SpeedPill({ show, bottom = "calc(118px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }:
+  { show: boolean; bottom?: string }) {
+  if (!show) return null;
+  return (
+    <div data-testid="speed-pill" role="status" aria-live="polite"
+      style={{ position:"absolute", left:"50%", bottom, transform:"translateX(-50%)",
+        zIndex:6, display:"flex", alignItems:"center", gap:7, padding:"8px 14px",
+        borderRadius:999, background:"rgba(0,0,0,0.55)", backdropFilter:"blur(12px)",
+        WebkitBackdropFilter:"blur(12px)", border:"1px solid rgba(255,255,255,0.16)",
+        color:"#fff", fontSize:14, fontWeight:600, letterSpacing:"-0.01em",
+        pointerEvents:"none", fontFamily: STEEP.sans, whiteSpace:"nowrap",
+        animation:"pbPillIn .16s ease-out" }}>
+      2x speed
+      <svg width="16" height="12" viewBox="0 0 16 12" fill="#fff" aria-hidden="true">
+        <path d="M1 1.2v9.6c0 .6.7 1 1.2.6L8 6.6c.4-.3.4-.9 0-1.2L2.2.6C1.7.2 1 .6 1 1.2z"/>
+        <path d="M8 1.2v9.6c0 .6.7 1 1.2.6L15 6.6c.4-.3.4-.9 0-1.2L9.2.6C8.7.2 8 .6 8 1.2z"/>
+      </svg>
+      <style>{`@keyframes pbPillIn { from { opacity:0; transform:translate(-50%, 6px); } to { opacity:1; transform:translate(-50%, 0); } }`}</style>
+    </div>
+  );
+}
+
+/** Active clip that would not load: never an endless spinner. */
+function ClipLoadFailed({ onRetry, onNext, sourceUrl, platform }:
+  { onRetry: () => void; onNext?: () => void; sourceUrl: string; platform: string }) {
+  return (
+    <div data-testid="clip-failed" data-no-hold onClick={e => e.stopPropagation()}
+      style={{ position:"absolute", inset:0, zIndex:2, display:"flex", flexDirection:"column",
+        alignItems:"center", justifyContent:"center", gap:12, padding:"0 32px 120px",
+        background:"rgba(0,0,0,0.45)", textAlign:"center", fontFamily: STEEP.sans }}>
+      <div style={{ fontSize:18, fontWeight:600, color:"#fff", letterSpacing:"-0.01em" }}>
+        This clip didn’t load
+      </div>
+      <div style={{ fontSize:15, lineHeight:1.4, color:"rgba(255,255,255,0.75)", maxWidth:280 }}>
+        Check your connection and try again{onNext ? ", or skip to the next play." : "."}
+      </div>
+      <div style={{ display:"flex", gap:10, marginTop:6 }}>
+        <button type="button" data-testid="clip-retry" onClick={e => { e.stopPropagation(); haptic("light"); onRetry(); }}
+          style={{ minHeight:46, padding:"0 22px", borderRadius:999, border:"none",
+            background: STEEP.field, color:"#fff", fontSize:16, fontWeight:600, cursor:"pointer",
+            fontFamily: STEEP.sans }}>Try again</button>
+        {onNext && (
+          <button type="button" data-testid="clip-next" onClick={e => { e.stopPropagation(); haptic("selection"); onNext(); }}
+            style={{ minHeight:46, padding:"0 22px", borderRadius:999,
+              border:"1px solid rgba(255,255,255,0.28)", background:"rgba(255,255,255,0.12)",
+              color:"#fff", fontSize:16, fontWeight:600, cursor:"pointer", fontFamily: STEEP.sans }}>
+            Next clip</button>
+        )}
+      </div>
+      <a href={sourceUrl} target="_blank" rel="noopener noreferrer"
+        onClick={e => { e.preventDefault(); e.stopPropagation(); openExternal(sourceUrl); }}
+        style={{ marginTop:4, fontSize:14, fontWeight:500, color:"rgba(255,255,255,0.7)",
+          textDecoration:"underline", textUnderlineOffset:3 }}>
+        {platformOpenLabel(platform)}
+      </a>
+    </div>
   );
 }
 
@@ -1609,9 +1871,14 @@ function FeedCard({ play, isActive, warm = false }:
   }
 
   const userVideo = (play as FeedPlay).videoStoragePath;
-  const streamSrc = useTwitterAutoplay(play as FeedPlay, isActive, warm);
+  const [attempt, setAttempt] = useState(0);
+  const streamSrc = useTwitterAutoplay(play as FeedPlay, isActive, warm, attempt);
   const [playbackSrc, setPlaybackSrc] = useState<string | null>(null);
   const [videoReady, setVideoReady] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [tapToPlay, setTapToPlay] = useState(false);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
   const baseSrc = userVideo || streamSrc;
   const autoplaySrc = playbackSrc || baseSrc;
   const embedUrl = !autoplaySrc ? officialEmbedUrl(play as FeedPlay) : null;
@@ -1625,6 +1892,8 @@ function FeedCard({ play, isActive, warm = false }:
     setPlaybackSrc(null);
     setVideoReady(false);
     setEmbedFailed(false);
+    setLoadFailed(false);
+    setTapToPlay(false);
     setPoster((play as FeedPlay).thumbnailUrl ?? null);
   }, [play.id]);
 
@@ -1650,8 +1919,26 @@ function FeedCard({ play, isActive, warm = false }:
       setPlaybackSrc(raw);
       return;
     }
-    skipClip();
+    // On screen: say so and offer Try again / Next. Not yet reached: drop it.
+    if (isActiveRef.current) setLoadFailed(true);
+    else skipClip();
   };
+  const retryClip = () => {
+    forgetTwitterStream(play.sourceUrl);
+    setPlaybackSrc(null);
+    setVideoReady(false);
+    setLoadFailed(false);
+    setAttempt(a => a + 1);
+  };
+  const nextClip = () => window.dispatchEvent(new CustomEvent("pb-feed-next", { detail: play.id }));
+  const hold = useHoldForSpeed(videoRef, isActive && !!autoplaySrc && videoReady && !paused && !loadFailed);
+
+  // X said there is no playable video (deleted / private): move on now
+  // instead of spinning first.
+  useEffect(() => {
+    if (isActive && streamSrc === "" && !userVideo && !hasEmbed) skipClip();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, streamSrc, userVideo, hasEmbed]);
 
   useEffect(() => {
     if (!isActive || autoplaySrc || hasEmbed) return;
@@ -1664,11 +1951,15 @@ function FeedCard({ play, isActive, warm = false }:
   // Spinner only while a real <video> is unresolved, or while an IG/FB embed
   // is held invisible in the iOS app. TikTok's player is visible on its own.
   const coverEmbed = hasEmbed && NativeBridge.available && play.platform !== "tiktok";
-  const showWait = isActive && !videoReady && (!hasEmbed || coverEmbed);
+  const showWait = isActive && !videoReady && !loadFailed && !tapToPlay && (!hasEmbed || coverEmbed);
+  const chromeStyle: React.CSSProperties = { opacity: hold.fast ? 0 : 1, transition:"opacity .15s",
+    pointerEvents: hold.fast ? "none" : undefined };
 
   return (
-    <div style={{ width:"100%", height:"100%", position:"relative",
+    <div ref={hold.rootRef} data-testid={isActive ? "feed-card-active" : undefined}
+      style={{ width:"100%", height:"100%", position:"relative",
       overflow:"hidden", background:"#0d0d0f" }}
+      {...hold.holdHandlers}
       onClick={autoplaySrc ? handleTap : undefined}>
 
       <PlayMediaBackdrop play={{ ...(play as FeedPlay), thumbnailUrl: poster || (play as FeedPlay).thumbnailUrl }} />
@@ -1676,15 +1967,25 @@ function FeedCard({ play, isActive, warm = false }:
       {/* Muted looping autoplay — X stream or coach-owned upload */}
       {autoplaySrc && (
         <NativeClipVideo
+          key={attempt}
           src={autoplaySrc}
           isActive={isActive}
           paused={paused}
           videoRef={videoRef}
           warm={warm}
+          rate={hold.fast ? 2 : 1}
           onPlaying={() => setVideoReady(true)}
+          onBlocked={setTapToPlay}
           onFailed={handleVideoFailed}
         />
       )}
+
+      {isActive && loadFailed && (
+        <ClipLoadFailed onRetry={retryClip} onNext={nextClip}
+          sourceUrl={play.sourceUrl} platform={play.platform} />
+      )}
+
+      <SpeedPill show={hold.fast} />
 
       {/* TikTok / IG / FB — official embed. Dead embeds are removed, not left black. */}
       {!autoplaySrc && embedUrl && !embedFailed && (
@@ -1733,7 +2034,7 @@ function FeedCard({ play, isActive, warm = false }:
 
       {/* Right-side action stack */}
       <div style={{ position:"absolute", right:14, bottom:210, display:"flex",
-        flexDirection:"column", alignItems:"center", gap:22, zIndex:4 }}>
+        flexDirection:"column", alignItems:"center", gap:22, zIndex:4, ...chromeStyle }}>
 
         {/* Like */}
         <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play), play.sourceUrl); }}
@@ -1788,8 +2089,8 @@ function FeedCard({ play, isActive, warm = false }:
       </div>
 
       {/* Bottom gradient + info */}
-      <div onClick={e => e.stopPropagation()}
-        style={{ position:"absolute", bottom:0, left:0, right:0,
+      <div onClick={e => e.stopPropagation()} data-no-hold
+        style={{ ...chromeStyle, position:"absolute", bottom:0, left:0, right:0,
         background:"linear-gradient(transparent, rgba(0,0,0,0.75) 40%, rgba(0,0,0,0.95) 100%)",
         padding:"60px 16px 96px", zIndex: 3 }}>
 
@@ -1916,7 +2217,16 @@ function FeedScreen() {
       });
     };
     window.addEventListener("pb-feed-unavailable", onDead);
-    return () => window.removeEventListener("pb-feed-unavailable", onDead);
+    const onNext = () => {
+      const el = scrollRef.current;
+      if (!el || !el.clientHeight) return;
+      el.scrollTo({ top: (activeIdxRef.current + 1) * el.clientHeight, behavior: "smooth" });
+    };
+    window.addEventListener("pb-feed-next", onNext);
+    return () => {
+      window.removeEventListener("pb-feed-unavailable", onDead);
+      window.removeEventListener("pb-feed-next", onNext);
+    };
   }, []);
 
   const THRESHOLD = 64; // px to trigger refresh
@@ -1971,6 +2281,7 @@ function FeedScreen() {
 
   function onTouchMove(e: React.TouchEvent) {
     if (!pulling.current || refreshing) return;
+    if (e.nativeEvent.defaultPrevented) { pulling.current = false; return; } // 2x hold
     const el = scrollRef.current;
     if (!el || el.scrollTop > 0) { pulling.current = false; return; }
     const dy = e.touches[0].clientY - touchStart.current;
@@ -3690,9 +4001,19 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
   const [embedFailed, setEmbedFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [playbackSrc, setPlaybackSrc] = useState<string | null>(null);
-  const streamSrc = useTwitterAutoplay(play, isActive, warm);
+  const [attempt, setAttempt] = useState(0);
+  const [videoReady, setVideoReady] = useState(false);
+  const streamSrc = useTwitterAutoplay(play, isActive, warm, attempt);
   const baseSrc = play.videoStoragePath || streamSrc;
   const autoplaySrc = !videoFailed ? (playbackSrc || baseSrc) : null;
+  const hold = useHoldForSpeed(videoRef, isActive && !!autoplaySrc && videoReady && !paused);
+  const retryClip = () => {
+    forgetTwitterStream(play.sourceUrl);
+    setPlaybackSrc(null);
+    setVideoReady(false);
+    setVideoFailed(false);
+    setAttempt(a => a + 1);
+  };
   const embedUrl = !autoplaySrc ? officialEmbedUrl(play) : null;
   const hasEmbed = Boolean(embedUrl) && !embedFailed;
   const handleVideoFailed = () => {
@@ -3709,16 +4030,20 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
   const parent = cat?.parentId ? CATEGORIES.find(c => c.id === cat.parentId) : null;
 
   return (
-    <div style={{ position:"relative", width:"100%", height:"100%",
+    <div ref={hold.rootRef} style={{ position:"relative", width:"100%", height:"100%",
       background:"#000", overflow:"hidden" }}
+      {...hold.holdHandlers}
       onClick={() => { if (autoplaySrc) onTogglePause(); }}>
 
       <PlayMediaBackdrop play={play} />
       {autoplaySrc && (
-        <NativeClipVideo src={autoplaySrc} isActive={isActive}
+        <NativeClipVideo key={attempt} src={autoplaySrc} isActive={isActive}
           paused={paused} videoRef={videoRef} warm={warm}
+          rate={hold.fast ? 2 : 1}
+          onPlaying={() => setVideoReady(true)}
           onFailed={handleVideoFailed} />
       )}
+      <SpeedPill show={hold.fast} bottom="calc(118px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" />
       {!autoplaySrc && embedUrl && !embedFailed && (
         <OfficialEmbedPlayer
           embedUrl={embedUrl}
@@ -3726,7 +4051,10 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
           onUnavailable={() => setEmbedFailed(true)}
         />
       )}
-      {isActive && !autoplaySrc && !hasEmbed && (
+      {isActive && videoFailed && (
+        <ClipLoadFailed onRetry={retryClip} sourceUrl={play.sourceUrl} platform={play.platform} />
+      )}
+      {isActive && !videoFailed && !autoplaySrc && !hasEmbed && !(play.platform === "twitter" && streamSrc === null) && (
         <div style={{ position:"absolute", inset:0, display:"flex",
           flexDirection:"column", gap:12, alignItems:"center", justifyContent:"center",
           zIndex: 2, padding: 24 }}>
