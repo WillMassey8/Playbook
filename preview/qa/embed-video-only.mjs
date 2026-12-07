@@ -7,7 +7,7 @@
 import { webkit, devices } from "playwright";
 import fs from "node:fs";
 const BASE = process.env.PB_WEB_URL ?? "http://127.0.0.1:5200/";
-const EMBED_JS = fs.readFileSync(process.env.EMBED_JS ?? "/workspace/feed-playback/shell-patch/embed-autoplay.js", "utf8");
+const EMBED_JS = fs.readFileSync(process.env.EMBED_JS ?? new URL("./fixtures/embed-autoplay.js", import.meta.url).pathname, "utf8");
 const SHOTS = process.env.SHOTS_DIR; const TAG = process.env.TAG ?? "after";
 const KICK = process.env.NO_KICK ? false : true;
 let failures = 0;
