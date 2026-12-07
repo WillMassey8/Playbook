@@ -11,7 +11,7 @@ const noop = () => {};
 createRoot(document.getElementById("root")!).render(
   <div style={{ position: "fixed", inset: 0, background: "#0B2414" }}>
     <img src={feedBg} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }} />
-    <LimitPaywallSheet used={5} limit={5} initialPlan={plan}
+    <LimitPaywallSheet initialPlan={plan}
       onSubscribe={noop} onKeepBrowsing={noop} onRestore={noop} onTerms={noop} onPrivacy={noop} />
   </div>,
 );
