@@ -21,7 +21,9 @@ import {
   readStoredSessionJson,
   rehydrateAuthStorageFromBackup,
 } from "./lib/session";
-import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo } from "./lib/nativeBridge";
+import LimitPaywallSheet from "./LimitPaywallSheet";
+import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
+import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 
 /** Hosted on the same Vercel origin the WebView loads — required for App Store Connect. */
 /** Same-origin on Vercel preview/prod; absolute fallback for App Store / odd hosts. */
@@ -50,9 +52,11 @@ function readIsPro(): boolean {
   try { return localStorage.getItem("playbook.isPro") === "1"; } catch { return false; }
 }
 
-// ─── Free tier gate: 5 saves, then the upgrade paywall ───────────────────────
-const FREE_SAVE_LIMIT = 5;
-const SaveGateCtx = createContext<{ tryConsumeSave: () => boolean; isPro?: boolean; savedCount?: number; openUpgrade?: () => void }>({ tryConsumeSave: () => true });
+// ─── Free tier gate: 5 free actions (saves + shares), then the paywall ───────
+// Counted server-side (lib/freeLimit.ts). After the limit the feed stays
+// browsable; only saving is blocked (sharing, liking and watching still work).
+const FREE_SAVE_LIMIT = FREE_ACTION_LIMIT;
+const SaveGateCtx = createContext<{ tryConsumeSave: () => boolean; isPro?: boolean; savedCount?: number; openUpgrade?: () => void; showLimitPaywall?: () => void }>({ tryConsumeSave: () => true });
 function useSaveGate() { return useContext(SaveGateCtx); }
 
 function UpgradeSheet({ onClose }: { onClose: () => void }) {
@@ -90,7 +94,7 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
         borderRadius:"24px 24px 0 0", maxHeight:"92vh", overflowY:"auto",
         padding:"22px 20px calc(22px + env(safe-area-inset-bottom))", fontFamily:STEEP.sans }}>
         <div style={{ fontFamily:STEEP.serif, fontSize:24, color:STEEP.ink, marginBottom:6 }}>
-          {savedCount >= FREE_SAVE_LIMIT ? `You've used your ${FREE_SAVE_LIMIT} free saves` : "Unlock unlimited saves"}
+          {savedCount >= FREE_SAVE_LIMIT ? `You've used your ${FREE_SAVE_LIMIT} free saves or shares` : "Unlock unlimited saves"}
         </div>
         <div style={{ fontSize:14, color:STEEP.graphite, marginBottom:16 }}>
           Keep scrolling the feed for free. Upgrade to save unlimited plays to your playbook.
@@ -115,6 +119,45 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The paywall shown when the free limit (5 saves or shares) is used up.
+ * Single entry point: everything calls showLimitPaywall() from the save gate,
+ * which renders this. Design: LimitPaywallSheet (approved by Will Dec 6).
+ */
+function LimitPaywall({ onClose }: { onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    const onResult = (e: Event) => {
+      setBusy(false);
+      const d = (e as CustomEvent<{ success?: boolean; plan?: string }>).detail;
+      if (d?.success) onClose();
+      else if (d?.plan === "restore") toast("No active subscription found for this Apple ID");
+    };
+    window.addEventListener("pb-purchase-result", onResult as EventListener);
+    return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
+  }, [onClose, toast]);
+  return (
+    <LimitPaywallSheet
+      annualPrice={nativePrice("annual", "$49.99")}
+      weeklyPrice={nativePrice("weekly", "$4.99")}
+      busy={busy}
+      onSubscribe={(plan) => {
+        if (!NativeBridge.available) { toast("Subscribe from the PlaySave iPhone app"); return; }
+        setBusy(true);
+        NativeBridge.purchase(plan);
+      }}
+      onKeepBrowsing={onClose}
+      onRestore={() => {
+        if (!NativeBridge.available) { toast("Restore purchases from the iPhone app"); return; }
+        toast("Checking the App Store…");
+        NativeBridge.restore();
+      }}
+      onTerms={() => openExternal(LEGAL_URLS.terms)}
+      onPrivacy={() => openExternal(LEGAL_URLS.privacy)} />
   );
 }
 
@@ -1297,6 +1340,7 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   async function copyLink() {
     const ok = await copyText(shareUrl);
     if (!ok) { toast("Couldn't copy the link"); return; }
+    void recordFreeShare(shareUrl);
     setCopied(true);
     setTimeout(() => { setCopied(false); onClose(); }, 1200);
   }
@@ -1306,17 +1350,18 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   async function shareVia() {
     const r = await shareNative(shareUrl, play.title);
     if (r === "cancelled") return;
-    if (r === "shared") { onClose(); return; }
+    if (r === "shared") { void recordFreeShare(shareUrl); onClose(); return; }
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({ title: play.title, url: shareUrl });
+        void recordFreeShare(shareUrl);
         onClose();
         return;
       } catch (e) {
         if ((e as DOMException)?.name === "AbortError") return; // user cancelled
       }
     }
-    if (await copyText(shareUrl)) toast("Link copied — paste it anywhere");
+    if (await copyText(shareUrl)) { void recordFreeShare(shareUrl); toast("Link copied — paste it anywhere"); }
     else toast("Couldn't share this clip");
     onClose();
   }
@@ -1504,6 +1549,7 @@ function FeedCard({ play, isActive, warm = false }:
       onPick: async (_p, cat) => {
         if (!gateSave()) return { ok: false };
         const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, cat.name);
+        if (remote.limitReached) return { ok: false };
         if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
         const created = { ...makeCategorizedPlay(play.sourceUrl, cat.id, cat.name), title: play.title };
         addLibraryPlay(created);
@@ -1707,7 +1753,7 @@ function FeedCard({ play, isActive, warm = false }:
         </button>
 
         {/* Share */}
-        <button onClick={e => { e.stopPropagation(); trackSignal(play.id, "share"); haptic("light"); setShowShareSheet(true); }}
+        <button data-testid="feed-share" onClick={e => { e.stopPropagation(); trackSignal(play.id, "share"); haptic("light"); setShowShareSheet(true); }}
           style={{ background:"none", border:"none", cursor:"pointer",
             display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
           <div style={{ width:42, height:42, borderRadius:"50%",
@@ -4285,6 +4331,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
         const play: UserPlayItem = { ...makeCategorizedPlay(sourceUrl, cat.id, cat.name),
           title: (title.trim() || `${cat.name} clip`).slice(0, 120) };
         const remote = await ingestPlayToAccount(sourceUrl, null, play.title, cat.name);
+        if (remote.limitReached) return { ok: false };
         if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
         onImported(play);
         return { ok: true, undo: () => window.dispatchEvent(new CustomEvent("pb-remove-play", { detail: { id: play.id } })) };
@@ -4374,6 +4421,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
     setImportErr(null);
     try {
       const remote = await ingestPlayToAccount(sourceUrl, null, play.title, catName);
+      if (remote.limitReached) { onClose(); return; }
       if (!remote.ok && remote.error !== "Not signed in") {
         setImportErr(saveErrorMessage(remote.error));
         return;
@@ -4620,7 +4668,7 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
                   <div style={{ fontSize:15, color:T.text }}>{isPro ? "Unlimited" : "Free"}</div>
                   <div style={{ fontSize:11, color:T.textSec, marginTop:2 }}>
                     {isPro ? "Unlimited playbook saves"
-                      : `${Math.min(savedCount, FREE_SAVE_LIMIT)} of ${FREE_SAVE_LIMIT} free saves used`}
+                      : `${Math.min(savedCount, FREE_SAVE_LIMIT)} of ${FREE_SAVE_LIMIT} free saves or shares used`}
                   </div>
                 </div>
                 {isPro ? (
@@ -5266,6 +5314,7 @@ type ShareableCardPlay = {
   categoryId?: string;
   thumbnail?: string;
   views?: number;
+  sourceUrl?: string;
 };
 
 function ShareCardModal({ play, onClose }: {
@@ -5449,6 +5498,7 @@ function ShareCardModal({ play, onClose }: {
           title: "PlaySave",
           text: `${play.title} — via PlaySave`,
         });
+        void recordFreeShare(play.sourceUrl ?? "");
         setFeedback("Shared!");
         setTimeout(close, 900);
       } else {
@@ -5461,6 +5511,7 @@ function ShareCardModal({ play, onClose }: {
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+        void recordFreeShare(play.sourceUrl ?? "");
         setFeedback("Saved to downloads");
         setTimeout(close, 1400);
       }
@@ -5485,6 +5536,7 @@ function ShareCardModal({ play, onClose }: {
         await nav.clipboard.write([
           new ClipboardItem({ "image/png": blob }),
         ]);
+        void recordFreeShare(play.sourceUrl ?? "");
         setFeedback("Copied!");
         setTimeout(close, 900);
       } else {
@@ -6285,7 +6337,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
                     onClick={() => setAnswers(a => ({ ...a, plan:"free" }))}
                     name="Free"
                     price="$0"
-                    sublabel="Save up to 5 plays · browse the full feed"
+                    sublabel="5 free saves or shares · browse the full feed"
                   />
                 </>
               )}
@@ -7182,16 +7234,86 @@ export default function App() {
   const [isPro, setIsPro] = useState<boolean>(readIsPro);
   const [showUpgrade, setShowUpgrade] = useState(false);
   useEffect(() => {
-    const onEnt = (e: Event) => setIsPro(!!(e as CustomEvent).detail?.isPro);
+    const onEnt = (e: Event) => {
+      const pro = !!(e as CustomEvent).detail?.isPro;
+      setIsPro(pro);
+      // Start the server sync right away (not after re-render) so a save made a
+      // moment after Restore/purchase already waits for it.
+      if (NativeBridge.available) void syncEntitlement(pro);
+    };
     window.addEventListener("pb-entitlement", onEnt as EventListener);
     return () => window.removeEventListener("pb-entitlement", onEnt as EventListener);
   }, []);
-  const savedCount = userPlays.filter(p => !isInboxPlay(p)).length;
+  // Server-side usage (saves + shares). Local playbook size is a floor so the
+  // gate still works offline / before the first fetch.
+  const [freeUsage, setFreeUsage] = useState<FreeUsage | null>(null);
+  const [showLimit, setShowLimit] = useState(false);
+  const localSaved = userPlays.filter(p => !isInboxPlay(p)).length;
+  const usage = authed || skipAuth ? freeUsage : null;
+  const savedCount = Math.max(usage?.used ?? 0, localSaved);
+  // In the iOS app StoreKit decides; on the plain website trust the mirrored flag.
+  const effectivePro = isPro || (!NativeBridge.available && !!usage?.is_pro);
+  const effectiveProRef = useRef(effectivePro);
+  useEffect(() => { effectiveProRef.current = effectivePro; }, [effectivePro]);
+  const limitNagged = useRef<Set<string>>(new Set());
+  const showLimitPaywall = () => {
+    if (effectiveProRef.current) return;
+    setShowLimit(true);
+  };
   const tryConsumeSave = () => {
-    if (isPro || savedCount < FREE_SAVE_LIMIT) return true;
-    setShowUpgrade(true);
+    if (effectivePro || savedCount < FREE_SAVE_LIMIT) return true;
+    showLimitPaywall();
     return false;
   };
+  useEffect(() => {
+    // (?skip=1 is the dev-only preview bypass; QA uses it with a stubbed server.)
+    if (!authed && !skipAuth) return;
+    void fetchFreeUsage();
+  }, [authed, skipAuth]);
+  // Mirror StoreKit (iOS shell) to the server; Restore → is_pro → saves unblock.
+  useEffect(() => {
+    if ((!authed && !skipAuth) || !NativeBridge.available) return;
+    void syncEntitlement(isPro);
+  }, [authed, skipAuth, isPro]);
+  // Tell the iOS shell (build 12+) so the Share Extension can say "open
+  // PlaySave to upgrade" instead of "Saved" once the free limit is used up.
+  const limitBlocked = (authed || skipAuth) && !effectivePro && savedCount >= FREE_SAVE_LIMIT;
+  useEffect(() => {
+    if (!shellCan("freeLimit")) return;
+    NativeBridge.post({ type: "freeLimit", blocked: limitBlocked, used: savedCount, limit: FREE_SAVE_LIMIT });
+  }, [limitBlocked, savedCount]);
+  useEffect(() => {
+    const onUsage = (e: Event) => {
+      const next = (e as CustomEvent<FreeUsage>).detail;
+      if (!next) return;
+      setFreeUsage(prev => {
+        // The action that used up the last free one → show the paywall once.
+        const crossed = prev && prev.used < next.limit && next.used >= next.limit;
+        if (crossed && !(effectiveProRef.current || next.is_pro)) window.setTimeout(showLimitPaywall, 1300);
+        return next;
+      });
+    };
+    const onSaved = () => { void fetchFreeUsage(); };
+    const onLimit = (e: Event) => {
+      const d = (e as CustomEvent<{ source?: string; url?: string }>).detail;
+      // Queued share-extension clips retry on every foreground: show the
+      // paywall once per clip per session, not every time the app comes back.
+      if (d?.source === "pending-share" && d.url) {
+        if (limitNagged.current.has(d.url)) return;
+        limitNagged.current.add(d.url);
+      }
+      showLimitPaywall();
+      void fetchFreeUsage();
+    };
+    window.addEventListener(FREE_USAGE_EVENT, onUsage as EventListener);
+    window.addEventListener(FREE_SAVED_EVENT, onSaved);
+    window.addEventListener(FREE_LIMIT_EVENT, onLimit as EventListener);
+    return () => {
+      window.removeEventListener(FREE_USAGE_EVENT, onUsage as EventListener);
+      window.removeEventListener(FREE_SAVED_EVENT, onSaved);
+      window.removeEventListener(FREE_LIMIT_EVENT, onLimit as EventListener);
+    };
+  }, []);
 
   // ── Shared feed: clips every coach has saved (feed_plays RPC) ──────────────
   const [globalFeed, setGlobalFeed] = useState<UserPlayItem[]>([]);
@@ -7214,7 +7336,7 @@ export default function App() {
     } as UserPlayItem)));
   };
   useEffect(() => {
-    if (!authed || skipAuth) return;
+    if (!authed && !skipAuth) return; // ?skip=1 (dev-only QA bypass) loads it too
     void loadFeed();
     const onRefresh = () => { void loadFeed(); };
     window.addEventListener("pb-feed-refresh", onRefresh);
@@ -7290,8 +7412,15 @@ export default function App() {
         // Save to the coach's account right away (shows in shared feed);
         // categorization below updates the same row.
         const res = await ingestPlayToAccount(it.url, null,
-          categorized ? null : "New shared clip", categorized ? it.categoryName ?? null : null);
-        if (!res.ok) { ingestedShares.current.delete(it.url); continue; }
+          categorized ? null : "New shared clip", categorized ? it.categoryName ?? null : null,
+          { source: "pending-share" });
+        if (!res.ok) {
+          // Over the free limit: leave it queued in the App Group so it lands
+          // after they upgrade; the limit paywall was already requested.
+          ingestedShares.current.delete(it.url);
+          if (res.limitReached) break;
+          continue;
+        }
         if (categorized) {
           addPlay(makeCategorizedPlay(it.url, it.categoryId!, it.categoryName));
         } else {
@@ -7559,7 +7688,7 @@ export default function App() {
   function navigate(s: Screen) { setScreen(s); }
 
   // One sheet at a time (HIG): the paywall replaces the picker.
-  useEffect(() => { if (showUpgrade) setPickerReq(null); }, [showUpgrade]);
+  useEffect(() => { if (showUpgrade || showLimit) setPickerReq(null); }, [showUpgrade, showLimit]);
   useEffect(() => {
     const openIntake = () => setIntakeQueue(USER_PLAYS.filter(isInboxPlay));
     const openImport = () => setDeepImportUrl("");
@@ -7578,6 +7707,7 @@ export default function App() {
   const fileIntake = async (p: UserPlayItem, cat: Cat): Promise<PickResult> => {
     if (!tryConsumeSave()) { setIntakeQueue([]); return { ok: false }; }
     const remote = await ingestPlayToAccount(p.sourceUrl, null, `${cat.name} clip`, cat.name);
+    if (remote.limitReached) { setIntakeQueue([]); return { ok: false }; }
     if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
     USER_PLAYS = USER_PLAYS.map(x => x.id === p.id
       ? { ...x, categoryId: cat.id, savedAt: cat.name, title: `${cat.name} clip` } : x);
@@ -7674,7 +7804,7 @@ export default function App() {
       affinity, track: trackSignal, rerankFeed, topCategories, suggestSimilarPlays
     }}>
     <PlaysCtx.Provider value={{ plays: allPlaysList, addPlay, removePlay, movePlay, restorePlay, feed: feedList }}>
-    <SaveGateCtx.Provider value={{ tryConsumeSave, isPro, savedCount, openUpgrade: () => setShowUpgrade(true) }}>
+    <SaveGateCtx.Provider value={{ tryConsumeSave, isPro: effectivePro, savedCount, openUpgrade: () => setShowUpgrade(true), showLimitPaywall }}>
     <PickerCtx.Provider value={{ openPicker: (r: PickerRequest) => setPickerReq(r) }}>
     <ToastProvider>
     <IPhoneSimulator lightStatusBar={lightStatusBar}>
@@ -7765,7 +7895,7 @@ export default function App() {
           }
         </div>
       </PhoneFrame>
-      {activeIntake && !showUpgrade && (
+      {activeIntake && !showUpgrade && !(showLimit && !effectivePro) && (
         <FilePlaySheet
           req={{
             mode: "intake",
@@ -7777,7 +7907,7 @@ export default function App() {
           onClose={() => {}}
         />
       )}
-      {pickerReq && !showUpgrade && (
+      {pickerReq && !showUpgrade && !(showLimit && !effectivePro) && (
         <FilePlaySheet req={pickerReq} onClose={() => setPickerReq(null)} />
       )}
     </IPhoneSimulator>
@@ -7789,7 +7919,8 @@ export default function App() {
       />
     )}
 
-    {showUpgrade && <UpgradeSheet onClose={() => setShowUpgrade(false)} />}
+    {showUpgrade && !showLimit && <UpgradeSheet onClose={() => setShowUpgrade(false)} />}
+    {showLimit && !effectivePro && <LimitPaywall onClose={() => setShowLimit(false)} />}
     </ToastProvider>
     </PickerCtx.Provider>
     </SaveGateCtx.Provider>

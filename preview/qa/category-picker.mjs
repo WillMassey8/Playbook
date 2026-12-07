@@ -205,7 +205,7 @@ await test("6th save shows the free-plan paywall, never $0.96", async () => {
   await row(s.page, "20").click();
   await s.page.waitForTimeout(1200);
   const b = await bodyOf(s.page);
-  expect(/5 free saves|Get Unlimited|Unlimited/i.test(b), "paywall not shown: " + b.slice(0, 200));
+  expect(/free limit|5 free saves|Get Unlimited|Unlimited/i.test(b), "paywall not shown: " + b.slice(0, 200));
   expect(!/0\.96/.test(b), "paywall shows $0.96");
   expect(/4\.99/.test(b), "paywall missing $4.99");
   const p = (await userPlays(s.page)).find(x => x.sourceUrl === U1);

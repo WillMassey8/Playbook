@@ -373,6 +373,26 @@ Deno.serve(async (req) => {
       }
       play = updated;
     } else {
+      // Free tier: 5 free actions (saves + shares). A NEW play is a save; the
+      // server is the source of truth so a reinstall can't reset it.
+      const { data: gate, error: gateError } = await admin.rpc("consume_free_save", {
+        p_user: userId,
+        p_item_key: normalizedUrl,
+      });
+      if (gateError) throw gateError;
+      const usage = gate as { allowed?: boolean; used?: number; limit?: number } | null;
+      if (usage && usage.allowed === false) {
+        return new Response(
+          JSON.stringify({
+            error: "free_limit_reached",
+            code: "free_limit_reached",
+            message: "You've used your free saves and shares. Open PlaySave to upgrade.",
+            used: usage.used,
+            limit: usage.limit,
+          }),
+          { status: 402, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
       const { data: inserted, error: insertError } = await admin
         .from("plays")
         .insert({
