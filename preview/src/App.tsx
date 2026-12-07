@@ -1001,15 +1001,20 @@ function OfficialEmbedPlayer({
   isActive,
   warm = false,
   onUnavailable,
+  onPlaying,
 }: {
   embedUrl: string;
   isActive: boolean;
   warm?: boolean;
   onUnavailable?: () => void;
+  /** The platform's own video started: callers drop their loading spinner. */
+  onPlaying?: () => void;
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
+  const playingRef = useRef(onPlaying);
+  playingRef.current = onPlaying;
   const isTikTok = /tiktok\.com\/player\//.test(embedUrl);
   // IG / FB frames are NEVER shown until they report that their own <video>
   // is playing (the app's injected script then hides every piece of platform
@@ -1024,6 +1029,7 @@ function OfficialEmbedPlayer({
     setEmbedPlaying(false);
     setEmbedReady(false);
   }, [embedUrl]);
+  useEffect(() => { if (embedPlaying) playingRef.current?.(); }, [embedPlaying]);
   useEffect(() => {
     if (isTikTok) return;
     const onMsg = (e: MessageEvent) => {
@@ -2063,6 +2069,7 @@ function FeedCard({ play, isActive, warm = false }:
           embedUrl={embedUrl}
           isActive={isActive}
           warm={warm}
+          onPlaying={() => setVideoReady(true)}
           onUnavailable={() => {
             setEmbedFailed(true);
             skipClip();
