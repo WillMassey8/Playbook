@@ -247,3 +247,20 @@ What changed in the shell:
   the page offset is reset to 0 when the keyboard hides, so the layout is never left shifted up.
 
 Matching web changes: PR #13 and #14 (`preview/qa/native-feel.mjs`).
+
+## Build 12 — free limit (5 saves or shares)
+
+Web half: PR "Free limit: 5 free saves or shares" (feat/free-actions-limit).
+
+- `ContentView.swift`: bridge message `{ type: "freeLimit", blocked, used, limit }`
+  writes `freeLimit.json` to the App Group (`group.com.wymas.Playbook`).
+- `PlaySaveNativeFeel.swift`: adds the `freeLimit` capability to `window.__pbShell.caps`
+  so the web only posts it to builds that handle it.
+- `ShareExtension/ShareViewController.swift` (the shipped `PlaySave` extension target,
+  now tracked here): when `freeLimit.json` says blocked it still queues the clip but
+  shows "Free saves used up — You've used your 5 free saves or shares. Open PlaySave to
+  upgrade — this clip will be waiting." with "Open PlaySave to Upgrade" / "Done".
+  Opening the app shows the limit paywall; the queued clip lands after upgrading.
+
+Server-side enforcement (ingest-shared-url 402) works for every build; build 12 only
+changes what the extension says.

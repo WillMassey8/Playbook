@@ -64,7 +64,7 @@ enum PlaySaveHaptics {
 /// Injected at document start so the web app knows which native features this
 /// build has (older builds have no __pbShell and the web keeps its fallbacks).
 enum PlaySaveShellInfo {
-    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm"]
+    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit"]
     static var userScript: WKUserScript {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""

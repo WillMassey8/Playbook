@@ -347,6 +347,19 @@ struct WebView: UIViewRepresentable {
                     webView?.scrollView.backgroundColor = c
                     PlaySaveShellState.shared.pageColor = Color(uiColor: c)
                 }
+            case "freeLimit":
+                // Free limit (5 saves or shares) for the Share Extension, which
+                // can't reach the web app: it reads this from the App Group.
+                let state: [String: Any] = [
+                    "blocked": body["blocked"] as? Bool ?? false,
+                    "used": body["used"] as? Int ?? 0,
+                    "limit": body["limit"] as? Int ?? 5,
+                ]
+                if let dir = FileManager.default.containerURL(
+                        forSecurityApplicationGroupIdentifier: ShareInbox.appGroupID),
+                   let data = try? JSONSerialization.data(withJSONObject: state) {
+                    try? data.write(to: dir.appendingPathComponent("freeLimit.json"), options: .atomic)
+                }
             case "persistSession":
                 let session = body["session"] as? String
                 let hasSignedIn = body["hasSignedIn"] as? Bool ?? false
