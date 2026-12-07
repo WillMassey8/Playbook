@@ -1390,8 +1390,11 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
     },
   ];
 
-  return (
-    <>
+  // Rendered into the sheet host (above the tab bar) — inside the feed card the
+  // floating tab bar covered the Cancel button.
+  const host = typeof document !== "undefined" ? document.getElementById("pb-sheet-host") : null;
+  const node = (
+    <div data-testid="clip-share-sheet" style={{ position:"absolute", inset:0, pointerEvents:"auto", zIndex:1 }}>
       {/* Dim overlay */}
       <div onClick={onClose} style={{ position:"absolute", inset:0,
         background: isDark ? "rgba(0,0,0,0.55)" : "rgba(23,25,28,0.35)", zIndex:10 }} />
@@ -1404,7 +1407,7 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
           ? "0 -4px 32px rgba(0,0,0,0.55)"
           : "0 -2px 24px rgba(23,25,28,0.10), 0 -1px 0 rgba(0,0,0,0.05)",
         fontFamily: STEEP.sans,
-        paddingBottom: 32 }}>
+        paddingBottom: "calc(16px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }}>
 
         {/* Drag handle */}
         <div style={{ display:"flex", justifyContent:"center", padding:"10px 0 6px" }}>
@@ -1471,8 +1474,9 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
           onClose={() => { setShareCardOpen(false); onClose(); }}
         />
       )}
-    </>
+    </div>
   );
+  return host ? createPortal(node, host) : node;
 }
 
 // ─── Single full-screen feed card ─────────────────────────────────────────────
@@ -3708,7 +3712,15 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
         <div style={{ fontSize:17, fontWeight:600, color:"#fff",
           letterSpacing:"-0.02em", marginBottom:8 }}>{play.title}</div>
         <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-          <PlatformBadge platform={play.platform} />
+          {/* Looked like a link but did nothing; now opens the original post. */}
+          {play.sourceUrl ? (
+            <button type="button" data-testid="clip-source" aria-label={platformOpenLabel(play.platform)}
+              onClick={() => { haptic("selection"); openExternal(play.sourceUrl); }}
+              style={{ pointerEvents:"auto", border:"none", background:"none", padding:"10px 6px 10px 0", margin:"-10px 0",
+                cursor:"pointer", display:"flex", alignItems:"center" }}>
+              <PlatformBadge platform={play.platform} />
+            </button>
+          ) : <PlatformBadge platform={play.platform} />}
           <span style={{ fontSize:11, color:"rgba(255,255,255,0.4)" }}>
             {play.views.toLocaleString()} views
           </span>
@@ -3863,257 +3875,70 @@ function ClipPlayerScreen({ playId, from, navigate }:
   );
 }
 
-// ─── SHARE EXTENSION PREVIEW ──────────────────────────────────────────────────
-// Shows exactly what a coach sees when they tap Share → Playbook on iOS
+// ─── HOW IT WORKS ─────────────────────────────────────────────────────────────
+// Explains Share → PlaySave → file it (Profile → How It Works).
 
-const SHARE_URL = "https://x.com/CoachDanCasey/status/1980441997854011558";
 
 const PARENT_CATS = CATEGORIES.filter(c => c.parentId === null);
 
-function ShareExtPreview({ navigate }: { navigate:(s:Screen)=>void }) {
+// "How It Works" (Profile). Used to be a fake demo of the old categorize popup
+// whose X dumped you on the Feed; now a real explainer with a way back.
+function HowItWorksScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
   const T = th(isDark);
-
-  const [selectedParent, setSelectedParent] = useState<string|null>(null);
-  const [selectedSub,    setSelectedSub]    = useState<string|null>(null);
-  const [step, setStep] = useState<"pick"|"saving"|"done">("pick");
-
-  const subs = selectedParent ? CATEGORIES.filter(c => c.parentId === selectedParent) : [];
-  const canSave = selectedParent !== null && (subs.length === 0 || selectedSub !== null);
-
-  function handleSave() {
-    if (!canSave) return;
-    setStep("saving");
-    setTimeout(() => setStep("done"), 1200);
-    setTimeout(() => navigate({ id:"feed" }), 2600);
-  }
-
-  const platform = SHARE_URL.includes("x.com") || SHARE_URL.includes("twitter") ? "Twitter / X"
-    : SHARE_URL.includes("instagram") ? "Instagram"
-    : SHARE_URL.includes("tiktok") ? "TikTok"
-    : "Link";
-
-  // Sheet background: white in light, dark surface in dark
-  const sheetBg    = isDark ? "#111114" : STEEP.white;
-  const handleCol  = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.14)";
-  const labelCol   = isDark ? "rgba(255,255,255,0.28)" : STEEP.graphite;
-  const chipInactive = isDark ? "rgba(255,255,255,0.07)" : STEEP.fog;
-  const chipBorderI  = isDark ? "rgba(255,255,255,0.11)" : "rgba(0,0,0,0.08)";
-  const chipTextI    = isDark ? "rgba(255,255,255,0.80)" : STEEP.ash;
-  const saveBtnDis   = isDark ? "rgba(255,255,255,0.07)" : STEEP.fog;
-  const saveBtnDisTx = isDark ? "rgba(255,255,255,0.22)" : STEEP.dove;
-  const sheetShadow  = isDark
-    ? "0 -4px 40px rgba(0,0,0,0.55)"
-    : "0 -2px 24px rgba(23,25,28,0.10), 0 -1px 0 rgba(0,0,0,0.05)";
-
+  const { addPlay } = usePlays();
+  const [importOpen, setImportOpen] = useState(false);
+  const steps: { title: string; body: string }[] = [
+    { title: "Find a play", body: "Open a clip on X, Instagram or TikTok." },
+    { title: "Tap Share, then PlaySave", body: "Don't see PlaySave? Scroll the app row to More and turn PlaySave on — it stays there after that." },
+    { title: "File it", body: "Pick a category (or make one). The clip lands in your Playbook. Skip it and it waits in To file." },
+    { title: "Find it on game day", body: "Search your plays or open a category. Clips play right in PlaySave." },
+  ];
   return (
-    // Simulates Twitter behind the sheet
-    <div style={{ width:"100%", height:"100%", position:"relative", overflow:"hidden",
-      background: T.bg, fontFamily: STEEP.sans }}>
-
-      {/* Background — simulated tweet */}
-      <div style={{ position:"absolute", inset:0,
-        background: isDark
-          ? "linear-gradient(180deg,#15202b 0%,#1a2d3f 100%)"
-          : "linear-gradient(180deg,#e8f0fe 0%,#f0f4ff 100%)",
-        display:"flex", flexDirection:"column" }}>
-        <div style={{ padding:"18px 16px", display:"flex", gap:10, marginTop:20 }}>
-          <div style={{ width:40, height:40, borderRadius:"50%", flexShrink:0,
-            background: isDark ? "#2d4a6e" : STEEP.skyWash }} />
-          <div style={{ flex:1 }}>
-            <div style={{ fontSize:13, fontWeight:600, marginBottom:4,
-              color: isDark ? "rgba(255,255,255,0.9)" : STEEP.ink }}>
-              Coach Dan Casey
-            </div>
-            <div style={{ fontSize:12, lineHeight:1.55, marginBottom:8,
-              color: isDark ? "rgba(255,255,255,0.6)" : STEEP.ash }}>
-              Beautiful bubble screen concept — WR arc blocks, RB catches flat. Perfect for 2nd & medium.
-            </div>
-            <div style={{ borderRadius:10, height:130,
-              background: isDark ? "#0d1a2e" : STEEP.skyWash,
-              border:`1px solid ${isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)"}`,
-              display:"flex", alignItems:"center", justifyContent:"center" }}>
-              <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
-                <circle cx="18" cy="18" r="17"
-                  fill={isDark ? "rgba(255,255,255,0.08)" : "rgba(45,107,228,0.12)"}/>
-                <path d="M14 12l12 6-12 6V12z"
-                  fill={isDark ? "rgba(255,255,255,0.5)" : "rgba(45,107,228,0.6)"}/>
-              </svg>
-            </div>
-          </div>
-        </div>
+    <div data-testid="how-it-works" style={{ display:"flex", flexDirection:"column", height:"100%", background:T.bg, fontFamily:STEEP.sans }}>
+      <div style={{ padding:"calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 8px 0", flexShrink:0 }}>
+        <button type="button" data-testid="nav-back" aria-label="Back to Profile"
+          onClick={() => navigate({ id:"profile" })}
+          style={{ height:44, minWidth:44, padding:"0 8px", border:"none", background:"none", cursor:"pointer",
+            display:"flex", alignItems:"center", gap:6, color:T.text, fontSize:16, fontFamily:STEEP.sans }}>
+          <svg width="9" height="16" viewBox="0 0 8 14" aria-hidden="true"><path d="M7 1L1 7l6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          Profile
+        </button>
       </div>
-
-      {/* Dim overlay */}
-      <div style={{ position:"absolute", inset:0,
-        background: isDark ? "rgba(0,0,0,0.52)" : "rgba(23,25,28,0.28)" }} />
-
-      {/* Sheet */}
-      <div style={{
-        position:"absolute", bottom:0, left:0, right:0,
-        background: sheetBg,
-        borderRadius:"22px 22px 0 0",
-        boxShadow: sheetShadow,
-        maxHeight:"85%", display:"flex", flexDirection:"column",
-      }}>
-        {/* Drag handle */}
-        <div style={{ display:"flex", justifyContent:"center", padding:"10px 0 6px" }}>
-          <div style={{ width:36, height:4, borderRadius:99, background: handleCol }} />
-        </div>
-
-        {/* Header */}
-        <div style={{ display:"flex", alignItems:"flex-start", justifyContent:"space-between",
-          padding:"8px 20px 14px",
-          borderBottom:`1px solid ${T.divider}` }}>
-          <div>
-            <div style={{ fontFamily: STEEP.serif, fontSize:18, fontWeight:500,
-              color: T.text, letterSpacing:"-0.01em", marginBottom:4 }}>
-              Save to Playbook
-            </div>
-            <div style={{ display:"flex", alignItems:"center", gap:5 }}>
-              <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
-                <path d="M1 6C1 3.24 3.24 1 6 1s5 2.24 5 5-2.24 5-5 5S1 8.76 1 6z"
-                  stroke={labelCol} strokeWidth="1.2"/>
-                <path d="M6 3.5v2.8l1.5 1.2" stroke={labelCol}
-                  strokeWidth="1.2" strokeLinecap="round"/>
-              </svg>
-              <span style={{ fontSize:12, color: labelCol, letterSpacing:"0.01em" }}>
-                {platform}
-              </span>
-            </div>
-          </div>
-          <button onClick={() => navigate({ id:"feed" })}
-            style={{ background:"none", border:"none", cursor:"pointer", padding:4,
-              marginTop:2 }}>
-            <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
-              <circle cx="11" cy="11" r="10"
-                fill={isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.06)"}/>
-              <path d="M7.5 7.5l7 7M14.5 7.5l-7 7"
-                stroke={isDark ? "rgba(255,255,255,0.50)" : STEEP.graphite}
-                strokeWidth="1.5" strokeLinecap="round"/>
-            </svg>
-          </button>
-        </div>
-
-        {/* Scrollable content */}
-        <div style={{ flex:1, overflowY:"auto", padding:"20px 20px 8px" }}
-          className="hide-scrollbar">
-
-          {/* ── Saving state ── */}
-          {step === "saving" && (
-            <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
-              justifyContent:"center", padding:"44px 0", gap:14 }}>
-              <div style={{ width:40, height:40, borderRadius:"50%",
-                border:`3px solid ${isDark ? "rgba(93,42,26,0.25)" : STEEP.apricotWash}`,
-                borderTop:`3px solid ${STEEP.rust}`,
-                animation:"spin 0.8s linear infinite" }} />
-              <span style={{ fontSize:15, color: T.textSec }}>Saving clip…</span>
-            </div>
-          )}
-
-          {/* ── Success state ── */}
-          {step === "done" && (
-            <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
-              justifyContent:"center", padding:"44px 0", gap:12 }}>
-              <div style={{ width:56, height:56, borderRadius:"50%",
-                background: isDark ? "rgba(93,42,26,0.18)" : STEEP.apricotWash,
-                display:"flex", alignItems:"center", justifyContent:"center" }}>
-                <svg width="26" height="20" viewBox="0 0 26 20" fill="none">
-                  <path d="M2 10l7.5 7.5L24 2" stroke={STEEP.rust} strokeWidth="2.5"
-                    strokeLinecap="round" strokeLinejoin="round"/>
-                </svg>
+      <div className="hide-scrollbar" style={{ flex:1, overflowY:"auto", padding:"2px 20px 48px" }}>
+        <h1 style={{ margin:"0 0 6px", fontSize:30, fontWeight:400, color:T.text, fontFamily:STEEP.serif,
+          letterSpacing:"-0.03em", lineHeight:1.1 }}>How It Works</h1>
+        <p style={{ margin:"0 0 18px", fontSize:15, lineHeight:1.45, color:T.textSec }}>
+          Save plays from your feeds into PlaySave in two taps.
+        </p>
+        <ol style={{ listStyle:"none", margin:0, padding:0, background:T.card, borderRadius:16,
+          boxShadow:T.cardShadow, border:`1px solid ${T.cardBorder}` }}>
+          {steps.map((s, i) => (
+            <li key={s.title} style={{ display:"flex", gap:14, padding:"14px 16px",
+              borderBottom: i < steps.length - 1 ? `1px solid ${T.divider}` : "none" }}>
+              <div aria-hidden="true" style={{ width:28, height:28, borderRadius:14, flexShrink:0, background:T.accent,
+                color:T.accentFg, display:"flex", alignItems:"center", justifyContent:"center", fontSize:14, fontWeight:700 }}>{i + 1}</div>
+              <div style={{ minWidth:0 }}>
+                <div style={{ fontSize:16, fontWeight:600, color:T.text, marginBottom:3 }}>{s.title}</div>
+                <div style={{ fontSize:14, lineHeight:1.45, color:T.textSec }}>{s.body}</div>
               </div>
-              <div style={{ fontFamily: STEEP.serif, fontSize:18, fontWeight:500,
-                color: T.text, letterSpacing:"-0.01em" }}>
-                Clip saved!
-              </div>
-              <div style={{ fontSize:13, color: T.textSec, textAlign:"center",
-                lineHeight:1.5 }}>
-                Your play will appear in the feed shortly.
-              </div>
-            </div>
-          )}
-
-          {/* ── Picker ── */}
-          {step === "pick" && (<>
-            {/* Step 1: Play Type */}
-            <div style={{ marginBottom:22 }}>
-              <div style={{ fontSize:11, fontWeight:600, color: labelCol,
-                letterSpacing:"0.08em", marginBottom:10 }}>PLAY TYPE</div>
-              <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
-                {PARENT_CATS.map(cat => {
-                  const col = catColor(cat.id);
-                  const active = selectedParent === cat.id;
-                  return (
-                    <button key={cat.id}
-                      onClick={() => { setSelectedParent(active ? null : cat.id); setSelectedSub(null); }}
-                      style={{
-                        background: active ? col : chipInactive,
-                        border:`1px solid ${active ? col : chipBorderI}`,
-                        borderRadius:999, padding:"8px 16px", cursor:"pointer",
-                        fontSize:14, fontWeight: active ? 600 : 400,
-                        color: active ? STEEP.white : chipTextI,
-                        letterSpacing:"-0.008em",
-                        transition:"all .15s ease",
-                        boxShadow: active ? STEEP.cardShadow : "none",
-                      }}>
-                      {cat.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Step 2: Subcategory */}
-            {selectedParent && subs.length > 0 && (
-              <div style={{ marginBottom:22 }}>
-                <div style={{ fontSize:11, fontWeight:600, color: labelCol,
-                  letterSpacing:"0.08em", marginBottom:10 }}>SUB-CATEGORY</div>
-                <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
-                  {subs.map(sub => {
-                    const active = selectedSub === sub.id;
-                    const col = catColor(selectedParent);
-                    return (
-                      <button key={sub.id}
-                        onClick={() => setSelectedSub(active ? null : sub.id)}
-                        style={{
-                          background: active ? col : chipInactive,
-                          border:`1px solid ${active ? col : chipBorderI}`,
-                          borderRadius:999, padding:"8px 16px", cursor:"pointer",
-                          fontSize:14, fontWeight: active ? 600 : 400,
-                          color: active ? STEEP.white : chipTextI,
-                          letterSpacing:"-0.008em",
-                          transition:"all .15s ease",
-                          boxShadow: active ? STEEP.cardShadow : "none",
-                        }}>
-                        {sub.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </>)}
-        </div>
-
-        {/* Save button */}
-        {step === "pick" && (
-          <div style={{ padding:"10px 20px 34px" }}>
-            <button onClick={handleSave} disabled={!canSave}
-              style={{
-                width:"100%", padding:"15px 0", borderRadius:14, border:"none",
-                cursor: canSave ? "pointer" : "default",
-                background: canSave ? STEEP.ink : saveBtnDis,
-                fontSize:16, fontWeight:600, letterSpacing:"-0.01em",
-                color: canSave ? STEEP.white : saveBtnDisTx,
-                transition:"all .15s ease",
-                boxShadow: canSave ? STEEP.cardShadow : "none",
-              }}>
-              {canSave ? "Save to Playbook" : "Select a Play Type"}
-            </button>
-          </div>
-        )}
+            </li>
+          ))}
+        </ol>
+        <button type="button" data-testid="hiw-paste" onClick={() => setImportOpen(true)}
+          style={{ width:"100%", marginTop:20, height:50, borderRadius:14, border:"none", cursor:"pointer",
+            background:T.accent, color:T.accentFg, fontSize:16, fontWeight:600, fontFamily:STEEP.sans }}>
+          Paste a link instead
+        </button>
+        <button type="button" data-testid="hiw-playbook" onClick={() => navigate({ id:"playbook" })}
+          style={{ width:"100%", marginTop:10, height:50, borderRadius:14, border:`1px solid ${T.divider}`, cursor:"pointer",
+            background:"none", color:T.text, fontSize:16, fontWeight:600, fontFamily:STEEP.sans }}>
+          Open my Playbook
+        </button>
       </div>
+      {importOpen && (
+        <ImportLinkSheet onClose={() => setImportOpen(false)} onImported={(p) => { addPlay(p); setImportOpen(false); }} />
+      )}
     </div>
   );
 }
@@ -5567,7 +5392,7 @@ function ShareCardModal({ play, onClose }: {
     ctx.font = "600 28px 'Inter', system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("playbook.app", width / 2, height - 50);
+    ctx.fillText("Saved with PlaySave", width / 2, height - 50);
 
     return new Promise(resolve => canvas.toBlob(b => resolve(b), "image/png", 0.95));
   }
@@ -5692,6 +5517,14 @@ function ShareCardModal({ play, onClose }: {
           transition:"transform .32s cubic-bezier(0.32,0.72,0,1)",
           position:"relative",
         }}>
+        <button type="button" aria-label="Close" data-testid="share-card-close" onClick={close}
+          style={{ position:"absolute", top:6, right:8, width:44, height:44, border:"none", background:"none",
+            cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", zIndex:2 }}>
+          <svg width="26" height="26" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+            <circle cx="11" cy="11" r="10" fill="rgba(0,0,0,0.06)"/>
+            <path d="M7.5 7.5l7 7M14.5 7.5l-7 7" stroke={STEEP.graphite} strokeWidth="1.6" strokeLinecap="round"/>
+          </svg>
+        </button>
 
         {/* Drag handle */}
         <div style={{ display:"flex", justifyContent:"center", paddingBottom:14 }}>
@@ -5753,7 +5586,7 @@ function ShareCardModal({ play, onClose }: {
             height:26, background:STEEP.ink,
             display:"flex", alignItems:"center", justifyContent:"center" }}>
             <span style={{ fontSize:10, fontWeight:600, color:STEEP.fog,
-              letterSpacing:"0.02em" }}>playbook.app</span>
+              letterSpacing:"0.02em" }}>Saved with PlaySave</span>
           </div>
         </div>
 
@@ -5788,6 +5621,7 @@ function ShareCardModal({ play, onClose }: {
           <button
             onClick={handleCopy}
             disabled={busy}
+            aria-label="Copy image"
             style={{
               width:52, background:STEEP.fog, borderRadius:14,
               padding:"14px 0", border:`1px solid rgba(167,170,175,0.35)`,
@@ -6580,7 +6414,7 @@ function AuthSheet({ title, onEmailPress, onClose, onDone }:
           <div style={{ width:32 }} />
           <span style={{ fontSize:17, fontWeight:400, color:STEEP.ink,
             fontFamily:STEEP.serif, letterSpacing:"-0.015em" }}>{title}</span>
-          <button onClick={close}
+          <button type="button" aria-label="Close" onClick={close}
             style={{ width:32, height:32, borderRadius:"50%",
               background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
               cursor:"pointer", display:"flex", alignItems:"center",
@@ -7910,7 +7744,7 @@ export default function App() {
                         }}
                       />
                     : screen.id === "share-ext"
-                    ? <ShareExtPreview navigate={navigate} />
+                    ? <HowItWorksScreen navigate={navigate} />
                     : screen.id === "search"
                     ? <SearchScreen navigate={navigate} initialQuery={(screen as any).query ?? ""} />
                     : null
