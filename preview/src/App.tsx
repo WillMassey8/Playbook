@@ -21,6 +21,7 @@ import {
   readStoredSessionJson,
   rehydrateAuthStorageFromBackup,
 } from "./lib/session";
+import LimitPaywallSheet from "./LimitPaywallSheet";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 
@@ -124,11 +125,40 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
 /**
  * The paywall shown when the free limit (5 saves or shares) is used up.
  * Single entry point: everything calls showLimitPaywall() from the save gate,
- * which renders this. Swap the body for the approved limit-reached design;
- * for now it shows the existing upgrade sheet.
+ * which renders this. Design: LimitPaywallSheet (approved by Will Dec 6).
  */
 function LimitPaywall({ onClose }: { onClose: () => void }) {
-  return <div data-testid="limit-paywall" style={{ display:"contents" }}><UpgradeSheet onClose={onClose} /></div>;
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    const onResult = (e: Event) => {
+      setBusy(false);
+      const d = (e as CustomEvent<{ success?: boolean; plan?: string }>).detail;
+      if (d?.success) onClose();
+      else if (d?.plan === "restore") toast("No active subscription found for this Apple ID");
+    };
+    window.addEventListener("pb-purchase-result", onResult as EventListener);
+    return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
+  }, [onClose, toast]);
+  return (
+    <LimitPaywallSheet
+      annualPrice={nativePrice("annual", "$49.99")}
+      weeklyPrice={nativePrice("weekly", "$4.99")}
+      busy={busy}
+      onSubscribe={(plan) => {
+        if (!NativeBridge.available) { toast("Subscribe from the PlaySave iPhone app"); return; }
+        setBusy(true);
+        NativeBridge.purchase(plan);
+      }}
+      onKeepBrowsing={onClose}
+      onRestore={() => {
+        if (!NativeBridge.available) { toast("Restore purchases from the iPhone app"); return; }
+        toast("Checking the App Store…");
+        NativeBridge.restore();
+      }}
+      onTerms={() => openExternal(LEGAL_URLS.terms)}
+      onPrivacy={() => openExternal(LEGAL_URLS.privacy)} />
+  );
 }
 
 // ─── Theme context ────────────────────────────────────────────────────────────

@@ -105,7 +105,7 @@ async function session(uid, { seed = [], shell = false } = {}) {
 const paywall = page => page.getByTestId("limit-paywall");
 const paywallShown = async page => (await paywall(page).count()) > 0;
 async function closePaywall(page) {
-  await paywall(page).getByRole("button", { name: "Not now" }).click();
+  await page.getByTestId("lp-keep-browsing").click();
   await page.waitForTimeout(300);
 }
 const userPlays = page => page.evaluate(() => JSON.parse(localStorage.getItem("playbook.userPlays.v1") || "[]"));
@@ -172,9 +172,13 @@ if (!process.env.PB_ONLY_LIVE) {
     await shareCard(t.page, 2);
     expect(t.s.actions.size === 5, "server count after 3 saves + 2 shares: " + t.s.actions.size);
     await paywall(t.page).waitFor({ timeout: 4000 });
-    expect(/free saves or shares/i.test(await paywall(t.page).innerText()), "paywall title not about saves or shares");
+    if (process.env.PB_SHOTS) await t.page.screenshot({ path: `${process.env.PB_SHOTS}/limit-paywall.png` });
     const txt = await paywall(t.page).innerText();
-    expect(/\$49\.99/.test(txt) && /Save 81%/.test(txt) && /\$4\.99/.test(txt) && !/0\.96/.test(txt), "paywall prices changed: " + txt.slice(0, 200));
+    expect(/free limit/i.test(txt), "not the approved limit paywall: " + txt.slice(0, 120));
+    expect(/Yearly/.test(txt) && /Save 81%/.test(txt) && /\$49\.99\s*\/\s*year/.test(txt) && /Weekly/.test(txt) && /\$4\.99\s*\/\s*week/.test(txt),
+      "plans/prices wrong: " + txt.replace(/\n+/g, " | "));
+    expect(!/0\.96|\/\s*month|month/i.test(txt), "shows a monthly/weekly breakdown: " + txt.replace(/\n+/g, " | "));
+    expect(/Keep browsing/.test(txt) && /Restore/.test(txt) && /Terms/.test(txt) && /Privacy/.test(txt), "missing Keep browsing/Restore/Terms/Privacy");
     await closePaywall(t.page);
     expect(t.errors.length === 0, "page errors: " + t.errors.join(" | "));
     await t.ctx.close();
@@ -241,7 +245,16 @@ if (!process.env.PB_ONLY_LIVE) {
     const t = await session(uid, { shell: true });
     expect(await saveFromFeed(t.page, 6) === "paywall", "not blocked before Restore");
     await closePaywall(t.page);
-    // Shell after a successful Restore: pb-entitlement { isPro: true }, then save at once.
+    // Upgrade / Restore on the limit sheet go to StoreKit through the shell bridge.
+    await saveFromFeed(t.page, 6);
+    await t.page.getByTestId("lp-subscribe").click();
+    await t.page.getByRole("button", { name: "Restore" }).click();
+    const msgs = await t.page.evaluate(() => window.__shellMsgs.map(m => m.type + (m.plan ? ":" + m.plan : "")));
+    expect(msgs.includes("purchase:annual") && msgs.includes("restore"), "bridge messages: " + msgs.join(","));
+    // Shell after a successful Restore: pb-entitlement { isPro: true } + pb-purchase-result, then save at once.
+    await t.page.evaluate(() => window.dispatchEvent(new CustomEvent("pb-purchase-result", { detail: { success: true, plan: "restore" } })));
+    await t.page.waitForTimeout(300);
+    expect(!(await paywallShown(t.page)), "limit sheet did not close after a successful Restore");
     await t.page.evaluate(() => window.dispatchEvent(new CustomEvent("pb-entitlement", { detail: { isPro: true } })));
     await saveViaShareExtension(t.page, U(5));
     expect((await userPlays(t.page)).some(p => p.sourceUrl === U(5)), "save right after Restore was refused");
@@ -352,7 +365,7 @@ if (process.env.PB_QA_EMAIL) {
       }
     }
     expect(result === "paywall", "save on the live app → " + result + " (saved: " + saved.length + ")");
-    await page.getByTestId("limit-paywall").getByRole("button", { name: "Not now" }).click();
+    await page.getByTestId("lp-keep-browsing").click();
     await page.mouse.wheel(0, 900); await page.waitForTimeout(800);
     expect((await page.getByTestId("limit-paywall").count()) === 0, "browsing re-opened the paywall");
     await ctx.close();
