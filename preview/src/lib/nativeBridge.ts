@@ -44,6 +44,8 @@
  * Full shell reference: /NATIVE_BRIDGE.md
  */
 
+import { trackPurchaseStarted, trackRestoreTapped, rememberPurchasePlan } from "./analytics";
+
 export type PendingShareItem = {
   url: string;
   categoryId?: string;
@@ -75,9 +77,12 @@ export const NativeBridge = {
     window.webkit?.messageHandlers?.playbook?.postMessage(msg);
   },
   purchase(plan: string) {
+    rememberPurchasePlan(plan);
+    trackPurchaseStarted(plan);
     this.post({ type: "purchase", plan });
   },
   restore() {
+    trackRestoreTapped();
     this.post({ type: "restore" });
   },
   signInWithApple() {

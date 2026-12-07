@@ -22,6 +22,7 @@ import {
   rehydrateAuthStorageFromBackup,
 } from "./lib/session";
 import LimitPaywallSheet from "./LimitPaywallSheet";
+import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 
@@ -62,6 +63,7 @@ function useSaveGate() { return useContext(SaveGateCtx); }
 function UpgradeSheet({ onClose }: { onClose: () => void }) {
   const [plan, setPlan] = useState<"annual" | "weekly">("annual");
   const [busy, setBusy] = useState(false);
+  useEffect(() => { trackPaywallViewed("profile"); }, []);
   const { savedCount = 0 } = useSaveGate();
   useEffect(() => {
     const onResult = (e: Event) => {
@@ -77,7 +79,7 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
     NativeBridge.purchase(plan);
   };
   const Row = ({ id, name, price, sub }: { id: typeof plan; name: string; price: string; sub: string }) => (
-    <button type="button" onClick={() => setPlan(id)} style={{
+    <button type="button" onClick={() => { if (plan !== id) trackPlanSelected(id, "profile"); setPlan(id); }} style={{
       width:"100%", textAlign:"left", cursor:"pointer", borderRadius:14, padding:"13px 15px",
       background: plan === id ? STEEP.apricotWash : STEEP.white,
       border:`1.5px solid ${plan === id ? STEEP.rust : "rgba(167,170,175,0.35)"}`,
@@ -130,6 +132,7 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
 function LimitPaywall({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  useEffect(() => { trackPaywallViewed("limit"); }, []);
   useEffect(() => {
     const onResult = (e: Event) => {
       setBusy(false);
@@ -145,6 +148,7 @@ function LimitPaywall({ onClose }: { onClose: () => void }) {
       annualPrice={nativePrice("annual", "$49.99")}
       weeklyPrice={nativePrice("weekly", "$4.99")}
       busy={busy}
+      onSelectPlan={(p) => trackPlanSelected(p, "limit")}
       onSubscribe={(plan) => {
         if (!NativeBridge.available) { toast("Subscribe from the PlaySave iPhone app"); return; }
         setBusy(true);
@@ -1640,6 +1644,7 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
     const ok = await copyText(shareUrl);
     if (!ok) { toast("Couldn't copy the link"); return; }
     void recordFreeShare(shareUrl);
+    trackClipShared("copy_link");
     setCopied(true);
     setTimeout(() => { setCopied(false); onClose(); }, 1200);
   }
@@ -1649,18 +1654,19 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   async function shareVia() {
     const r = await shareNative(shareUrl, play.title);
     if (r === "cancelled") return;
-    if (r === "shared") { void recordFreeShare(shareUrl); onClose(); return; }
+    if (r === "shared") { void recordFreeShare(shareUrl); trackClipShared("share_sheet"); onClose(); return; }
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({ title: play.title, url: shareUrl });
         void recordFreeShare(shareUrl);
+        trackClipShared("share_sheet");
         onClose();
         return;
       } catch (e) {
         if ((e as DOMException)?.name === "AbortError") return; // user cancelled
       }
     }
-    if (await copyText(shareUrl)) { void recordFreeShare(shareUrl); toast("Link copied — paste it anywhere"); }
+    if (await copyText(shareUrl)) { void recordFreeShare(shareUrl); trackClipShared("copy_link"); toast("Link copied — paste it anywhere"); }
     else toast("Couldn't share this clip");
     onClose();
   }
@@ -1856,6 +1862,7 @@ function FeedCard({ play, isActive, warm = false }:
         addLibraryPlay(created);
         setSavedTo(cat.name);
         recordSave();
+        trackClipSaved("feed", cat);
         return { ok: true, undo: () => { removeLibraryPlay(created.id); setSavedTo(null); } };
       } });
   }
@@ -1880,6 +1887,8 @@ function FeedCard({ play, isActive, warm = false }:
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive, play.id]);
+  // Analytics: feed_clip_viewed after 1.5s on screen (throttled, no clip URL).
+  useEffect(() => (isActive ? trackFeedClipViewed(play.platform) : undefined), [isActive, play.platform]);
 
   // Double-tap → like + floating heart; single-tap → pause (delayed to distinguish)
   function handleTap(e: React.MouseEvent) {
@@ -3194,7 +3203,9 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   function createAndPick(name: string) {
     const clean = name.trim();
     if (!clean) return;
+    const n0 = CATEGORIES.length;
     const cat = createCategory(clean, q ? null : level);
+    if (CATEGORIES.length > n0) trackCategoryCreated(!!cat.parentId);
     void pick(cat);
   }
 
@@ -3414,7 +3425,7 @@ function NewCategorySheet({ parentId, onClose, onCreated }: { parentId: string |
   return (
     <BottomSheet label={label} onClose={onClose} detent="auto" testId="newcat">
       {(api) => (
-        <form onSubmit={e => { e.preventDefault(); if (!name.trim()) return; const c = createCategory(name, parentId); haptic("success"); onCreated?.(c); api.close(); }}
+        <form onSubmit={e => { e.preventDefault(); if (!name.trim()) return; const n0 = CATEGORIES.length; const c = createCategory(name, parentId); if (CATEGORIES.length > n0) trackCategoryCreated(!!c.parentId); haptic("success"); onCreated?.(c); api.close(); }}
           style={{ padding: "4px 20px 24px" }}>
           <div style={{ fontFamily: STEEP.serif, fontSize: 22, color: T.text, letterSpacing: "-0.02em", marginBottom: 14 }}>{label}</div>
           <input autoFocus value={name} onChange={e => setName(e.target.value.slice(0, 40))}
@@ -4703,6 +4714,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
         if (remote.limitReached) return { ok: false };
         if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
         onImported(play);
+        trackClipSaved("paste_link", cat);
         return { ok: true, undo: () => window.dispatchEvent(new CustomEvent("pb-remove-play", { detail: { id: play.id } })) };
       } });
     onClose();
@@ -4796,6 +4808,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
         return;
       }
       onImported(play);
+      trackClipSaved("paste_link", CATEGORIES.find(c => c.id === selectedId));
       setStep("done");
       setTimeout(onClose, 1100);
     } catch {
@@ -5868,6 +5881,7 @@ function ShareCardModal({ play, onClose }: {
           text: `${play.title} — via PlaySave`,
         });
         void recordFreeShare(play.sourceUrl ?? "");
+        trackClipShared("card");
         setFeedback("Shared!");
         setTimeout(close, 900);
       } else {
@@ -5881,6 +5895,7 @@ function ShareCardModal({ play, onClose }: {
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
         void recordFreeShare(play.sourceUrl ?? "");
+        trackClipShared("card");
         setFeedback("Saved to downloads");
         setTimeout(close, 1400);
       }
@@ -5906,6 +5921,7 @@ function ShareCardModal({ play, onClose }: {
           new ClipboardItem({ "image/png": blob }),
         ]);
         void recordFreeShare(play.sourceUrl ?? "");
+        trackClipShared("card");
         setFeedback("Copied!");
         setTimeout(close, 900);
       } else {
@@ -6428,6 +6444,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
 
   const steps = onboardingSteps(answers.userType);
   const step = steps[stepIdx] ?? "who";
+  useEffect(() => { trackScreen(`onboarding_${step}`); if (step === "paywall") trackPaywallViewed("onboarding"); }, [step]);
   const totalSteps = steps.length;
   const isFirst = stepIdx === 0;
 
@@ -6682,7 +6699,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
                   {/* Annual — recommended */}
                   <PaywallPlanCard
                     selected={answers.plan === "annual"}
-                    onClick={() => setAnswers(a => ({ ...a, plan:"annual" }))}
+                    onClick={() => { trackPlanSelected("annual", "onboarding"); setAnswers(a => ({ ...a, plan:"annual" })); }}
                     name="Annual"
                     price={`${nativePrice("annual", "$49.99")}/year`}
                     sublabel="Unlimited playbook saves"
@@ -6694,7 +6711,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
                   {/* Monthly */}
                   <PaywallPlanCard
                     selected={answers.plan === "weekly"}
-                    onClick={() => setAnswers(a => ({ ...a, plan:"weekly" }))}
+                    onClick={() => { trackPlanSelected("weekly", "onboarding"); setAnswers(a => ({ ...a, plan:"weekly" })); }}
                     name="Weekly"
                     price={`${nativePrice("weekly", "$4.99")}/wk`}
                     sublabel="Unlimited playbook saves"
@@ -6703,7 +6720,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
                   {/* Free — freemium tier */}
                   <PaywallPlanCard
                     selected={answers.plan === "free"}
-                    onClick={() => setAnswers(a => ({ ...a, plan:"free" }))}
+                    onClick={() => { trackPlanSelected("free", "onboarding"); setAnswers(a => ({ ...a, plan:"free" })); }}
                     name="Free"
                     price="$0"
                     sublabel="5 free saves or shares · browse the full feed"
@@ -6759,7 +6776,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
           <GlowButton label={continueLabel} onPress={goNext} disabled={!canContinue} />
           {step === "paywall" && answers.plan !== "free" && (
             <button type="button"
-              onClick={() => { setAnswers(a => ({ ...a, plan:"free" })); onComplete(); }}
+              onClick={() => { trackPlanSelected("free", "onboarding"); setAnswers(a => ({ ...a, plan:"free" })); onComplete(); }}
               style={{ width:"100%", background:"none", border:"none",
                 padding:"14px 0 0", cursor:"pointer",
                 fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em",
@@ -6931,6 +6948,7 @@ async function signInWithAppleFlow(onDone: () => void, setErr: (m: string | null
 
 function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?: boolean }) {
   const [phase, setPhase]     = useState<"landing"|"welcome"|"onboarding"|"create"|"email">(returning ? "welcome" : "landing");
+  useEffect(() => { if (phase !== "onboarding") trackScreen(`auth_${phase}`); }, [phase]);
   const [sheet, setSheet]     = useState<"none"|"open">("none");
   const [email, setEmail]     = useState("");
   const [pass, setPass]       = useState("");
@@ -7001,6 +7019,7 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
       onDone();
     } else {
       // Email confirmation is on — no session until the link is clicked.
+      track("sign_up_completed", { method: "email", confirmation_pending: true });
       setAuthErr("Account created. Check your email for a confirmation link, then come back and sign in.");
     }
   }
@@ -7008,7 +7027,7 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
   if (phase === "onboarding") {
     return (
       <OnboardingFlow
-        onComplete={() => setPhase("create")}
+        onComplete={() => { track("onboarding_completed"); setPhase("create"); }}
         onBack={() => setPhase("landing")}
       />
     );
@@ -7483,6 +7502,10 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
+  // Analytics: $pageview + screen_name per in-app screen (no ids, no clip data).
+  useEffect(() => {
+    if (authed || skipAuth) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
+  }, [screen.id, authed, skipAuth]);
   const [pickerReq, setPickerReq] = useState<PickerRequest | null>(null);
   const [deepImportUrl, setDeepImportUrl] = useState<string | null>(null);
   const [, setCatsVersion] = useState(0);
@@ -7516,6 +7539,7 @@ export default function App() {
   const toggleLike = (id: string, sourceUrl?: string) => {
     const nowLiked = !likedIds.has(id);
     haptic(nowLiked ? "light" : "selection");
+    if (nowLiked) track("clip_liked");
     setLikedIds(prev => {
       const next = new Set(prev);
       if (nowLiked) next.add(id); else next.delete(id);
@@ -7638,6 +7662,7 @@ export default function App() {
   };
   const tryConsumeSave = () => {
     if (effectivePro || savedCount < FREE_SAVE_LIMIT) return true;
+    trackSaveBlockedByLimit("gate");
     showLimitPaywall();
     return false;
   };
@@ -7665,7 +7690,7 @@ export default function App() {
       setFreeUsage(prev => {
         // The action that used up the last free one → show the paywall once.
         const crossed = prev && prev.used < next.limit && next.used >= next.limit;
-        if (crossed && !(effectiveProRef.current || next.is_pro)) window.setTimeout(showLimitPaywall, 1300);
+        if (crossed && !(effectiveProRef.current || next.is_pro)) { trackLimitReached(next.used, next.limit); window.setTimeout(showLimitPaywall, 1300); }
         return next;
       });
     };
@@ -7678,6 +7703,7 @@ export default function App() {
         if (limitNagged.current.has(d.url)) return;
         limitNagged.current.add(d.url);
       }
+      trackSaveBlockedByLimit(d?.source ?? "save");
       showLimitPaywall();
       void fetchFreeUsage();
     };
@@ -7799,6 +7825,7 @@ export default function App() {
         }
         if (categorized) {
           addPlay(makeCategorizedPlay(it.url, it.categoryId!, it.categoryName));
+          trackClipSaved("share_extension", findCatByName(it.categoryName ?? "") ?? it.categoryName);
         } else {
           const play = makeUncategorizedPlay(it.url);
           addPlay(play);
@@ -8089,6 +8116,7 @@ export default function App() {
       ? { ...x, categoryId: cat.id, savedAt: cat.name, title: `${cat.name} clip` } : x);
     setUserPlays(USER_PLAYS);
     recordSave();
+    trackClipSaved("share_extension", cat);
     void loadFeed();
     return { ok: true, undo: () => {
       USER_PLAYS = USER_PLAYS.map(x => x.id === p.id

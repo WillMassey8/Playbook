@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { NativeBridge } from "./nativeBridge";
 import { clearCachedSession, withExplicitSignOut } from "./session";
+import { trackSignedOut, trackAccountDeleted } from "./analytics";
 
 const USER_PLAYS_KEY = "playbook.userPlays.v1";
 
@@ -20,6 +21,7 @@ export function signOutAccount(): Promise<{ ok: boolean; error?: string }> {
   // Clear local state synchronously so the UI can leave the signed-in
   // screens even if supabase.auth.signOut() is slow or hangs.
   clearLocalUserData();
+  trackSignedOut();
   return withExplicitSignOut(async () => {
     clearCachedSession({ forgetDevice: false });
     const { error } = await supabase.auth.signOut();
@@ -49,6 +51,7 @@ export async function deleteAccount(): Promise<{ ok: boolean; error?: string }> 
     return { ok: false, error: String((data as { error: string }).error) };
   }
 
+  trackAccountDeleted();
   return withExplicitSignOut(async () => {
     clearLocalUserData();
     await supabase.auth.signOut();
