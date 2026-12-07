@@ -520,6 +520,22 @@ if (BASE) {
       await tap(p, p.getByText("Continue with Apple"));
       expect((await posts(p, "signInWithApple")).length === 1, "no signInWithApple");
     });
+    await check("Sign-in", "Continue with Apple → native error", "plain-English error, never raw NSError text; cancel shows nothing", async () => {
+      const raw = "The operation couldn\u2019t be completed. (com.apple.AuthenticationServices.AuthorizationError error 1000.)";
+      await p.evaluate(r => window.dispatchEvent(new CustomEvent("pb-apple-session", { detail: { error: r } })), raw);
+      await p.waitForTimeout(500);
+      let b = await bodyText(p);
+      expect(!/com\.apple|AuthorizationError/.test(b), "raw error shown: " + (b.match(/The operation[^.]*\.[^)]*\)/) || [""])[0]);
+      expect(/Apple Account|sign in with email/i.test(b), "no friendly error");
+      await shot(p, "apple-error");
+      await p.goto(BASE); await p.getByText("Get Started").first().waitFor({ timeout: 15000 });
+      await tap(p, p.getByText("Sign In", { exact: true }).first());
+      await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-apple-session", { detail: { error: "The operation couldn\u2019t be completed. (com.apple.AuthenticationServices.AuthorizationError error 1001.)" } })));
+      await p.waitForTimeout(500);
+      b = await bodyText(p);
+      expect(!/AuthorizationError|didn't finish|isn't available/.test(b), "cancel showed an error");
+      return "friendly message; cancel silent";
+    });
     await check("Sign-in", "Sign in with email → Back", "email form; Back returns", async () => {
       await p.goto(BASE); await p.getByText("Get Started").first().waitFor({ timeout: 15000 });
       await tap(p, p.getByText("Sign In", { exact: true }).first());
@@ -567,7 +583,7 @@ if (BASE) {
 
 // ── Part B: production with a real account ───────────────────────────────────
 if (PROD && QA) {
-  const [EM, PW] = QA.split(":");
+  const [EM, PW] = QA.includes("\n") ? QA.trim().split("\n") : QA.split(":");
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   await ctx.route("**/functions/v1/ingest-shared-url", r => r.fulfill({ status: 200, contentType: "application/json", body: '{"play":{"id":"mock"}}' }));
   const p = await ctx.newPage();
@@ -576,11 +592,11 @@ if (PROD && QA) {
   await check("Prod", "Wrong password", "shows an error, stays signed out", async () => {
     await p.getByText("Sign In", { exact: true }).click(); await p.getByText("Sign in with email").click();
     await p.fill('input[type=email]', EM); await p.fill('input[type=password]', "wrong-password-123");
-    await p.getByText("Continue", { exact: true }).click();
-    await p.getByText(/didn't match|Invalid|incorrect|wrong/i).first().waitFor({ timeout: 10000 });
+    await p.getByRole("button", { name: /^Continue$/ }).last().click();
+    await p.getByText(/don't match|didn't match|Invalid|incorrect|wrong/i).first().waitFor({ timeout: 10000 });
   });
   await check("Prod", "Email sign-in", "signs in to the feed", async () => {
-    await p.fill('input[type=password]', PW); await p.getByText("Continue", { exact: true }).click();
+    await p.fill('input[type=password]', PW); await p.getByRole("button", { name: /^Continue$/ }).last().click();
     await p.locator('button[aria-label="Playbook"]').waitFor({ timeout: 20000 });
   });
   for (const [path, re] of [["privacy.html", /Privacy Policy/], ["terms.html", /Terms of Use/], ["support.html", /admin@noshotapp\.io/], ["support.html?report=https%3A%2F%2Fx.com%2Fa%2Fstatus%2F1", /Report a clip/]]) {
@@ -594,23 +610,27 @@ if (PROD && QA) {
   }
   await check("Prod", "Sign Out → confirm", "signs out to Welcome back", async () => {
     await p.locator('button[aria-label="Profile"]').click(); await p.waitForTimeout(800);
-    await p.locator('[role=button][aria-label^="Sign Out"], button[aria-label^="Sign Out"]').first().click();
+    await p.getByRole("button", { name: /^Sign Out/ }).first().click();
     await p.getByText(/Sign out of PlaySave\?/).waitFor({ timeout: T });
     await p.getByRole("button", { name: /^Sign Out$/ }).last().click();
     await p.getByText(/Welcome back/).waitFor({ timeout: 10000 });
   });
   if (process.env.QA_DELETE === "1") {
     await check("Prod", "Delete Account (throwaway, full)", "deletes the account and returns to the start", async () => {
+      await shot(p, "prod-welcome-back");
+      if (!(await p.getByText("Sign in with email").count())) { await p.getByText(/^Sign In$/).first().click(); await p.waitForTimeout(600); }
       await p.getByText("Sign in with email").click();
-      await p.fill('input[type=email]', EM); await p.fill('input[type=password]', PW); await p.getByText("Continue", { exact: true }).click();
+      await p.fill('input[type=email]', EM); await p.fill('input[type=password]', PW); await p.getByRole("button", { name: /^Continue$/ }).last().click();
       await p.locator('button[aria-label="Profile"]').waitFor({ timeout: 20000 });
       await p.locator('button[aria-label="Profile"]').click(); await p.waitForTimeout(800);
-      await p.locator('[role=button][aria-label^="Delete Account"], button[aria-label^="Delete Account"]').first().click();
+      await p.getByRole("button", { name: /^Delete Account/ }).first().click();
       await p.getByText(/Delete Account\?/).waitFor({ timeout: T });
       await p.locator("button", { hasText: /^(Continue|Delete|Yes)/ }).first().click();
       await p.getByPlaceholder("Type DELETE").fill("DELETE");
       await p.getByRole("button", { name: /Permanently Delete Account/ }).click();
       await p.getByText(/Get Started|Welcome/).first().waitFor({ timeout: 20000 });
+      await shot(p, "prod-after-delete");
+      return "account deleted, back to " + ((await p.innerText("body")).match(/Get Started|Welcome back/) || ["start"])[0];
     });
   }
   if (errs.length) rows.push({ area: "Prod", control: "page errors", expected: "none", actual: errs.join(" | "), status: "FAIL" });
