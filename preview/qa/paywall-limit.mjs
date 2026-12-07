@@ -364,9 +364,10 @@ if (process.env.PB_QA_EMAIL) {
         if (box && box.y > 0 && box.y < 844) { await btn.nth(k).click(); await page.waitForTimeout(900); result = (await page.getByTestId("limit-paywall").count()) ? "paywall" : "other"; break; }
       }
     }
+    if (process.env.PB_SHOTS) await page.screenshot({ path: `${process.env.PB_SHOTS}/live-save.png` });
     expect(result === "paywall", "save on the live app → " + result + " (saved: " + saved.length + ")");
     await page.getByTestId("lp-keep-browsing").click();
-    await page.mouse.wheel(0, 900); await page.waitForTimeout(800);
+    await scrollToCard(page, 2); await scrollToCard(page, 3);
     expect((await page.getByTestId("limit-paywall").count()) === 0, "browsing re-opened the paywall");
     await ctx.close();
   });
