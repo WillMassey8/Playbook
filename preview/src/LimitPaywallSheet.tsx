@@ -17,14 +17,10 @@
  * Asana / Headspace / Evernote / Todoist / Linear / Superlist. 6 groups,
  * 24pt between groups, 26/16 headline-to-body, 56pt pill CTA, ~half-height
  * sheet, one accent (burnt orange) used only on the CTA and the save tag.
- * v3: the Yearly row also shows its monthly equivalent ("Just $4.17/month"),
- * derived from the StoreKit yearly price (Headspace "($5.83/mo)", Todoist
- * "That's $5 / mo"). $49.99 / year stays the billed price.
  * Rules: every tap target >= 44pt, every text >= 15px, never a per-week
  * breakdown of the yearly price.
  */
 import { useState, type CSSProperties } from "react";
-import { monthlyFromYearly } from "./lib/price";
 
 export type LimitPlan = "annual" | "weekly";
 
@@ -51,15 +47,15 @@ export interface LimitPaywallSheetProps {
   onPrivacy: () => void;
 }
 
-function PlanRow({ id, name, price, per, tag, sub, selected, onSelect }: {
-  id: LimitPlan; name: string; price: string; per: string; tag?: string; sub?: string;
+function PlanRow({ id, name, price, per, tag, selected, onSelect }: {
+  id: LimitPlan; name: string; price: string; per: string; tag?: string;
   selected: LimitPlan; onSelect: (p: LimitPlan) => void;
 }) {
   const on = selected === id;
   return (
     <button type="button" role="radio" aria-checked={on} data-plan={id} onClick={() => onSelect(id)}
       style={{
-        width: "100%", height: 64, display: "flex", alignItems: "center", gap: 12,
+        width: "100%", height: 56, display: "flex", alignItems: "center", gap: 12,
         padding: "0 16px", borderRadius: 14, cursor: "pointer", textAlign: "left",
         background: C.white, fontFamily: C.sans, boxSizing: "border-box",
         border: on ? `2px solid ${C.ink}` : `1px solid ${C.hairline}`,
@@ -73,11 +69,8 @@ function PlanRow({ id, name, price, per, tag, sub, selected, onSelect }: {
       {tag && (
         <span style={{ fontSize: 15, fontWeight: 600, color: C.rust }}>{tag}</span>
       )}
-      <span style={{ marginLeft: "auto", textAlign: "right", whiteSpace: "nowrap" }}>
-        <span style={{ display: "block", fontSize: 17, fontWeight: 600, color: C.ink }}>
-          {price}<span style={{ fontWeight: 400, color: C.ash }}> / {per}</span>
-        </span>
-        {sub && <span data-testid={`lp-${id}-sub`} style={{ display: "block", marginTop: 2, fontSize: 15, color: C.ash }}>{sub}</span>}
+      <span style={{ marginLeft: "auto", fontSize: 17, fontWeight: 600, color: C.ink, whiteSpace: "nowrap" }}>
+        {price}<span style={{ fontWeight: 400, color: C.ash }}> / {per}</span>
       </span>
     </button>
   );
@@ -114,8 +107,7 @@ export default function LimitPaywallSheet({
         </p>
 
         <div role="radiogroup" aria-label="Choose a plan" style={{ marginTop: 24, display: "flex", flexDirection: "column", gap: 10 }}>
-          <PlanRow id="annual" name="Yearly" tag="Save 81%" price={annualPrice} per="year"
-            sub={`Just ${monthlyFromYearly(annualPrice)}/month`} selected={plan} onSelect={setPlan} />
+          <PlanRow id="annual" name="Yearly" tag="Save 81%" price={annualPrice} per="year" selected={plan} onSelect={setPlan} />
           <PlanRow id="weekly" name="Weekly" price={weeklyPrice} per="week" selected={plan} onSelect={setPlan} />
         </div>
 
