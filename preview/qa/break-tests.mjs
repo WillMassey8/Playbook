@@ -188,14 +188,13 @@ await test("import: 6th save hits the free-plan paywall", async () => {
   await s.ctx.close();
 });
 
-await test("share intake overlay can be dismissed after declining the paywall", async () => {
+await test("share intake overlay goes away after declining the paywall", async () => {
   const s = await session({ seedPlays: 5 });
   await s.page.evaluate(() => window.dispatchEvent(new CustomEvent("pb-add-categorized", { detail: { items: [{ url: "https://x.com/CoachDanCasey/status/2069447298044620972" }] } })));
   await s.page.waitForTimeout(1800);
   await s.page.locator('[data-testid="picker-row"][data-cat="20"]').first().click();
   await s.page.waitForTimeout(900);
   expect(await hitNotNow(s.page), "paywall Not now missing"); await s.page.waitForTimeout(700);
-  if (await s.page.getByTestId("picker").count()) { expect(await hitNotNow(s.page), "intake picker has no Not now"); await s.page.waitForTimeout(700); }
   expect(await s.page.getByTestId("picker").count() === 0, "intake picker still open");
   await s.tab("Playbook");
   expect(/Playbook \|/.test(await s.body()), "still trapped behind the overlay");

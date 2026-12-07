@@ -3169,11 +3169,11 @@ function PickerClipPreview({ play }: { play: FeedPlay }) {
             alignItems: "center", justifyContent: "center", gap: 8, background: "rgba(0,0,0,0.45)" }}>
             {failed && streamSrc && (
               <button type="button" onClick={() => { forgetTwitterStream(play.sourceUrl); setFailed(false); setAttempt(a => a + 1); }}
-                style={{ minHeight: 40, padding: "0 18px", borderRadius: 999, border: "none", background: STEEP.field,
+                style={{ minHeight: 44, padding: "0 18px", borderRadius: 999, border: "none", background: STEEP.field,
                   color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: STEEP.sans }}>Try again</button>
             )}
             <button type="button" onClick={() => openExternal(play.sourceUrl)}
-              style={{ minHeight: 40, padding: "0 18px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.3)",
+              style={{ minHeight: 44, padding: "0 18px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.3)",
                 background: "rgba(255,255,255,0.12)", color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer",
                 fontFamily: STEEP.sans }}>{platformOpenLabel(play.platform)}</button>
           </div>

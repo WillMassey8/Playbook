@@ -354,11 +354,9 @@ if (BASE) {
       await tap(p, p.getByTestId("feed-save").first());
       await p.getByTestId("picker").waitFor({ state: "attached", timeout: T }); await p.waitForTimeout(700);
     });
-    await check("Picker", "Search categories", "filters categories", async () => {
-      await p.getByTestId("picker-search").fill("rpo");
-      await p.waitForTimeout(300);
+    await check("Picker", "Category list", "compact rows, no search bar", async () => {
+      expect(!(await p.getByTestId("picker-search").count()), "search bar still shown");
       expect(await p.locator('[data-testid="picker-row"]').filter({ hasText: /RPO/ }).count(), "no RPO row");
-      await p.getByTestId("picker-search").fill("");
     });
     await check("Picker", "Pick a category + Undo", "files the clip, Undo reverts", async () => {
       await tap(p, p.locator('[data-testid="picker-row"][data-cat="20"]').first());
@@ -378,15 +376,17 @@ if (BASE) {
       await tap(p, p.getByTestId("picker-create-submit"));
       await p.getByTestId("toast").filter({ hasText: /Red Zone/ }).waitFor({ timeout: T });
     });
-    await check("Picker", "Close (Not now) → To file", "dismisses; clip waits in To file", async () => {
+    await check("Picker", "Shared clip intake", "must be filed: no close or skip; picking a category files it", async () => {
       await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-add-categorized", { detail: { items: [{ url: "https://x.com/CoachDanCasey/status/2109849384997294188" }] } })));
       await p.getByTestId("picker").waitFor({ state: "attached", timeout: T }); await p.waitForTimeout(700);
-      await tap(p, p.getByTestId("picker-close").first());
-      await p.waitForTimeout(600);
-      await tab(p, "Playbook"); await p.waitForTimeout(700);
-      await tap(p, p.getByTestId("to-file-tray"));
-      await p.getByTestId("picker").waitFor({ state: "attached", timeout: T }); await p.waitForTimeout(700);
-      await tap(p, p.getByTestId("picker-close").first());
+      expect(!(await p.getByTestId("picker-close").count()), "intake still has a close button");
+      expect(!(await p.getByTestId("picker-skip").count()), "intake still has a skip button");
+      expect(await p.getByTestId("picker-preview").count(), "no clip video preview");
+      await p.locator('[data-testid="picker-row"]').filter({ hasText: /Red Zone/ }).first().scrollIntoViewIfNeeded();
+      await p.waitForTimeout(400);
+      await p.locator('[data-testid="picker-row"]').filter({ hasText: /Red Zone/ }).first().click();
+      await p.waitForTimeout(900);
+      expect(!(await p.getByTestId("picker").count()), "intake still open after filing");
     });
     await s.ctx.close();
   }
