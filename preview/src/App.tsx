@@ -3369,11 +3369,11 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
       detent={req.mode === "intake" ? "large" : "medium"}
       header={(api) => { apiRef.current = api; return (
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "2px 12px 12px 20px" }}>
-          <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
+          {req.mode !== "intake" && <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
             flexShrink: 0, background: "#111", animation: reduced ? undefined : `pbFadeIn 260ms ease` }}
             data-testid="picker-thumb">
             <PlaybookClipPreview play={play as FeedPlay} />
-          </div>
+          </div>}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <div style={{ fontFamily: STEEP.serif, fontSize: 20, color: T.text, letterSpacing: "-0.02em",
