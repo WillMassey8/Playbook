@@ -6971,14 +6971,14 @@ async function signInWithAppleFlow(onDone: () => void, setErr: (m: string | null
 }
 
 function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?: boolean }) {
-  const [phase, setPhase]     = useState<"landing"|"welcome"|"onboarding"|"create"|"email">(returning ? "welcome" : "landing");
+  const [phase, setPhase]     = useState<"landing"|"welcome"|"onboarding"|"create"|"email">("landing");
   useEffect(() => { if (phase !== "onboarding") trackScreen(`auth_${phase}`); }, [phase]);
   const [sheet, setSheet]     = useState<"none"|"open">("none");
   const [email, setEmail]     = useState("");
   const [pass, setPass]       = useState("");
   const [loading, setLoading] = useState(false);
   const [authErr, setAuthErr] = useState<string | null>(null);
-  const [emailBack, setEmailBack] = useState<"create" | "landing" | "welcome">(returning ? "welcome" : "create");
+  const [emailBack, setEmailBack] = useState<"create" | "landing" | "welcome">("create");
 
   useEffect(() => {
     const onApple = async (e: Event) => {
