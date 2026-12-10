@@ -9,7 +9,7 @@ For the next combined TestFlight / App Store build. Apply to the iOS shell
 - `ContentView.swift`: one hunk in `injectEntitlement(isPro:)` (see `shell.patch`) that sets
   `window.__pbStoreKitJWS = [...]` right before the existing `pb-entitlement` event.
 
-    cd ~/Desktop/Playbook && patch -p1 --dry-run < shell.patch && patch -p1 < shell.patch
+    cd ~/Desktop/Playbook && patch -p0 --dry-run < shell.patch && patch -p0 < shell.patch
 
 No new capability, entitlement, Info.plist key, privacy-manifest entry or SDK. Nothing
 else in the shell changes: purchase / restore / manage flows are identical.
