@@ -1,4 +1,4 @@
--- ROLLBACK for 20261209053000_verified_subscriptions.sql (NOT a migration; run by hand
+-- ROLLBACK for 20261210134837_verified_subscriptions.sql (NOT a migration; run by hand
 -- in the SQL editor only if the soft rollback is not enough).
 --
 -- Soft rollback first (no schema change, instant):

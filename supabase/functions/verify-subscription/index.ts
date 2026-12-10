@@ -10,7 +10,7 @@
  *
  * Old shells never send JWS; they keep using sync_entitlement(bool), which is
  * honoured while app_settings.entitlement_mode = 'legacy' (see migration
- * 20261209053000_verified_subscriptions.sql).
+ * 20261210134837_verified_subscriptions.sql).
  */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { JwsError, toSubscriptionTx, verifyAppleJws } from "./apple_jws.ts";

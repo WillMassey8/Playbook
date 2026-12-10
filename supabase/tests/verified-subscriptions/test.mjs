@@ -16,7 +16,7 @@ const pro = async u => (await svc(`select public._free_usage_for($1) as u`, [u])
 // Pre-migration: A is a legacy subscriber.
 await as(A, `select public.sync_entitlement(true)`);
 // Apply the new migration (and once more: must be idempotent).
-const mig = fs.readFileSync(new URL("../../migrations/20261209053000_verified_subscriptions.sql", import.meta.url), "utf8");
+const mig = fs.readFileSync(new URL("../../migrations/20261210134837_verified_subscriptions.sql", import.meta.url), "utf8");
 await db.exec(mig); await db.exec(mig); ok(true, "migration applies twice (idempotent)");
 ok((await svc(`select grandfathered from public.user_entitlements where user_id=$1`, [A]))[0].grandfathered, "existing subscriber A grandfathered");
 ok(await pro(A), "A still pro after migration");
@@ -76,7 +76,7 @@ let bad = false; try { await svc(`select public.set_entitlement_mode('x')`); } c
 await svc(`delete from auth.users where id=$1`, [C]);
 ok((await svc(`select count(*)::int n from public.app_store_subscriptions where user_id=$1`, [C]))[0].n === 0, "account delete removes subscriptions");
 // Hard rollback script restores the old functions and keeps working.
-await db.exec(fs.readFileSync(new URL("../../rollback/20261209053000_verified_subscriptions_down.sql", import.meta.url), "utf8"));
+await db.exec(fs.readFileSync(new URL("../../rollback/20261210134837_verified_subscriptions_down.sql", import.meta.url), "utf8"));
 await as(B, `select public.sync_entitlement(true)`); ok(await pro(B), "after hard rollback: legacy sync(true) works");
 await as(B, `select public.sync_entitlement(false)`); ok(!(await pro(B)), "after hard rollback: sync(false) works");
 ok((await svc(`select public.consume_free_save($1, 'z1') r`, [B]))[0].r.allowed === true, "after hard rollback: consume_free_save works");
