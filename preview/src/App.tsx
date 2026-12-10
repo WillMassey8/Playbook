@@ -6274,10 +6274,18 @@ const QS_CSS = `
 @keyframes qsRise { from { transform: translateY(14px); opacity: 0 } to { transform: none; opacity: 1 } }
 @keyframes qsSheet { from { transform: translateY(100%) } to { transform: none } }
 @keyframes qsRing { 0% { box-shadow: 0 0 0 0 rgba(26,115,56,.55) } 70% { box-shadow: 0 0 0 11px rgba(26,115,56,0) } 100% { box-shadow: 0 0 0 0 rgba(26,115,56,0) } }
-@keyframes qsDraw { from { stroke-dashoffset: 120 } to { stroke-dashoffset: 0 } }
 @keyframes qsPop { 0% { transform: scale(.6); opacity: 0 } 60% { transform: scale(1.08); opacity: 1 } 100% { transform: scale(1) } }
 .qs-press { transition: transform .12s ease, opacity .12s ease; -webkit-tap-highlight-color: transparent; }
 .qs-press:active { transform: scale(0.97); }
+.qs-clip::-webkit-media-controls-start-playback-button { display: none !important; -webkit-appearance: none; }
+.qs-clip::-webkit-media-controls { display: none !important; }
+.qs-pw-hero { height: clamp(104px, 19.6vh, 165px); }
+@media (max-height: 700px) { .qs-welcome-demo { transform: scale(.86); margin: -22px auto !important; } }
+@media (max-height: 640px) {
+  .qs-welcome-demo { transform: scale(.74); margin: -41px auto !important; }
+  .qs-pw-hero { height: 88px; }
+  .qs-pw-more { display: none !important; }
+}
 @media (prefers-reduced-motion: reduce) {
   .qs-anim, .qs-anim * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }`;
@@ -6397,41 +6405,66 @@ function QsFooter({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Small field diagram used as the "clip" in the demos (drawn, not a real video). */
-function QsPlayArt({ animate = true }: { animate?: boolean }) {
-  const route = (d: string, delay: number) => (
-    <path d={d} stroke="#fff" strokeWidth="2.4" fill="none" strokeLinecap="round" strokeLinejoin="round"
-      strokeDasharray="120" style={animate ? { animation: `qsDraw 1.6s ${QS.ease} ${delay}s both` } : undefined} />
-  );
+/**
+ * Real football footage used as "the clip" in the onboarding demos.
+ * Source: Pexels video 34396408 by Jesus Rivera (Pexels License, free for
+ * commercial use) — trimmed to 7.5 s, 640x360, H.264, no audio (~0.5 MB).
+ * Muted + playsInline + autoplay so iOS plays it inline with no play button.
+ */
+const QS_CLIP = {
+  src: "/onboarding/football-play.mp4",
+  poster: "/onboarding/football-play-poster.jpg",
+  still: "/onboarding/football-play-thumb.jpg",
+};
+function QsClip({ onTime, testId }: { onTime?: (t: number) => void; testId?: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const reduced = useReducedMotion();
+  const onTimeRef = useRef(onTime);
+  onTimeRef.current = onTime;
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    v.muted = true; v.defaultMuted = true; v.playsInline = true;
+    v.setAttribute("webkit-playsinline", "");
+    if (reduced) { v.pause(); return; }
+    const go = () => { const r = v.play(); if (r) r.catch(() => {}); };
+    // Loop by hand: restart on "ended" (more reliable than the loop attribute in some WebKit builds).
+    const again = () => { try { v.currentTime = 0; } catch { /* ignore */ } go(); };
+    let raf = 0;
+    const tick = () => { onTimeRef.current?.(v.currentTime); raf = requestAnimationFrame(tick); };
+    if (onTimeRef.current) raf = requestAnimationFrame(tick);
+    go();
+    v.addEventListener("canplay", go);
+    v.addEventListener("ended", again);
+    return () => { cancelAnimationFrame(raf); v.removeEventListener("canplay", go); v.removeEventListener("ended", again); };
+  }, [reduced]);
   return (
-    <svg viewBox="0 0 160 100" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-      <rect width="160" height="100" fill="#1F6B3A" />
-      {[20, 45, 70].map(y => <line key={y} x1="0" x2="160" y1={y} y2={y} stroke="rgba(255,255,255,0.18)" strokeWidth="1" />)}
-      {[56, 68, 80, 92, 104].map(x => <circle key={x} cx={x} cy="78" r="4" fill="none" stroke="#fff" strokeWidth="2" />)}
-      <circle cx="80" cy="90" r="4" fill="none" stroke="#fff" strokeWidth="2" />
-      <circle cx="24" cy="78" r="4" fill="none" stroke="#fff" strokeWidth="2" />
-      <circle cx="136" cy="78" r="4" fill="none" stroke="#fff" strokeWidth="2" />
-      {route("M24 74 L24 40 L52 22", 0.1)}
-      {route("M136 74 L136 50 L112 30", 0.3)}
-      {route("M80 86 L80 66 L100 56", 0.5)}
-    </svg>
+    <video ref={ref} className="qs-clip" data-testid={testId} src={QS_CLIP.src} poster={QS_CLIP.poster}
+      autoPlay={!reduced} muted playsInline preload="auto" disablePictureInPicture disableRemotePlayback
+      controls={false} aria-hidden="true" tabIndex={-1}
+      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", pointerEvents: "none", background: "#1A7338" }} />
   );
 }
 
-/** Screen 1 loop: a clip from a post becomes a play in a playbook folder. */
+/** Screen 1 loop: a real play runs in a post, gets saved, and lands in a playbook folder. */
+// Stages follow the clip's own clock (7.5 s): the play runs, Save is tapped,
+// the clip flies down, and it sits in the folder until the clip restarts.
+const QS_WELCOME_AT = [3.4, 4.3, 5.2]; // seconds where stages 1, 2 and 3 begin
 function QsWelcomeDemo() {
   const reduced = useReducedMotion();
   const [stage, setStage] = useState(reduced ? 3 : 0);
-  useEffect(() => {
-    if (reduced) return;
-    const t = window.setInterval(() => setStage(s => (s + 1) % 4), 1500);
-    return () => window.clearInterval(t);
-  }, [reduced]);
+  const onTime = (t: number) => {
+    const n = t < QS_WELCOME_AT[0] ? 0 : t < QS_WELCOME_AT[1] ? 1 : t < QS_WELCOME_AT[2] ? 2 : 3;
+    setStage(prev => (prev === n ? prev : n));
+  };
   const flying = stage >= 2;
+  const landed = stage === 3;
   return (
-    <div className="qs-anim" aria-label="A clip from a post being saved into a playbook folder" role="img"
-      style={{ position: "relative", width: 280, height: 300, margin: "0 auto" }}>
-      {/* The post */}
+    <div data-testid="qs-welcome-demo" data-stage={stage}
+      aria-label="A real football play from a post being saved into a playbook folder" role="img"
+      className="qs-anim qs-welcome-demo"
+      style={{ position: "relative", width: 280, height: 312, margin: "0 auto" }}>
+      {/* The post, playing a real clip */}
       <div style={{ position: "absolute", left: 20, top: 0, width: 240, borderRadius: 20, background: QS.card,
         boxShadow: "0 10px 30px rgba(11,36,20,0.12)", overflow: "hidden",
         transform: flying ? "translateY(-8px) scale(0.96)" : "none", opacity: flying ? 0.5 : 1,
@@ -6440,8 +6473,8 @@ function QsWelcomeDemo() {
           <div style={{ width: 24, height: 24, borderRadius: 12, background: "#D9E6DC" }} />
           <div style={{ width: 90, height: 8, borderRadius: 4, background: "#D9E6DC" }} />
         </div>
-        <div style={{ height: 135, opacity: flying ? 0 : 1, transition: "opacity .3s" }}>
-          <QsPlayArt key={stage === 0 ? "a" : "b"} animate={stage === 0} />
+        <div style={{ height: 135, opacity: stage === 2 ? 0 : 1, transition: "opacity .3s", background: QS.field }}>
+          <QsClip onTime={reduced ? undefined : onTime} testId="qs-welcome-clip" />
         </div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px" }}>
           <div style={{ width: 60, height: 8, borderRadius: 4, background: "#E7EFE9" }} />
@@ -6451,26 +6484,28 @@ function QsWelcomeDemo() {
             transition: "transform .2s, box-shadow .2s" }}>Save to PlaySave</div>
         </div>
       </div>
-      {/* The clip flying into the folder */}
-      <div style={{ position: "absolute", left: flying ? 46 : 20, top: flying ? 214 : 44,
-        width: flying ? 52 : 240, height: flying ? 34 : 135, borderRadius: flying ? 6 : 0, overflow: "hidden",
-        opacity: stage === 0 || stage === 1 ? 0 : stage === 2 ? 1 : 0,
-        transition: `all .7s ${QS.ease}, opacity .25s ${stage === 3 ? "0s" : ".05s"}` }}>
-        <QsPlayArt animate={false} />
-      </div>
+      {/* The clip (a frame of the same play) flying into the folder */}
+      <img src={QS_CLIP.still} alt="" aria-hidden="true" style={{ position: "absolute", objectFit: "cover",
+        left: flying ? 36 : 20, top: flying ? 259 : 44, width: flying ? 44 : 240, height: flying ? 30 : 135,
+        borderRadius: flying ? 7 : 0, opacity: stage === 2 ? 1 : 0, pointerEvents: "none",
+        transition: `left .7s ${QS.ease}, top .7s ${QS.ease}, width .7s ${QS.ease}, height .7s ${QS.ease}, border-radius .7s, opacity .25s ${landed ? "0s" : ".05s"}` }} />
       {/* The folder */}
-      <div style={{ position: "absolute", left: 20, right: 20, top: 200, height: 76, borderRadius: 18, background: QS.card,
-        boxShadow: "0 6px 20px rgba(11,36,20,0.10)", display: "flex", alignItems: "center", gap: 12, padding: "0 16px",
-        border: `2px solid ${stage === 3 ? QS.field : "transparent"}`, transition: "border-color .3s" }}>
-        <svg width="34" height="28" viewBox="0 0 34 28" aria-hidden="true">
-          <path d="M2 6a3 3 0 0 1 3-3h8l3 3h13a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z" fill={QS.field} />
-        </svg>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 16, fontWeight: 600, color: QS.ink }}>Play Action</div>
+      <div style={{ position: "absolute", left: 20, right: 20, top: 236, height: 76, borderRadius: 18, background: QS.card,
+        boxShadow: "0 6px 20px rgba(11,36,20,0.10)", display: "flex", alignItems: "center", gap: 10, padding: "0 14px",
+        boxSizing: "border-box", border: `2px solid ${landed ? QS.field : "transparent"}`, transition: "border-color .3s" }}>
+        <div style={{ width: 44, height: 30, flex: "none", position: "relative" }}>
+          {landed
+            ? <img src={QS_CLIP.still} alt="" aria-hidden="true" style={{ width: 44, height: 30, borderRadius: 7, objectFit: "cover", display: "block", animation: `qsPop .35s ${QS.ease}` }} />
+            : <svg width="34" height="28" viewBox="0 0 34 28" aria-hidden="true" style={{ position: "absolute", left: 5, top: 1 }}>
+                <path d="M2 6a3 3 0 0 1 3-3h8l3 3h13a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z" fill={QS.field} />
+              </svg>}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 16, fontWeight: 600, color: QS.ink, whiteSpace: "nowrap" }}>Play Action</div>
           <div style={{ fontSize: 13, color: QS.sub, marginTop: 2 }}>Pass Plays</div>
         </div>
-        <div style={{ fontSize: 15, fontWeight: 600, color: stage === 3 ? QS.field : QS.faint, transition: "color .3s" }}>
-          {stage === 3 ? "1 play" : "0 plays"}
+        <div style={{ fontSize: 15, fontWeight: 600, color: landed ? QS.field : QS.faint, transition: "color .3s", whiteSpace: "nowrap" }}>
+          {landed ? "1 play" : "0 plays"}
         </div>
       </div>
     </div>
@@ -6526,7 +6561,7 @@ function QsShareDemo({ app }: { app: string }) {
             <div style={{ width: 22, height: 22, borderRadius: 11, background: "#E2E8E3" }} />
             <div style={{ fontSize: 12, fontWeight: 600, color: "#000" }}>{app === "X" ? "Post" : app}</div>
           </div>
-          <div style={{ height: 118 }}><QsPlayArt animate={false} /></div>
+          <div style={{ height: 118, background: QS.field }}><QsClip testId="qs-share-clip" /></div>
           <div style={{ display: "flex", alignItems: "center", gap: 18, padding: "12px 14px" }}>
             <svg width="22" height="20" viewBox="0 0 24 22" fill="none" stroke="#000" strokeWidth="2"><path d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11z"/></svg>
             <svg width="22" height="20" viewBox="0 0 24 22" fill="none" stroke="#000" strokeWidth="2"><path d="M21 11a8 8 0 0 1-11.5 7.2L4 20l1.7-4.6A8 8 0 1 1 21 11z"/></svg>
@@ -6681,24 +6716,47 @@ const QS_GOAL_PHRASE: Record<string, string> = {
   "Teach my players": "teach your players",
 };
 
-function QsPlanRow({ id, name, price, per, tag, selected, onSelect }: {
-  id: "annual" | "weekly"; name: string; price: string; per: string; tag?: string;
+/**
+ * Onboarding paywall — a measured clone of Photoroom's no-trial two-plan paywall
+ * (paywallpro/paywall-gallery capture, 720x1560 px = 390x844 pt, 1.846 px/pt):
+ * page sheet 10 pt under the status bar, 12 pt top corners; 165 pt hero with a
+ * 35 pt white close circle 9 pt from the top / 17 pt from the right, shown at once;
+ * 30 pt heavy title (38 pt line pitch) inset 23 pt; 18 pt bullets on a 39 pt pitch
+ * with 22 pt checks; a pinned bottom panel with 15 pt side insets: two white
+ * 70 pt plan cards (18 pt radius, 9 pt apart, 19 pt bold price, 13 pt sub line,
+ * 18 pt bold two-line "Save" on the right, 2.5 pt accent ring when selected),
+ * a 50 pt full-width CTA (13 pt radius, 19 pt semibold) 9 pt below, then a
+ * centered 14 pt "Cancel anytime." + links row 20 pt below the CTA.
+ * PlaySave swaps: chalk sheet, ink text, field-green accent, burnt-orange CTA,
+ * a real play in the hero, $4.99/week (no trial) and $49.99/year "Save 81%"
+ * preselected, never a per-week or monthly equivalent for the year.
+ */
+function QsPlanCard({ id, price, per, sub, save, selected, onSelect }: {
+  id: "annual" | "weekly"; price: string; per: string; sub?: string; save?: string;
   selected: boolean; onSelect: (p: "annual" | "weekly") => void;
 }) {
   return (
     <button type="button" className="qs-press" role="radio" aria-checked={selected} data-plan={id}
+      aria-label={`${id === "annual" ? "Yearly" : "Weekly"}, ${price} per ${per}${save ? `, ${save}` : ""}`}
       onClick={() => onSelect(id)}
-      style={{ width: "100%", minHeight: 58, display: "flex", alignItems: "center", gap: 8, padding: "0 12px",
-        borderRadius: 16, cursor: "pointer", textAlign: "left", fontFamily: QS.sans, boxSizing: "border-box",
-        background: selected ? QS.fieldWash : QS.card, border: `2px solid ${selected ? QS.field : "rgba(11,36,20,0.10)"}`,
-        transition: "background .18s, border-color .18s" }}>
-      <span aria-hidden="true" style={{ width: 24, height: 24, borderRadius: 12, flex: "none", boxSizing: "border-box",
-        border: selected ? `7px solid ${QS.field}` : `1.5px solid ${QS.line}`, background: "#fff", transition: "border .18s" }} />
-      <span style={{ fontSize: 17, fontWeight: 600, color: QS.ink }}>{name}</span>
-      {tag && <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", background: QS.field, borderRadius: 8, padding: "3px 8px", whiteSpace: "nowrap" }}>{tag}</span>}
-      <span style={{ marginLeft: "auto", flexShrink: 0, fontSize: 17, fontWeight: 600, color: QS.ink, whiteSpace: "nowrap" }}>
-        {price}<span style={{ fontWeight: 400, color: QS.sub }}>/{per}</span>
+      style={{ width: "100%", minHeight: "clamp(56px, 8.3vh, 70px)", display: "flex", alignItems: "center", gap: 10,
+        padding: "8px 18px 8px 16px", borderRadius: 18, border: "none", background: "#fff", cursor: "pointer",
+        textAlign: "left", fontFamily: QS.sans, boxSizing: "border-box",
+        boxShadow: selected
+          ? `inset 0 0 0 2.5px ${QS.field}, 0 2px 10px rgba(11,36,20,0.06)`
+          : "inset 0 0 0 1px rgba(11,36,20,0.10), 0 2px 10px rgba(11,36,20,0.06)",
+        transition: "box-shadow .18s" }}>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 19, fontWeight: 700, color: QS.ink, letterSpacing: "-0.01em", whiteSpace: "nowrap" }}>
+          {price} / {per}
+        </span>
+        {sub && <span style={{ display: "block", marginTop: 3, fontSize: 13, color: QS.sub }}>{sub}</span>}
       </span>
+      {save && (
+        <span style={{ flexShrink: 0, fontSize: 18, fontWeight: 700, lineHeight: 1.12, color: QS.field, textAlign: "right" }}>
+          {save.split(" ").map((w, i) => <span key={i} style={{ display: "block" }}>{w}</span>)}
+        </span>
+      )}
     </button>
   );
 }
@@ -6726,58 +6784,84 @@ function QsPaywall({ goals, onDone }: { goals: string[]; onDone: (how: "purchase
     setBusy(true);
     NativeBridge.purchase(plan);
   };
-  const phrases = goals.map(g => QS_GOAL_PHRASE[g]).filter(Boolean).slice(0, 2);
-  const sub = phrases.length
-    ? `Save and share every play you find to ${phrases.join(" and ")}.`
-    : "Save and share every play you find.";
-  const quiet: React.CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 10px", background: "none", border: "none",
-    color: QS.sub, fontSize: 15, fontFamily: QS.sans, cursor: "pointer" };
+  const goal = goals.map(g => QS_GOAL_PHRASE[g]).filter(Boolean)[0];
+  const bullets: { text: string; more?: boolean }[] = [
+    { text: "Unlimited saves and shares" },
+    { text: "Sorted into folders for you" },
+    { text: "Works with Instagram, X and TikTok", more: true },
+    { text: goal ? `Helps you ${goal}` : "Send any play to your staff", more: true },
+  ];
+  const link: React.CSSProperties = { minHeight: 44, padding: "0 3px", background: "none", border: "none",
+    color: QS.field, fontSize: "inherit", fontWeight: 600, fontFamily: QS.sans, cursor: "pointer" };
+  const dot = <span aria-hidden="true" style={{ color: QS.faint }}>·</span>;
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
-      <div style={{ display: "flex", justifyContent: "flex-end", padding: "calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 10px 0" }}>
-        <button type="button" aria-label="Close" data-testid="qs-paywall-close" onClick={() => { haptic("selection"); onDone("free"); }}
-          style={{ width: 44, height: 44, borderRadius: 22, border: "none", background: "rgba(11,36,20,0.06)",
-            display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: QS.sub }}>
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2 2 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
-        </button>
-      </div>
-      <div style={{ flex: 1, overflowY: "auto", padding: "0 clamp(12px, 6vw, 24px)" }}>
-        <h1 data-testid="qs-paywall-title" style={{ margin: "0", fontFamily: QS.sans, fontSize: "clamp(23px, 4.4vh, 28px)", lineHeight: 1.15,
-          fontWeight: 700, letterSpacing: "-0.025em", color: QS.ink }}>Your playbook is ready. Keep it growing.</h1>
-        <p style={{ margin: "8px 0 0", fontSize: 17, lineHeight: 1.4, color: QS.sub }}>{sub}</p>
-        <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-          {["Unlimited saves into your folders", "Unlimited shares with your staff"].map(line => (
-            <div key={line} style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 17, color: QS.ink }}>
-              <span style={{ width: 24, height: 24, borderRadius: 12, background: QS.fieldWash, display: "flex",
-                alignItems: "center", justifyContent: "center", flex: "none" }}>
-                <svg width="12" height="10" viewBox="0 0 12 10" fill="none"><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke={QS.field} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-              </span>{line}
+    <div data-testid="qs-paywall" style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, background: "#C9D3CC" }}>
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, background: QS.bg,
+        marginTop: "calc(10px + var(--pb-safe-top, env(safe-area-inset-top)))", borderRadius: "12px 12px 0 0", overflow: "hidden" }}>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+          <div className="qs-pw-hero" style={{ position: "relative", background: QS.field, overflow: "hidden" }}>
+            <QsClip testId="qs-paywall-clip" />
+            <div aria-hidden="true" style={{ position: "absolute", inset: 0, background: "linear-gradient(to bottom, rgba(11,36,20,0) 55%, rgba(11,36,20,0.35))" }} />
+            <div aria-hidden="true" style={{ position: "absolute", left: 14, bottom: 12, display: "flex", alignItems: "center", gap: 6,
+              padding: "5px 10px 5px 7px", borderRadius: 14, background: "rgba(255,255,255,0.94)", fontSize: 13, fontWeight: 600, color: QS.ink }}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="8" fill={QS.field}/><path d="M4.6 8.2 7 10.5l4.4-4.8" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
+              Saved to your playbook
             </div>
-          ))}
+            <button type="button" aria-label="Close" data-testid="qs-paywall-close" onClick={() => { haptic("selection"); onDone("free"); }}
+              style={{ position: "absolute", top: 4, right: 12, width: 44, height: 44, padding: 0, border: "none", background: "none",
+                display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
+              <span style={{ width: 35, height: 35, borderRadius: 18, background: "#fff", display: "flex", alignItems: "center",
+                justifyContent: "center", color: QS.ink, boxShadow: "0 1px 4px rgba(11,36,20,0.12)" }}>
+                <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2 2 12" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"/></svg>
+              </span>
+            </button>
+          </div>
+          <div style={{ padding: "clamp(16px, 3.8vh, 32px) 23px 14px" }}>
+            <h1 data-testid="qs-paywall-title" style={{ margin: 0, fontFamily: QS.sans, fontSize: "clamp(24px, 7.7vw, 30px)",
+              lineHeight: 1.27, fontWeight: 700, letterSpacing: "-0.02em", color: QS.ink }}>Save every play worth running.</h1>
+            <ul style={{ listStyle: "none", margin: "clamp(10px, 3.3vh, 28px) 0 0", padding: 0 }}>
+              {bullets.map(b => (
+                <li key={b.text} className={b.more ? "qs-pw-more" : undefined}
+                  style={{ display: "flex", alignItems: "center", gap: 14, minHeight: "clamp(32px, 4.6vh, 39px)",
+                    fontSize: "clamp(16px, 5vw, 18px)", color: QS.ink, fontFamily: QS.sans }}>
+                  <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true" style={{ flex: "none" }}>
+                    <path d="M4 11.5 9 16.5 18.5 6" stroke={QS.field} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
+                  </svg>
+                  {b.text}
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
-        <div role="radiogroup" aria-label="Choose a plan" style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 10 }}>
-          <QsPlanRow id="annual" name="Yearly" tag="Save 81%" price={nativePrice("annual", "$49.99")} per="year"
-            selected={plan === "annual"} onSelect={setPlan} />
-          <QsPlanRow id="weekly" name="Weekly" price={nativePrice("weekly", "$4.99")} per="week"
-            selected={plan === "weekly"} onSelect={setPlan} />
-        </div>
-        <div data-testid="qs-free-note" style={{ marginTop: 12, fontSize: 14, color: QS.sub, textAlign: "center" }}>
-          Or close to keep the free plan: {FREE_ACTION_LIMIT} saves or shares.
-        </div>
-        <div style={{ margin: "10px 0 8px", fontSize: 11, lineHeight: 1.45, color: QS.sub, textAlign: "center" }}>
-          Renews automatically at the price shown until canceled. Weekly has no free trial. Charged to your Apple Account.
-          Cancel at least 24 hours before the period ends in Settings › Apple Account › Subscriptions.
+        <div style={{ position: "relative", padding: "0 15px calc(4px + max(0px, var(--pb-safe-bottom, env(safe-area-inset-bottom)) - 14px))", background: QS.bg }}>
+          <div aria-hidden="true" style={{ position: "absolute", left: 0, right: 0, top: -14, height: 14, background: `linear-gradient(to bottom, rgba(243,248,241,0), ${QS.bg})` }} />
+          <div role="radiogroup" aria-label="Choose a plan" style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+            <QsPlanCard id="weekly" price={nativePrice("weekly", "$4.99")} per="week"
+              selected={plan === "weekly"} onSelect={setPlan} />
+            <QsPlanCard id="annual" price={nativePrice("annual", "$49.99")} per="year" sub="Billed once a year" save="Save 81%"
+              selected={plan === "annual"} onSelect={setPlan} />
+          </div>
+          <button type="button" className="qs-press" data-testid="qs-subscribe" disabled={busy}
+            onClick={() => { if (busy) return; haptic("light"); buy(); }}
+            style={{ marginTop: 9, width: "100%", height: "clamp(46px, 5.9vh, 50px)", borderRadius: 13, border: "none",
+              background: busy ? "rgba(11,36,20,0.12)" : QS.cta, color: busy ? QS.faint : "#fff", fontFamily: QS.sans,
+              fontSize: 19, fontWeight: 600, letterSpacing: "-0.01em", cursor: busy ? "default" : "pointer" }}>
+            {busy ? "Opening App Store…" : "Continue"}
+          </button>
+          {note && <div style={{ marginTop: 6, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note}</div>}
+          <div style={{ marginTop: 2, display: "flex", flexWrap: "wrap", justifyContent: "center", alignItems: "center",
+            fontSize: "clamp(13px, 4.1vw, 14px)", color: QS.sub, fontFamily: QS.sans, whiteSpace: "nowrap" }}>
+            <span style={{ marginRight: 3 }}>Cancel anytime.</span>
+            <button type="button" style={link} data-testid="qs-restore" onClick={() => NativeBridge.restore()}>Restore</button>{dot}
+            <button type="button" style={link} onClick={() => openExternal(LEGAL_URLS.terms)}>Terms</button>{dot}
+            <button type="button" style={link} onClick={() => openExternal(LEGAL_URLS.privacy)}>Privacy</button>
+          </div>
+          <div style={{ marginTop: -7, fontSize: 11, lineHeight: 1.35, color: QS.faint, textAlign: "center", fontFamily: QS.sans }}>
+            <span data-testid="qs-free-note" style={{ color: QS.sub }}>Or close to keep the free plan: {FREE_ACTION_LIMIT} saves or shares.</span>{" "}
+            Renews automatically until canceled. Charged to your Apple Account.
+          </div>
         </div>
       </div>
-      <QsFooter>
-        <QsPrimary label={busy ? "Opening App Store…" : "Continue"} onPress={buy} disabled={busy} testId="qs-subscribe" />
-        {note && <div style={{ marginTop: 8, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note}</div>}
-        <div style={{ display: "flex", justifyContent: "center", gap: 2, marginTop: 4 }}>
-          <button type="button" style={quiet} data-testid="qs-restore" onClick={() => NativeBridge.restore()}>Restore</button>
-          <button type="button" style={quiet} onClick={() => openExternal(LEGAL_URLS.terms)}>Terms</button>
-          <button type="button" style={quiet} onClick={() => openExternal(LEGAL_URLS.privacy)}>Privacy</button>
-        </div>
-      </QsFooter>
     </div>
   );
 }
@@ -6940,7 +7024,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish, onSampleSaved }: {
           paddingTop: "calc(24px + var(--pb-safe-top, env(safe-area-inset-top)))" }}>
           <QsWelcomeDemo />
           <div style={{ padding: "28px 28px 0", textAlign: "center" }}>
-            <h1 style={{ margin: 0, fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em", color: QS.ink, lineHeight: 1.12 }}>
+            <h1 style={{ margin: 0, fontSize: "clamp(27px, 8.5vw, 32px)", fontWeight: 700, letterSpacing: "-0.03em", color: QS.ink, lineHeight: 1.12 }}>
               Every play you find, in one playbook
             </h1>
             <p style={{ margin: "10px auto 0", maxWidth: 300, fontSize: 17, lineHeight: 1.4, color: QS.sub }}>

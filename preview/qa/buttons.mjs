@@ -639,13 +639,20 @@ if (BASE) {
       await tap(p, p.getByTestId("qs-success-continue"));
       await onb(p, "paywall");
     });
-    await check("Paywall", "Onboarding paywall prices", "Yearly $49.99/year 'Save 81%' preselected, Weekly $4.99/week; no per-week/monthly equivalent, no trial, no 'steal'", async () => {
+    await check("Paywall", "Onboarding paywall prices", "Yearly $49.99 / year 'Save 81%' preselected, Weekly $4.99 / week; no per-week/monthly equivalent, no trial, no 'steal'", async () => {
       const b = await bodyText(p);
-      expect(/\$49\.99\/year/.test(b) && /Save 81%/.test(b) && /\$4\.99\/week/.test(b), "prices missing: " + b.slice(0, 200));
+      expect(/\$49\.99\s*\/\s*year/.test(b) && /Save\s+81%/.test(b) && /\$4\.99\s*\/\s*week/.test(b), "prices missing: " + b.slice(0, 200));
       expect(!/\$0\.96|\/mo\b|month|free for \d|trial for|steal/i.test(b), "forbidden copy");
       expect(await p.locator('[data-plan="annual"][aria-checked="true"]').count(), "annual not preselected");
       expect(/Restore/.test(b) && /Terms/.test(b) && /Privacy/.test(b), "Restore/legal links missing");
       await shot(p, "onb-paywall");
+    });
+    await check("Paywall", "Real football clip (hero)", "muted, inline, autoplaying mp4 — no drawn X/O diagram, no play button", async () => {
+      await p.waitForTimeout(1200);
+      const v = await p.evaluate(() => { const e = document.querySelector('[data-testid="qs-paywall-clip"]'); return e ? { muted: e.muted, inline: e.playsInline, paused: e.paused, t: e.currentTime, src: e.currentSrc } : null; });
+      expect(v && v.muted && v.inline && !v.paused && v.t > 0 && /football-play\.mp4/.test(v.src), "clip: " + JSON.stringify(v));
+      expect(!(await p.locator('[data-testid="onboarding"] svg circle[r="4"]').count()), "drawn X/O art still present");
+      return `playing at ${v.t.toFixed(1)} s, muted, inline`;
     });
     await check("Paywall", "Restore / Terms / Privacy", "restore posts to native; legal links open", async () => {
       await clearPosts(p);
