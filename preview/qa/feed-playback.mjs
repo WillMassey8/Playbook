@@ -74,7 +74,7 @@ async function freshLogin({ seed = false, blockAutoplay = false, breakVideo = fa
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
-  await page.getByText("Sign In", { exact: true }).click({ timeout: 25000 });
+  await page.getByText("I already have an account", { exact: true }).click({ timeout: 25000 });
   await page.getByText("Sign in with email").first().click();
   await page.fill('input[type="email"]', EMAIL);
   await page.fill('input[type="password"]', PASSWORD);

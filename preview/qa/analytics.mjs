@@ -443,29 +443,44 @@ await test("email sign-in → signed_in + identify; new account → sign_up_comp
 
 await test("onboarding: screens, paywall_viewed(onboarding), plan_selected, onboarding_completed", async () => {
   const t = await open({});
-  await t.page.getByText("Get Started").first().waitFor({ timeout: 15000 });
-  await t.waitFor("$pageview", p => p.screen_name === "auth_landing");
-  await t.page.getByText("Get Started").first().click();
-  for (let i = 0; i < 16; i++) {
-    const body = await t.page.locator("body").innerText();
-    if (/Continue with Apple|Sign in with email/.test(body) && !/\d\/7/.test(body)) break;
-    const btns = t.page.locator("button:visible"); const n = await btns.count();
-    for (let k = 0; k < n; k++) {
-      const tx = ((await btns.nth(k).innerText().catch(() => "")) || "").trim();
-      const al = (await btns.nth(k).getAttribute("aria-label")) || "";
-      if (tx && !/^(Continue|Back|Skip)/i.test(tx) && al !== "Back") { await btns.nth(k).click({ timeout: 1500 }).catch(() => {}); break; }
-    }
-    await t.page.waitForTimeout(400);
-    const cont = t.page.locator("button:visible, [role=button]:visible").filter({ hasText: /^(Continue|Next|Build|Start|Let|See|Show|Get|Skip|Maybe|Not now|Done)/i }).last();
-    if (await cont.count()) await cont.click({ timeout: 2500 }).catch(() => {});
-    await t.page.waitForTimeout(2600);
-    if (/Building your playbook|Calibrating/.test(await t.page.locator("body").innerText())) await t.page.waitForTimeout(6000);
-  }
+  const pg = t.page;
+  const at = (step) => pg.locator(`[data-testid="onboarding"][data-step="${step}"]`).waitFor({ timeout: 15000 });
+  await at("welcome");
+  await t.waitFor("$pageview", p => p.screen_name === "onboarding_welcome");
+  await pg.getByTestId("qs-get-started").click();
+  await at("signin");
+  await t.waitFor("$pageview", p => p.screen_name === "onboarding_signin");
+  await pg.getByTestId("qs-other-options").click();
+  await pg.fill('input[type=email]', "coach.qa@gmail.com");
+  await pg.fill('input[type=password]', "hunter22");
+  await pg.getByText("Continue", { exact: true }).click();
+  await t.waitFor("signed_in", p => p.method === "email");
+  await at("role");
+  await pg.getByRole("radio", { name: "Head coach" }).click();
+  await at("sources");
+  await pg.getByRole("checkbox", { name: "X", exact: true }).click();
+  await pg.getByTestId("qs-continue").click();
+  await at("goals");
+  await pg.getByRole("checkbox", { name: "Build my playbook" }).click();
+  await pg.getByTestId("qs-continue").click();
+  await at("building");
+  await pg.getByText("Your playbook is ready").waitFor({ timeout: 8000 });
+  await pg.getByTestId("qs-continue").click();
+  await at("firstsave");
+  await pg.getByTestId("qs-sample").click();
+  await pg.getByTestId("qs-success").waitFor({ timeout: 8000 });
+  await t.waitFor("clip_saved");
+  expect(!t.find("onboarding_completed").length, "onboarding_completed fired before the paywall");
+  await pg.getByTestId("qs-success-continue").click();
+  await at("paywall");
   await t.waitFor("paywall_viewed", p => p.trigger === "onboarding");
-  await t.waitFor("plan_selected", p => p.trigger === "onboarding");
-  await t.waitFor("onboarding_completed");
-  expect(t.names().some(n => n === "$pageview"), "no pageviews");
-  expect(t.find("$pageview").some(e => /^onboarding_/.test(e.properties.screen_name)), "no onboarding screen pageviews");
+  await pg.getByRole("radio", { name: /Weekly/ }).click();
+  await t.waitFor("plan_selected", p => p.trigger === "onboarding" && p.plan === "weekly");
+  await pg.getByTestId("qs-paywall-close").click();
+  await t.waitFor("onboarding_completed", p => p.plan === "free");
+  for (const sname of ["welcome", "signin", "role", "sources", "goals", "building", "firstsave", "paywall"])
+    expect(t.find("$pageview").some(e => e.properties.screen_name === "onboarding_" + sname), "no onboarding_" + sname + " pageview");
+  expect(t.find("paywall_viewed").length === 1, "paywall_viewed fired " + t.find("paywall_viewed").length + "x");
   await t.ctx.close();
 });
 

@@ -26,7 +26,7 @@ async function test(name, fn) {
   catch (e) { failures++; results.push(`FAIL  ${name}\n      ${e.message.split("\n")[0]}`); }
 }
 const bodyOf = async (page) => (await page.innerText("body")).replace(/\n+/g, " | ");
-const isLanding = (b) => /Get Started/.test(b) && /Already have an account/.test(b);
+const isLanding = (b) => /Get Started/.test(b) && /I already have an account/.test(b);
 const isSignedIn = async (page) =>
   (await page.locator('button[aria-label="Playbook"]').count()) === 1;
 const isWelcome = (b) => /Welcome back/.test(b) && /Sign in to open your playbook/.test(b);
@@ -36,7 +36,7 @@ async function watchLanding(ctx) {
     window.__seenLanding = false;
     const tick = () => {
       const t = document.body ? document.body.innerText : "";
-      if (/Get Started/.test(t) && /Already have an account/.test(t)) window.__seenLanding = true;
+      if (/Get Started/.test(t) && /I already have an account/.test(t)) window.__seenLanding = true;
     };
     const mo = new MutationObserver(tick);
     const start = () => {

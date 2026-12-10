@@ -66,12 +66,13 @@ const SEED = [
   addedAt: new Date(now - i * 3600e3).toISOString(), gradient: ["#1a2440", "#0d0d0f"],
 }));
 
-async function local({ signedIn = true, seed = SEED, savedCount, shell = true } = {}) {
+async function local({ signedIn = true, seed = SEED, savedCount, shell = true, onboarding = null, feed = null } = {}) {
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   await ctx.route("**/functions/v1/**", r => r.fulfill({ status: 200, contentType: "application/json", body: '{"play":{"id":"mock"},"ok":true}' }));
   await ctx.route("**/rest/v1/**", r => r.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+  if (feed) await ctx.route("**/rest/v1/rpc/feed_plays**", r => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(feed) }));
   await ctx.route("**/auth/v1/**", r => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: "00000000-0000-0000-0000-0000000000aa", email: "qa@local.test", aud: "authenticated" }) }));
-  await ctx.addInitScript(({ seed, key, signedIn, savedCount, shell }) => {
+  await ctx.addInitScript(({ seed, key, signedIn, savedCount, shell, onboarding }) => {
     window.__posts = [];
     if (shell) {
       window.webkit = { messageHandlers: { playbook: { postMessage: m => window.__posts.push(JSON.parse(JSON.stringify(m))) } } };
@@ -87,13 +88,15 @@ async function local({ signedIn = true, seed = SEED, savedCount, shell = true } 
       localStorage.setItem(key, JSON.stringify({ access_token: "qa.local.token", refresh_token: "qa", token_type: "bearer",
         expires_in: 86400, expires_at: exp, user: { id: "00000000-0000-0000-0000-0000000000aa", email: "qa@local.test", aud: "authenticated" } }));
     }
-  }, { seed, key: AUTH_KEY, signedIn, savedCount, shell });
+    if (onboarding) localStorage.setItem("playbook.onboarding.v2", JSON.stringify(onboarding));
+  }, { seed, key: AUTH_KEY, signedIn, savedCount, shell, onboarding });
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("dialog", d => { errors.push("dialog: " + d.message()); d.dismiss(); });
-  await page.goto(signedIn ? `${BASE}?skip=1` : BASE, { waitUntil: "domcontentloaded" });
-  if (signedIn) await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
+  const skip = signedIn && !onboarding;
+  await page.goto(skip ? `${BASE}?skip=1` : BASE, { waitUntil: "domcontentloaded" });
+  if (skip) await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
   await page.waitForTimeout(1200);
   return { ctx, page, errors };
 }
@@ -500,22 +503,23 @@ if (BASE) {
     await s.ctx.close();
   }
 
-  // ── Sign-in / onboarding ───────────────────────────────────────────────────
+  // ── Sign-in / onboarding (Quick start, 9 screens) ─────────────────────────
+  const onb = (p, step) => p.locator(`[data-testid="onboarding"][data-step="${step}"]`).waitFor({ timeout: 15000 });
   {
     const s = await local({ signedIn: false });
     const p = s.page;
-    await p.getByText("Get Started").first().waitFor({ timeout: 15000 });
-    await check("Sign-in", "Sign In → close (X)", "opens the sign-in sheet; labelled X closes it", async () => {
-      await tap(p, p.getByText("Sign In", { exact: true }).first());
+    await onb(p, "welcome");
+    await shot(p, "onb-welcome");
+    await check("Onboarding", "Welcome → I already have an account → close (X)", "opens the sign-in sheet; labelled X closes it", async () => {
+      await tap(p, p.getByTestId("qs-have-account"));
       await p.getByText("Continue with Apple").waitFor({ timeout: T });
       await shot(p, "signin-sheet");
       await tap(p, p.getByRole("button", { name: /^Close$/ }));
       await p.waitForTimeout(500);
       expect(!(await p.getByText("Continue with Apple").count()), "sheet still open");
     });
-    await check("Sign-in", "Continue with Apple", "starts native Sign in with Apple", async () => {
-      await p.goto(BASE); await p.getByText("Get Started").first().waitFor({ timeout: 15000 });
-      await tap(p, p.getByText("Sign In", { exact: true }).first());
+    await check("Sign-in", "Sign-in sheet → Continue with Apple", "starts native Sign in with Apple", async () => {
+      await tap(p, p.getByTestId("qs-have-account"));
       await clearPosts(p);
       await tap(p, p.getByText("Continue with Apple"));
       expect((await posts(p, "signInWithApple")).length === 1, "no signInWithApple");
@@ -525,57 +529,165 @@ if (BASE) {
       await p.evaluate(r => window.dispatchEvent(new CustomEvent("pb-apple-session", { detail: { error: r } })), raw);
       await p.waitForTimeout(500);
       let b = await bodyText(p);
-      expect(!/com\.apple|AuthorizationError/.test(b), "raw error shown: " + (b.match(/The operation[^.]*\.[^)]*\)/) || [""])[0]);
+      expect(!/com\.apple|AuthorizationError/.test(b), "raw error shown");
       expect(/Apple Account|sign in with email/i.test(b), "no friendly error");
       await shot(p, "apple-error");
-      await p.goto(BASE); await p.getByText("Get Started").first().waitFor({ timeout: 15000 });
-      await tap(p, p.getByText("Sign In", { exact: true }).first());
+      await p.goto(BASE); await onb(p, "welcome");
+      await tap(p, p.getByTestId("qs-have-account"));
       await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-apple-session", { detail: { error: "The operation couldn\u2019t be completed. (com.apple.AuthenticationServices.AuthorizationError error 1001.)" } })));
       await p.waitForTimeout(500);
       b = await bodyText(p);
       expect(!/AuthorizationError|didn't finish|isn't available/.test(b), "cancel showed an error");
       return "friendly message; cancel silent";
     });
-    await check("Sign-in", "Sign in with email → Back", "email form; Back returns", async () => {
-      await p.goto(BASE); await p.getByText("Get Started").first().waitFor({ timeout: 15000 });
-      await tap(p, p.getByText("Sign In", { exact: true }).first());
+    await check("Sign-in", "Sign-in sheet → Sign in with email → Back", "email form (Forgot password + Show); Back returns to Welcome", async () => {
       await tap(p, p.getByText("Sign in with email"));
       await p.locator('input[type="email"]').waitFor({ timeout: T });
+      expect(await p.getByTestId("forgot-password").count(), "no Forgot password");
+      expect(await p.getByTestId("toggle-password").count(), "no Show/Hide");
       await tap(p, p.getByRole("button", { name: /^Back$/ }));
-      await p.waitForTimeout(500);
+      await onb(p, "welcome");
     });
-    await check("Onboarding", "Get Started → steps → Back", "1/7 onboarding; Back returns to landing", async () => {
-      await p.goto(BASE); await p.getByText("Get Started").first().waitFor({ timeout: 15000 });
-      await tap(p, p.getByText("Get Started").first());
-      await p.getByText("1/7").waitFor({ timeout: T });
-      await tap(p, p.locator('button[aria-label="Back"]').first());
-      await p.getByText("Get Started").first().waitFor({ timeout: T });
+    await check("Onboarding", "Get Started → Sign in → Back", "screen 2 'Keep your plays safe.' with progress bar; Back returns to Welcome", async () => {
+      await clearPosts(p);
+      await tap(p, p.getByTestId("qs-get-started"));
+      await onb(p, "signin");
+      expect(/Keep your plays safe\./.test(await bodyText(p)), "headline missing");
+      expect(await p.getByTestId("qs-progress").count(), "no progress bar");
+      expect((await posts(p, "haptic")).length > 0, "no haptic on Get Started");
+      await shot(p, "onb-signin");
+      await tap(p, p.getByTestId("qs-back"));
+      await onb(p, "welcome");
     });
-    await check("Onboarding", "Walk all 7 steps", "every Continue works; ends on account / paywall choices", async () => {
-      await tap(p, p.getByText("Get Started").first());
-      const seen = [];
-      for (let i = 0; i < 16; i++) {
-        const b = await bodyText(p);
-        const m = b.match(/(\d)\/7/); seen.push(m ? m[1] : "-");
-        if (!m) break;
-        const btns = p.locator("button:visible");
-        const n = await btns.count();
-        for (let k = 0; k < n; k++) {
-          const t = ((await btns.nth(k).innerText().catch(() => "")) || "").trim();
-          const al = (await btns.nth(k).getAttribute("aria-label")) || "";
-          if (t && !/^(Continue|Back|Skip)/i.test(t) && al !== "Back") { await btns.nth(k).click({ timeout: 1500 }).catch(() => {}); break; }
-        }
-        await p.waitForTimeout(400);
-        const cont = p.locator("button:visible, [role=button]:visible").filter({ hasText: /^(Continue|Next|Build|Start|Let|See|Show|Get|Skip|Maybe|Not now|Done)/i }).last();
-        if (await cont.count()) await cont.click({ timeout: 2500 }).catch(() => {});
-        await p.waitForTimeout(2600);
-        if (/Building your playbook|Calibrating/.test(await bodyText(p))) await p.waitForTimeout(6000);
-      }
-      console.log("      onboarding steps seen: " + seen.join(","));
-      await shot(p, "onboarding-end");
+    await check("Sign-in", "Sign in → Continue with Apple", "Apple first; starts native Sign in with Apple", async () => {
+      await tap(p, p.getByTestId("qs-get-started"));
+      await onb(p, "signin");
+      await clearPosts(p);
+      await tap(p, p.getByTestId("qs-apple"));
+      expect((await posts(p, "signInWithApple")).length === 1, "no signInWithApple");
+    });
+    await check("Sign-in", "Sign in → Other options → Back", "email form; Back returns to screen 2", async () => {
+      await tap(p, p.getByTestId("qs-other-options"));
+      await p.locator('input[type="email"]').waitFor({ timeout: T });
+      await tap(p, p.getByRole("button", { name: /^Back$/ }));
+      await onb(p, "signin");
+    });
+    if (s.errors.length) rows.push({ area: "Onboarding", control: "page errors (signed out)", expected: "none", actual: s.errors.join(" | "), status: "FAIL" });
+    await s.ctx.close();
+  }
+  {
+    // Signed in at screen 2, new coach: screens 3–8.
+    const feed = [{ id: "f1", source_url: "https://x.com/CoachDanCasey/status/1980441997854011558", source_platform: "twitter",
+      title: "Quick Game clip", thumbnail_url: null, embed_url: null, category_name: "Quick Game", created_at: "2026-12-01T00:00:00Z" }];
+    const s = await local({ seed: [], onboarding: { step: "role", role: null, sources: [], goals: [], savedCat: null }, feed });
+    const p = s.page;
+    await check("Onboarding", "Role: one tap", "5 role cards; one tap advances to Where you find plays", async () => {
+      await onb(p, "role");
+      expect((await p.getByRole("radio").count()) === 5, "not 5 roles");
+      await shot(p, "onb-role");
+      await tap(p, p.getByRole("radio", { name: "Offensive coordinator" }));
+      await onb(p, "sources");
+    });
+    await check("Onboarding", "Where you find plays: pick up to 3", "Continue disabled until a pick; a 4th pick is ignored", async () => {
+      expect(await p.getByTestId("qs-continue").isDisabled(), "Continue enabled with no pick");
+      for (const n of ["Instagram", "X", "TikTok", "Facebook"]) await tap(p, p.getByRole("checkbox", { name: n, exact: true }));
+      const on = await p.locator('[role=checkbox][aria-checked="true"]').count();
+      expect(on === 3, `${on} picked`);
+      await shot(p, "onb-sources");
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "goals");
+    });
+    await check("Onboarding", "What you want PlaySave to do → Building", "pick → Continue; ~4 s build ends on 'Your playbook is ready'", async () => {
+      await tap(p, p.getByRole("checkbox", { name: "Share with my staff" }));
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "building");
+      const t0 = Date.now();
+      await p.getByText("Your playbook is ready").waitFor({ timeout: 8000 });
+      const ms = Date.now() - t0;
+      expect(ms > 2500, `build only took ${ms} ms`);
+      await shot(p, "onb-building");
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "firstsave");
+      return `ready after ${ms} ms`;
+    });
+    await check("Onboarding", "Save your first play → Open Instagram", "5-tap share tutorial; button opens the first picked app", async () => {
       const b = await bodyText(p);
-      expect(/Continue with Apple|email/i.test(b), "did not reach sign-up: " + b.slice(0, 160));
-      return b.slice(0, 120);
+      expect(/Tap Share/.test(b), "no tutorial step");
+      await clearPosts(p);
+      await tap(p, p.getByTestId("qs-open-app"));
+      await urlPosted(p, /instagram\.com/);
+      await shot(p, "onb-firstsave");
+    });
+    await check("Onboarding", "Share from the share sheet → success sheet", "a share from the extension shows 'Play saved' with its folder", async () => {
+      await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-add-categorized", { detail: { items: [
+        { url: "https://x.com/CoachDanCasey/status/2069095673417318780", categoryId: "5", categoryName: "Play Action" }] } })));
+      await p.getByTestId("qs-success").waitFor({ timeout: 8000 });
+      expect(/Play Action/.test(await bodyText(p)), "folder not named");
+      await shot(p, "onb-saved");
+    });
+    await check("Onboarding", "Success sheet → Save another play", "reopens the app; sheet closes", async () => {
+      await clearPosts(p);
+      await tap(p, p.getByTestId("qs-save-another"));
+      await urlPosted(p, /instagram\.com/);
+      await p.waitForTimeout(400);
+      expect(!(await p.getByTestId("qs-success").count()), "sheet still open");
+    });
+    await check("Onboarding", "Try with a sample play", "saves a real feed clip; success sheet names its folder", async () => {
+      await tap(p, p.getByTestId("qs-sample"));
+      await p.getByTestId("qs-success").waitFor({ timeout: 8000 });
+      expect(/Quick Game/.test(await bodyText(p)), "folder not named");
+      await tap(p, p.getByTestId("qs-success-continue"));
+      await onb(p, "paywall");
+    });
+    await check("Paywall", "Onboarding paywall prices", "Yearly $49.99/year 'Save 81%' preselected, Weekly $4.99/week; no per-week/monthly equivalent, no trial, no 'steal'", async () => {
+      const b = await bodyText(p);
+      expect(/\$49\.99\/year/.test(b) && /Save 81%/.test(b) && /\$4\.99\/week/.test(b), "prices missing: " + b.slice(0, 200));
+      expect(!/\$0\.96|\/mo\b|month|free for \d|trial for|steal/i.test(b), "forbidden copy");
+      expect(await p.locator('[data-plan="annual"][aria-checked="true"]').count(), "annual not preselected");
+      expect(/Restore/.test(b) && /Terms/.test(b) && /Privacy/.test(b), "Restore/legal links missing");
+      await shot(p, "onb-paywall");
+    });
+    await check("Paywall", "Restore / Terms / Privacy", "restore posts to native; legal links open", async () => {
+      await clearPosts(p);
+      await tap(p, p.getByTestId("qs-restore"));
+      expect((await posts(p, "restore")).length === 1, "no restore");
+      await tap(p, p.getByRole("button", { name: "Terms", exact: true }));
+      await urlPosted(p, /terms\.html/);
+      await tap(p, p.getByRole("button", { name: "Privacy", exact: true }));
+      await urlPosted(p, /privacy\.html/);
+    });
+    await check("Paywall", "Continue → one purchase; success → Home", "one App Store purchase per tap burst; success lands in the app", async () => {
+      await clearPosts(p);
+      await p.getByTestId("qs-subscribe").click();
+      await p.getByTestId("qs-subscribe").click({ force: true }).catch(() => {});
+      const buys = await posts(p, "purchase");
+      expect(buys.length === 1 && buys[0].plan === "annual", "purchases: " + JSON.stringify(buys));
+      await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-purchase-result", { detail: { success: true, plan: "annual" } })));
+      await p.locator('[data-testid="onboarding"]').waitFor({ state: "detached", timeout: 8000 });
+      await p.waitForTimeout(800);
+      expect(/Quick Game/.test(await bodyText(p)), "not in the saved play's folder");
+      const flag = await p.evaluate(() => localStorage.getItem("playbook.onboarding.v2"));
+      expect(flag === null, "onboarding flag left behind");
+      await shot(p, "onb-home");
+    });
+    if (s.errors.length) rows.push({ area: "Onboarding", control: "page errors (signed in)", expected: "none", actual: s.errors.join(" | "), status: "FAIL" });
+    await s.ctx.close();
+  }
+  {
+    const s = await local({ onboarding: { step: "paywall", role: "Head coach", sources: ["X"], goals: [], savedCat: "Quick Game" } });
+    const p = s.page;
+    await check("Paywall", "Close (X) → free tier Home", "closing lands in the playbook folder with the saved play", async () => {
+      await onb(p, "paywall");
+      await tap(p, p.getByTestId("qs-paywall-close"));
+      await p.locator('[data-testid="onboarding"]').waitFor({ state: "detached", timeout: 8000 });
+      await p.waitForTimeout(800);
+      expect(/Quick Game/.test(await bodyText(p)), "not in the Quick Game folder");
+      await shot(p, "onb-free-home");
+    });
+    await check("Onboarding", "Returning signed-in coach", "relaunch skips onboarding", async () => {
+      await p.goto(BASE, { waitUntil: "domcontentloaded" });
+      await p.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
+      expect(!(await p.locator('[data-testid="onboarding"]').count()), "onboarding shown");
     });
     await s.ctx.close();
   }
@@ -588,9 +700,9 @@ if (PROD && QA) {
   await ctx.route("**/functions/v1/ingest-shared-url", r => r.fulfill({ status: 200, contentType: "application/json", body: '{"play":{"id":"mock"}}' }));
   const p = await ctx.newPage();
   const errs = []; p.on("pageerror", e => errs.push(e.message));
-  await p.goto(PROD); await p.getByText("Sign In", { exact: true }).waitFor({ timeout: 20000 });
+  await p.goto(PROD); await p.getByText("I already have an account", { exact: true }).waitFor({ timeout: 20000 });
   await check("Prod", "Wrong password", "shows an error, stays signed out", async () => {
-    await p.getByText("Sign In", { exact: true }).click(); await p.getByText("Sign in with email").click();
+    await p.getByText("I already have an account", { exact: true }).click(); await p.getByText("Sign in with email").click();
     await p.fill('input[type=email]', EM); await p.fill('input[type=password]', "wrong-password-123");
     await p.getByRole("button", { name: /^Continue$/ }).last().click();
     await p.getByText(/don't match|didn't match|Invalid|incorrect|wrong/i).first().waitFor({ timeout: 10000 });

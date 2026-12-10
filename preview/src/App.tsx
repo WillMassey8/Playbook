@@ -6222,682 +6222,857 @@ function GlowButton({ label, onPress, accent = false, disabled = false }:
   );
 }
 
-// ─── ONBOARDING ───────────────────────────────────────────────────────────────
-type OnboardingUserType = "coach" | "fan";
-type OnboardingLevel = "hs" | "college" | "youth" | "pro";
-type OnboardingStaff = "solo" | "staff" | "large";
-type OnboardingPain =
-  | "save_forget" | "cant_find" | "group_chat_lost" | "scroll_again";
-type OnboardingVolume = "light" | "medium" | "heavy" | "constant";
-type OnboardingPlan = "annual" | "weekly" | "free";
-
-type OnboardingAnswers = {
-  userType: OnboardingUserType | null;
-  level: OnboardingLevel | null;
-  staff: OnboardingStaff | null;
-  pain: OnboardingPain | null;
-  volume: OnboardingVolume | null;
-  plan: OnboardingPlan;
+// ─── ONBOARDING: Quick start (9 screens) ─────────────────────────────────────
+// Option 1 from the onboarding research Page (Dec 10): Welcome → Sign in →
+// Role → Where you find plays → What you want → Building → Save your first
+// play → Paywall → Home. Progress persists in localStorage so a coach who
+// signs in at screen 2 (or relaunches) picks up where they left off.
+const QS = {
+  bg: "#F3F8F1", ink: "#0B2414", field: "#1A7338", cta: "#B84400",
+  sub: "#55705E", faint: "#8FA898", card: "#FFFFFF", line: "rgba(11,36,20,0.12)",
+  fieldWash: "#E4F1E7",
+  sans: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif",
+  ease: "cubic-bezier(0.32, 0.72, 0, 1)",
+};
+const QS_KEY = "playbook.onboarding.v2";
+type QsStep = "welcome" | "signin" | "role" | "sources" | "goals" | "building" | "firstsave" | "paywall";
+const QS_STEPS: QsStep[] = ["welcome", "signin", "role", "sources", "goals", "building", "firstsave", "paywall"];
+type QsState = { step: QsStep; role: string | null; sources: string[]; goals: string[]; savedCat: string | null };
+const QS_ROLES = ["Head coach", "Offensive coordinator", "Defensive coordinator", "Position coach", "Analyst or other"];
+const QS_SOURCES = ["Instagram", "X", "TikTok", "YouTube", "Facebook", "Group chats"];
+const QS_GOALS = ["Build my playbook", "Prep for game week", "Share with my staff", "Study new schemes", "Teach my players"];
+// Apps PlaySave can save from (isSupportedClipUrl). YouTube and group chats
+// are answers we record, not apps the "Open …" button can send a coach to.
+const QS_OPEN: Record<string, string> = {
+  Instagram: "https://www.instagram.com/",
+  X: "https://x.com/",
+  TikTok: "https://www.tiktok.com/",
+  Facebook: "https://www.facebook.com/",
 };
 
-type OnboardingStepId =
-  | "who" | "level" | "staff" | "pain" | "volume"
-  | "building" | "preview" | "paywall";
-
-// Coach: 8 steps. Fan: 6 steps (skip level + staff).
-function onboardingSteps(userType: OnboardingUserType | null): OnboardingStepId[] {
-  if (userType === "coach") {
-    return ["who", "level", "staff", "pain", "volume", "building", "preview", "paywall"];
-  }
-  if (userType === "fan") {
-    return ["who", "pain", "volume", "building", "preview", "paywall"];
-  }
-  return ["who"];
+function readQs(): QsState | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QS_KEY) || "null");
+    if (!raw || !QS_STEPS.includes(raw.step)) return null;
+    return {
+      step: raw.step, role: typeof raw.role === "string" ? raw.role : null,
+      sources: Array.isArray(raw.sources) ? raw.sources.filter((s: unknown) => typeof s === "string") : [],
+      goals: Array.isArray(raw.goals) ? raw.goals.filter((s: unknown) => typeof s === "string") : [],
+      savedCat: typeof raw.savedCat === "string" ? raw.savedCat : null,
+    };
+  } catch { return null; }
 }
+function writeQs(s: QsState) { try { localStorage.setItem(QS_KEY, JSON.stringify(s)); } catch { /* full */ } }
+function clearQs() { try { localStorage.removeItem(QS_KEY); } catch { /* ignore */ } }
+/** True while a coach is mid-onboarding (past the welcome screen). */
+function onboardingInProgress(): boolean { return readQs() != null; }
 
-// Estimate monthly clip volume from their answer (used on personalized preview)
-function estimateMonthlyClips(v: OnboardingVolume | null): number {
-  switch (v) {
-    case "light":    return 8;
-    case "medium":   return 25;
-    case "heavy":    return 60;
-    case "constant": return 120;
-    default:         return 0;
-  }
-}
+const QS_CSS = `
+@keyframes qsInF { from { transform: translateX(40px); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes qsInB { from { transform: translateX(-40px); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes qsFade { from { opacity: 0 } to { opacity: 1 } }
+@keyframes qsRise { from { transform: translateY(14px); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes qsSheet { from { transform: translateY(100%) } to { transform: none } }
+@keyframes qsRing { 0% { box-shadow: 0 0 0 0 rgba(26,115,56,.55) } 70% { box-shadow: 0 0 0 11px rgba(26,115,56,0) } 100% { box-shadow: 0 0 0 0 rgba(26,115,56,0) } }
+@keyframes qsDraw { from { stroke-dashoffset: 120 } to { stroke-dashoffset: 0 } }
+@keyframes qsPop { 0% { transform: scale(.6); opacity: 0 } 60% { transform: scale(1.08); opacity: 1 } 100% { transform: scale(1) } }
+.qs-press { transition: transform .12s ease, opacity .12s ease; -webkit-tap-highlight-color: transparent; }
+.qs-press:active { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) {
+  .qs-anim, .qs-anim * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition: none !important; }
+}`;
 
-function OnboardingOption({
-  label, selected, onClick, multi = false,
-}: { label: string; selected: boolean; onClick: () => void; multi?: boolean }) {
+function QsPrimary({ label, onPress, disabled = false, testId }: {
+  label: string; onPress: () => void; disabled?: boolean; testId?: string;
+}) {
   return (
-    <button type="button" onClick={onClick}
-      style={{
-        width:"100%", textAlign:"left",
-        background: selected ? STEEP.apricotWash : STEEP.white,
-        border:`1.5px solid ${selected ? STEEP.rust : "rgba(167,170,175,0.35)"}`,
-        borderRadius:16, padding:"16px 18px",
-        cursor:"pointer", transition:"border-color .15s, background .15s",
-        display:"flex", alignItems:"flex-start", justifyContent:"space-between", gap:14,
-      }}>
-      <span style={{ fontSize:15, color:STEEP.ink, letterSpacing:"-0.009em",
-        fontWeight: selected ? 500 : 400, lineHeight:1.45, flex:1 }}>{label}</span>
-      {multi ? (
-        <div style={{
-          width:20, height:20, borderRadius:6, flexShrink:0, marginTop:2,
-          border:`1.5px solid ${selected ? STEEP.rust : STEEP.dove}`,
-          background: selected ? STEEP.rust : "transparent",
-          display:"flex", alignItems:"center", justifyContent:"center",
-        }}>
-          {selected && (
-            <svg width="10" height="8" viewBox="0 0 10 8" fill="none">
-              <path d="M1 4l3 3 5-6" stroke="#fff" strokeWidth="1.6"
-                strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          )}
-        </div>
-      ) : selected ? (
-        <div style={{ width:8, height:8, borderRadius:"50%",
-          background:STEEP.rust, flexShrink:0, marginTop:7 }} />
-      ) : null}
+    <button type="button" className="qs-press" data-testid={testId} disabled={disabled}
+      onClick={() => { if (disabled) return; haptic("light"); onPress(); }}
+      style={{ width: "100%", height: 56, borderRadius: 28, border: "none", fontFamily: QS.sans,
+        background: disabled ? "rgba(11,36,20,0.12)" : QS.cta, color: disabled ? QS.faint : "#fff",
+        fontSize: 17, fontWeight: 600, letterSpacing: "-0.01em", cursor: disabled ? "default" : "pointer",
+        transition: "background .2s, color .2s" }}>
+      {label}
     </button>
   );
 }
 
-const OB_PAD = 28;
-
-function OnboardingStepShell({ title, subtitle, children }: {
-  title: string; subtitle?: string; children: React.ReactNode;
-}) {
+function QsQuiet({ label, onPress, testId }: { label: string; onPress: () => void; testId?: string }) {
   return (
-    <div style={{ display:"flex", flexDirection:"column" }}>
-      <div style={{ marginBottom: subtitle ? 12 : 0 }}>
-        <h1 style={{
-          fontFamily: STEEP.serif, fontSize: 28, fontWeight: 400,
-          color: STEEP.ink, letterSpacing: "-0.03em",
-          lineHeight: 1.18, margin: 0,
-        }}>{title}</h1>
-        {subtitle && (
-          <p style={{
-            fontSize: 15, color: STEEP.graphite, lineHeight: 1.5,
-            letterSpacing: "-0.009em", margin: "12px 0 0",
-          }}>{subtitle}</p>
-        )}
+    <button type="button" className="qs-press" data-testid={testId} onClick={onPress}
+      style={{ width: "100%", minHeight: 44, marginTop: 6, background: "none", border: "none",
+        color: QS.ink, fontSize: 16, fontWeight: 600, fontFamily: QS.sans, cursor: "pointer" }}>
+      {label}
+    </button>
+  );
+}
+
+function QsAppleButton({ onPress }: { onPress: () => void }) {
+  // Apple's HIG: the Sign in with Apple button is black, white or outlined —
+  // never a brand color — so this screen's one "primary" is black by rule.
+  return (
+    <button type="button" className="qs-press" data-testid="qs-apple" onClick={() => { haptic("light"); onPress(); }}
+      style={{ width: "100%", height: 56, borderRadius: 28, border: "none", background: "#000", color: "#fff",
+        display: "flex", alignItems: "center", justifyContent: "center", gap: 8, cursor: "pointer",
+        fontFamily: QS.sans, fontSize: 17, fontWeight: 600, letterSpacing: "-0.01em" }}>
+      <svg width="16" height="19" viewBox="0 0 17 20" fill="#fff" aria-hidden="true">
+        <path d="M14.04 10.57c-.02-2.15 1.75-3.18 1.83-3.23-1-1.46-2.55-1.66-3.1-1.68-1.32-.14-2.58.78-3.25.78-.67 0-1.7-.76-2.8-.74C5.1 5.72 3.6 6.67 2.77 8.12 1.08 11.06 2.33 15.41 4 17.6c.83 1.18 1.82 2.5 3.12 2.45 1.25-.05 1.72-.8 3.23-.8 1.5 0 1.93.8 3.24.78 1.35-.02 2.2-1.2 3.02-2.39a10.8 10.8 0 001.38-2.75c-.03-.01-2.67-1.02-2.69-4.05-.02.13 0 .13 0 .13z"/>
+        <path d="M11.72 3.44c.68-.83 1.14-1.98 1.01-3.13-1 .04-2.2.67-2.9 1.49-.63.72-1.19 1.88-1.04 2.99 1.11.08 2.25-.56 2.93-1.35z"/>
+      </svg>
+      Continue with Apple
+    </button>
+  );
+}
+
+function QsTopBar({ index, total, onBack }: { index: number; total: number; onBack?: () => void }) {
+  const pct = Math.max(0, Math.min(1, index / total));
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8,
+      padding: "calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 16px 0 6px", minHeight: 50 }}>
+      {onBack ? (
+        <button type="button" aria-label="Back" data-pb-back data-testid="qs-back" onClick={() => { haptic("selection"); onBack(); }}
+          style={{ width: 44, height: 44, display: "flex", alignItems: "center", justifyContent: "center",
+            background: "none", border: "none", cursor: "pointer", color: QS.ink }}>
+          <svg width="11" height="19" viewBox="0 0 11 19" fill="none" aria-hidden="true">
+            <path d="M9.5 1.5 1.75 9.5l7.75 8" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        </button>
+      ) : <div style={{ width: 44 }} />}
+      <div role="progressbar" aria-label="Setup progress" aria-valuemin={0} aria-valuemax={total} aria-valuenow={index}
+        data-testid="qs-progress"
+        style={{ flex: 1, height: 6, borderRadius: 3, background: "rgba(11,36,20,0.10)", overflow: "hidden" }}>
+        <div style={{ height: "100%", width: `${pct * 100}%`, background: QS.field, borderRadius: 3,
+          transition: `width .5s ${QS.ease}` }} />
       </div>
-      <div style={{ marginTop: 28, display:"flex", flexDirection:"column", gap: 10 }}>
-        {children}
-      </div>
+      <div style={{ width: 28 }} />
     </div>
   );
 }
 
-// "Building your playbook..." animated loader — Noom-style proof of effort
-function BuildingPlaybookStep({ onDone, userType }:
-  { onDone:()=>void; userType: OnboardingUserType | null }) {
-  const [progress, setProgress] = useState(0);
-  const stages = userType === "fan"
-    ? [
-        "Analyzing your saving habits",
-        "Building your personal playbook",
-        "Connecting X & Instagram sources",
-        "Setting up your library",
-      ]
-    : [
-        "Analyzing your coaching workflow",
-        "Building your playbook",
-        "Mapping your install needs",
-        "Calibrating clip categories",
-      ];
-  const [stage, setStage] = useState(0);
+function QsTitle({ title, sub }: { title: string; sub?: string }) {
+  return (
+    <div style={{ padding: "14px 24px 0" }}>
+      <h1 style={{ margin: 0, fontFamily: QS.sans, fontSize: 30, lineHeight: 1.15, fontWeight: 700,
+        letterSpacing: "-0.025em", color: QS.ink }}>{title}</h1>
+      {sub && <p style={{ margin: "8px 0 0", fontSize: 17, lineHeight: 1.4, color: QS.sub }}>{sub}</p>}
+    </div>
+  );
+}
 
+function QsChoice({ label, selected, onPress, multi = false, index = 0 }: {
+  label: string; selected: boolean; onPress: () => void; multi?: boolean; index?: number;
+}) {
+  return (
+    <button type="button" className="qs-press" role={multi ? "checkbox" : "radio"} aria-checked={selected}
+      onClick={onPress}
+      style={{ width: "100%", minHeight: 58, display: "flex", alignItems: "center", gap: 12,
+        padding: "0 18px", borderRadius: 16, cursor: "pointer", textAlign: "left", fontFamily: QS.sans,
+        background: selected ? QS.fieldWash : QS.card, boxSizing: "border-box",
+        border: `2px solid ${selected ? QS.field : "transparent"}`,
+        boxShadow: selected ? "none" : "0 1px 2px rgba(11,36,20,0.06), 0 0 0 1px rgba(11,36,20,0.06)",
+        transition: "background .18s, border-color .18s",
+        animation: `qsRise .4s ${QS.ease} both`, animationDelay: `${60 + index * 45}ms` }}>
+      <span style={{ flex: 1, fontSize: 17, fontWeight: selected ? 600 : 500, color: QS.ink, letterSpacing: "-0.01em" }}>{label}</span>
+      <span aria-hidden="true" style={{ width: 24, height: 24, borderRadius: multi ? 7 : 12, flex: "none",
+        boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center",
+        background: selected ? QS.field : "transparent", border: selected ? "none" : `1.5px solid ${QS.line}`,
+        transition: "background .18s" }}>
+        {selected && (
+          <svg width="12" height="10" viewBox="0 0 12 10" fill="none" style={{ animation: `qsPop .25s ${QS.ease}` }}>
+            <path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+        )}
+      </span>
+    </button>
+  );
+}
+
+/** Bottom-anchored action area above the home indicator. */
+function QsFooter({ children }: { children: React.ReactNode }) {
+  return (
+    <div style={{ padding: "12px 24px calc(14px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))",
+      background: `linear-gradient(to bottom, rgba(243,248,241,0), ${QS.bg} 22%)` }}>
+      {children}
+    </div>
+  );
+}
+
+/** Small field diagram used as the "clip" in the demos (drawn, not a real video). */
+function QsPlayArt({ animate = true }: { animate?: boolean }) {
+  const route = (d: string, delay: number) => (
+    <path d={d} stroke="#fff" strokeWidth="2.4" fill="none" strokeLinecap="round" strokeLinejoin="round"
+      strokeDasharray="120" style={animate ? { animation: `qsDraw 1.6s ${QS.ease} ${delay}s both` } : undefined} />
+  );
+  return (
+    <svg viewBox="0 0 160 100" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <rect width="160" height="100" fill="#1F6B3A" />
+      {[20, 45, 70].map(y => <line key={y} x1="0" x2="160" y1={y} y2={y} stroke="rgba(255,255,255,0.18)" strokeWidth="1" />)}
+      {[56, 68, 80, 92, 104].map(x => <circle key={x} cx={x} cy="78" r="4" fill="none" stroke="#fff" strokeWidth="2" />)}
+      <circle cx="80" cy="90" r="4" fill="none" stroke="#fff" strokeWidth="2" />
+      <circle cx="24" cy="78" r="4" fill="none" stroke="#fff" strokeWidth="2" />
+      <circle cx="136" cy="78" r="4" fill="none" stroke="#fff" strokeWidth="2" />
+      {route("M24 74 L24 40 L52 22", 0.1)}
+      {route("M136 74 L136 50 L112 30", 0.3)}
+      {route("M80 86 L80 66 L100 56", 0.5)}
+    </svg>
+  );
+}
+
+/** Screen 1 loop: a clip from a post becomes a play in a playbook folder. */
+function QsWelcomeDemo() {
+  const reduced = useReducedMotion();
+  const [stage, setStage] = useState(reduced ? 3 : 0);
   useEffect(() => {
-    const totalMs = 2400;
-    const tickMs = 40;
-    const totalTicks = totalMs / tickMs;
-    let t = 0;
-    const interval = setInterval(() => {
-      t += 1;
-      const p = Math.min(t / totalTicks, 1);
-      setProgress(p);
-      const newStage = Math.min(stages.length - 1, Math.floor(p * stages.length));
-      setStage(newStage);
-      if (p >= 1) {
-        clearInterval(interval);
-        setTimeout(onDone, 350);
-      }
-    }, tickMs);
-    return () => clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
+    if (reduced) return;
+    const t = window.setInterval(() => setStage(s => (s + 1) % 4), 1500);
+    return () => window.clearInterval(t);
+  }, [reduced]);
+  const flying = stage >= 2;
   return (
-    <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
-      justifyContent:"center", textAlign:"center", paddingTop:40, paddingBottom:40 }}>
-      {/* Circular progress */}
-      <div style={{ position:"relative", width:120, height:120, marginBottom:32 }}>
-        <svg width="120" height="120" viewBox="0 0 120 120"
-          style={{ transform:"rotate(-90deg)" }}>
-          <circle cx="60" cy="60" r="52" fill="none"
-            stroke="rgba(167,170,175,0.25)" strokeWidth="4"/>
-          <circle cx="60" cy="60" r="52" fill="none"
-            stroke={STEEP.rust} strokeWidth="4" strokeLinecap="round"
-            strokeDasharray={`${2 * Math.PI * 52}`}
-            strokeDashoffset={`${2 * Math.PI * 52 * (1 - progress)}`}
-            style={{ transition:"stroke-dashoffset .12s linear" }}/>
-        </svg>
-        <div style={{ position:"absolute", inset:0, display:"flex",
-          alignItems:"center", justifyContent:"center",
-          fontFamily: STEEP.serif, fontSize:32, color:STEEP.ink,
-          letterSpacing:"-0.02em", fontVariantNumeric:"tabular-nums" }}>
-          {Math.round(progress * 100)}%
+    <div className="qs-anim" aria-label="A clip from a post being saved into a playbook folder" role="img"
+      style={{ position: "relative", width: 280, height: 300, margin: "0 auto" }}>
+      {/* The post */}
+      <div style={{ position: "absolute", left: 20, top: 0, width: 240, borderRadius: 20, background: QS.card,
+        boxShadow: "0 10px 30px rgba(11,36,20,0.12)", overflow: "hidden",
+        transform: flying ? "translateY(-8px) scale(0.96)" : "none", opacity: flying ? 0.5 : 1,
+        transition: `transform .6s ${QS.ease}, opacity .6s` }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px" }}>
+          <div style={{ width: 24, height: 24, borderRadius: 12, background: "#D9E6DC" }} />
+          <div style={{ width: 90, height: 8, borderRadius: 4, background: "#D9E6DC" }} />
+        </div>
+        <div style={{ height: 135, opacity: flying ? 0 : 1, transition: "opacity .3s" }}>
+          <QsPlayArt key={stage === 0 ? "a" : "b"} animate={stage === 0} />
+        </div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px" }}>
+          <div style={{ width: 60, height: 8, borderRadius: 4, background: "#E7EFE9" }} />
+          <div style={{ fontSize: 13, fontWeight: 600, color: "#fff", background: QS.field, borderRadius: 14,
+            padding: "6px 12px", transform: stage === 1 ? "scale(0.92)" : "none",
+            boxShadow: stage === 1 ? "0 0 0 4px rgba(26,115,56,0.25)" : "none",
+            transition: "transform .2s, box-shadow .2s" }}>Save to PlaySave</div>
         </div>
       </div>
-      <h1 style={{
-        fontFamily: STEEP.serif, fontSize:26, fontWeight:400,
-        color: STEEP.ink, letterSpacing:"-0.03em",
-        lineHeight:1.2, margin:0, marginBottom:14,
-      }}>
-        Building your playbook…
-      </h1>
-      <p style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em",
-        lineHeight:1.5, margin:0, transition:"opacity .25s" }}>
-        {stages[stage]}
-      </p>
+      {/* The clip flying into the folder */}
+      <div style={{ position: "absolute", left: flying ? 46 : 20, top: flying ? 214 : 44,
+        width: flying ? 52 : 240, height: flying ? 34 : 135, borderRadius: flying ? 6 : 0, overflow: "hidden",
+        opacity: stage === 0 || stage === 1 ? 0 : stage === 2 ? 1 : 0,
+        transition: `all .7s ${QS.ease}, opacity .25s ${stage === 3 ? "0s" : ".05s"}` }}>
+        <QsPlayArt animate={false} />
+      </div>
+      {/* The folder */}
+      <div style={{ position: "absolute", left: 20, right: 20, top: 200, height: 76, borderRadius: 18, background: QS.card,
+        boxShadow: "0 6px 20px rgba(11,36,20,0.10)", display: "flex", alignItems: "center", gap: 12, padding: "0 16px",
+        border: `2px solid ${stage === 3 ? QS.field : "transparent"}`, transition: "border-color .3s" }}>
+        <svg width="34" height="28" viewBox="0 0 34 28" aria-hidden="true">
+          <path d="M2 6a3 3 0 0 1 3-3h8l3 3h13a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z" fill={QS.field} />
+        </svg>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 16, fontWeight: 600, color: QS.ink }}>Play Action</div>
+          <div style={{ fontSize: 13, color: QS.sub, marginTop: 2 }}>Pass Plays</div>
+        </div>
+        <div style={{ fontSize: 15, fontWeight: 600, color: stage === 3 ? QS.field : QS.faint, transition: "color .3s" }}>
+          {stage === 3 ? "1 play" : "0 plays"}
+        </div>
+      </div>
     </div>
   );
 }
 
-// Personalized plan preview based on their answers (Noom-style proof of listening)
-function PlanPreviewStep({ answers }: { answers: OnboardingAnswers }) {
-  const monthly = estimateMonthlyClips(answers.volume);
-  const yearly = monthly * 12;
-  const painLine: Record<OnboardingPain, string> = {
-    save_forget: "You'll come back to every play you save",
-    cant_find: "You'll find any play in under 5 seconds",
-    group_chat_lost: "No more clips dying in the group chat",
-    scroll_again: "Stop scrolling X for that one play",
-  };
-
-  const role = answers.userType === "fan" ? "fan" : "coach";
-  const levelLabel: Record<OnboardingLevel, string> = {
-    hs: "high school", college: "college", youth: "youth", pro: "pro",
-  };
-  const roleLine = answers.userType === "coach" && answers.level
-    ? `${levelLabel[answers.level]} coach`
-    : role;
-
+/**
+ * Screen 7 loop: the five real iPhone taps that put PlaySave in the share
+ * menu (Share → More → Edit → + → Done), redrawn — not a recording.
+ */
+const QS_SHARE_STEPS = ["Tap Share", "Tap More", "Tap Edit", "Tap + next to PlaySave", "Tap Done"];
+function QsShareDemo({ app }: { app: string }) {
+  const reduced = useReducedMotion();
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setI(s => (s + 1) % 5), reduced ? 4000 : 2600);
+    return () => window.clearInterval(t);
+  }, [reduced]);
+  const ring = (on: boolean): React.CSSProperties => on
+    ? { boxShadow: "0 0 0 3px #fff, 0 0 0 6px " + QS.field, animation: "qsRing 1.3s ease-out infinite" }
+    : {};
+  const icon = (bg: string, label: string, on = false, glyph?: React.ReactNode) => (
+    <div style={{ width: 52, display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+      <div style={{ width: 46, height: 46, borderRadius: 12, background: bg, display: "flex", alignItems: "center",
+        justifyContent: "center", color: "#fff", fontSize: 18, fontWeight: 700, ...ring(on) }}>{glyph}</div>
+      <div style={{ fontSize: 10, color: "#3c3c43" }}>{label}</div>
+    </div>
+  );
+  const row = (name: string, bg: string, right: React.ReactNode) => (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderTop: "0.5px solid rgba(60,60,67,0.18)" }}>
+      <div style={{ width: 26, height: 26, borderRadius: 7, background: bg }} />
+      <div style={{ flex: 1, fontSize: 14, color: "#000" }}>{name}</div>
+      {right}
+    </div>
+  );
+  const plus = (on: boolean) => (
+    <div style={{ width: 22, height: 22, borderRadius: 11, background: "#34C759", color: "#fff", fontSize: 18,
+      lineHeight: "22px", textAlign: "center", fontWeight: 600, ...ring(on) }}>+</div>
+  );
+  const sheet = (children: React.ReactNode, tall = false) => (
+    <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, top: tall ? 34 : undefined,
+      background: "#F2F2F7", borderRadius: "16px 16px 0 0", padding: "10px 0 12px",
+      animation: `qsSheet .45s ${QS.ease}` }}>{children}</div>
+  );
   return (
-    <OnboardingStepShell
-      title="Your playbook is ready"
-      subtitle="Based on your answers, here's what PlaySave will do for you.">
-
-      {/* Hero stat card */}
-      <div style={{
-        background: STEEP.white,
-        border:`1.5px solid ${STEEP.rust}`,
-        borderRadius:20, padding:"22px 22px 18px",
-        position:"relative", overflow:"hidden",
-      }}>
-        <div style={{ position:"absolute", top:-20, right:-20, width:90, height:90,
-          borderRadius:"50%", pointerEvents:"none",
-          background:`radial-gradient(circle, ${STEEP.apricotWash} 0%, transparent 70%)`,
-          opacity:0.9 }} />
-        <div style={{ fontSize:11, color:STEEP.rust, fontWeight:600,
-          letterSpacing:"0.08em", textTransform:"uppercase", marginBottom:8,
-          position:"relative" }}>
-          Built for a {roleLine}
+    <div className="qs-anim" data-testid="qs-share-demo" aria-live="polite"
+      style={{ width: 250, margin: "0 auto" }}>
+      <div style={{ position: "relative", height: "min(290px, 36vh)", minHeight: 232, borderRadius: 30, background: "#fff", overflow: "hidden",
+        boxShadow: "0 0 0 8px #0B2414, 0 16px 40px rgba(11,36,20,0.25)" }}>
+        {/* The post */}
+        <div style={{ position: "absolute", inset: 0, background: "#fff" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "26px 12px 8px" }}>
+            <div style={{ width: 22, height: 22, borderRadius: 11, background: "#E2E8E3" }} />
+            <div style={{ fontSize: 12, fontWeight: 600, color: "#000" }}>{app === "X" ? "Post" : app}</div>
+          </div>
+          <div style={{ height: 118 }}><QsPlayArt animate={false} /></div>
+          <div style={{ display: "flex", alignItems: "center", gap: 18, padding: "12px 14px" }}>
+            <svg width="22" height="20" viewBox="0 0 24 22" fill="none" stroke="#000" strokeWidth="2"><path d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11z"/></svg>
+            <svg width="22" height="20" viewBox="0 0 24 22" fill="none" stroke="#000" strokeWidth="2"><path d="M21 11a8 8 0 0 1-11.5 7.2L4 20l1.7-4.6A8 8 0 1 1 21 11z"/></svg>
+            <div style={{ borderRadius: 8, padding: 3, ...ring(i === 0) }}>
+              <svg width="20" height="22" viewBox="0 0 20 24" fill="none" stroke="#000" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10 15V2M5 6.5 10 2l5 4.5"/><path d="M6 10H3v12h14V10h-3"/>
+              </svg>
+            </div>
+          </div>
         </div>
-        <div style={{ display:"flex", alignItems:"baseline", gap:8, marginBottom:6 }}>
-          <span style={{ fontFamily:STEEP.serif, fontSize:48, fontWeight:400,
-            color:STEEP.ink, letterSpacing:"-0.03em", lineHeight:1 }}>
-            {yearly.toLocaleString()}
-          </span>
-          <span style={{ fontSize:14, color:STEEP.graphite, fontWeight:500,
-            letterSpacing:"-0.009em" }}>
-            plays / year
-          </span>
-        </div>
-        <div style={{ fontSize:13, color:STEEP.graphite, lineHeight:1.5 }}>
-          ≈ {monthly} per month, all organized and searchable in seconds
-        </div>
-      </div>
-
-      {/* Outcome lines */}
-      <div style={{ display:"flex", flexDirection:"column", gap:8, marginTop:6 }}>
-        {answers.pain && (
-          <PreviewLine text={painLine[answers.pain]} />
+        {i === 1 && sheet(
+          <>
+            <div style={{ fontSize: 12, fontWeight: 600, color: "#000", padding: "0 14px 10px" }}>Share</div>
+            <div style={{ display: "flex", justifyContent: "space-around", padding: "0 6px" }}>
+              {icon("#34C759", "Messages")}
+              {icon("#1E88E5", "Mail")}
+              {icon("#F7C948", "Notes")}
+              {icon("#D1D1D6", "More", true, <span style={{ color: "#3c3c43", letterSpacing: 1 }}>•••</span>)}
+            </div>
+          </>
         )}
-        <PreviewLine text="Save from X & Instagram with one tap" />
-        <PreviewLine text={
-          answers.userType === "coach" && (answers.staff === "staff" || answers.staff === "large")
-            ? "Share your playbook with your entire staff"
-            : "Build categories around how you actually think"
-        } />
+        {(i === 2 || i === 3 || i === 4) && sheet(
+          <>
+            <div style={{ display: "flex", alignItems: "center", padding: "0 12px 10px" }}>
+              <div style={{ flex: 1, fontSize: 15, fontWeight: 600, color: "#000", textAlign: "center", paddingLeft: 40 }}>Apps</div>
+              <div style={{ fontSize: 14, fontWeight: 600, color: "#007AFF", padding: "3px 7px", borderRadius: 8,
+                ...ring(i === 2 || i === 4) }}>{i === 2 ? "Edit" : "Done"}</div>
+            </div>
+            <div style={{ margin: "0 10px", background: "#fff", borderRadius: 10, overflow: "hidden" }}>
+              <div style={{ fontSize: 11, color: "#6c6c70", padding: "8px 12px 4px" }}>FAVORITES</div>
+              {i === 4 ? row("PlaySave", QS.field, <span style={{ fontSize: 16, color: "#c7c7cc" }}>≡</span>)
+                : <div style={{ fontSize: 12, color: "#8e8e93", padding: "6px 12px 10px" }}>No favorites</div>}
+            </div>
+            <div style={{ margin: "10px 10px 0", background: "#fff", borderRadius: 10, overflow: "hidden" }}>
+              <div style={{ fontSize: 11, color: "#6c6c70", padding: "8px 12px 4px" }}>SUGGESTIONS</div>
+              {row("Messages", "#34C759", i === 2 ? null : plus(false))}
+              {i !== 4 && row("PlaySave", QS.field, i === 2 ? null : plus(i === 3))}
+              {row("Notes", "#F7C948", i === 2 ? null : plus(false))}
+            </div>
+          </>, true
+        )}
       </div>
-    </OnboardingStepShell>
-  );
-}
-
-function PreviewLine({ text }: { text:string }) {
-  return (
-    <div style={{ display:"flex", alignItems:"flex-start", gap:12,
-      padding:"12px 4px" }}>
-      <div style={{ width:22, height:22, borderRadius:"50%",
-        background:STEEP.apricotWash, flexShrink:0, marginTop:1,
-        display:"flex", alignItems:"center", justifyContent:"center" }}>
-        <svg width="11" height="9" viewBox="0 0 11 9" fill="none">
-          <path d="M1 4.5l3 3 6-6.5" stroke={STEEP.rust} strokeWidth="1.8"
-            strokeLinecap="round" strokeLinejoin="round"/>
-        </svg>
+      {/* Step caption */}
+      <div style={{ marginTop: 18, display: "flex", alignItems: "center", gap: 10, justifyContent: "center" }}>
+        <span style={{ width: 26, height: 26, borderRadius: 13, background: QS.field, color: "#fff", fontSize: 14,
+          fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</span>
+        <span key={i} style={{ fontSize: 17, fontWeight: 600, color: QS.ink, animation: "qsFade .3s" }}>{QS_SHARE_STEPS[i]}</span>
       </div>
-      <span style={{ fontSize:14.5, color:STEEP.ink, lineHeight:1.45,
-        letterSpacing:"-0.009em", flex:1 }}>{text}</span>
+      <div aria-hidden="true" style={{ display: "flex", gap: 6, justifyContent: "center", marginTop: 10 }}>
+        {QS_SHARE_STEPS.map((_, k) => (
+          <span key={k} style={{ width: k === i ? 18 : 6, height: 6, borderRadius: 3,
+            background: k === i ? QS.field : "rgba(11,36,20,0.15)", transition: `width .3s ${QS.ease}` }} />
+        ))}
+      </div>
     </div>
   );
 }
 
-// ─── PAYWALL CARD ────────────────────────────────────────────────────────────
-function PaywallPlanCard({
-  selected, onClick, name, price, sublabel, badge, badgeColor, badgeBg, savings,
-}: {
-  selected:boolean; onClick:()=>void; name:string; price:string;
-  sublabel:string; badge?:string; badgeColor?:string; badgeBg?:string;
-  savings?:string;
+/** Screen 6: about 4 s of real folders filling, ending on "Your playbook is ready". */
+function QsBuilding({ onReady }: { onReady: () => void }) {
+  const folders = CATEGORIES.filter(c => c.parentId === null && !c.custom).sort((a, b) => a.sort - b.sort);
+  const steps = folders.flatMap(f => {
+    const kids = CATEGORIES.filter(c => c.parentId === f.id && !c.custom).sort((a, b) => a.sort - b.sort);
+    return [f.name, ...kids.slice(0, 2).map(k => k.name)];
+  });
+  const DURATION = 4000;
+  const [t, setT] = useState(0);
+  const done = t >= 1;
+  useEffect(() => {
+    const start = performance.now();
+    let raf = 0;
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - start) / DURATION);
+      setT(p);
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  useEffect(() => { if (done) { haptic("success"); onReady(); } }, [done]); // eslint-disable-line react-hooks/exhaustive-deps
+  const current = steps[Math.min(steps.length - 1, Math.floor(t * steps.length))];
+  return (
+    <div style={{ padding: "0 24px" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 28 }}>
+        {folders.map((f, k) => {
+          const fill = Math.max(0, Math.min(1, t * folders.length - k));
+          const kids = CATEGORIES.filter(c => c.parentId === f.id && !c.custom).length;
+          return (
+            <div key={f.id} style={{ display: "flex", alignItems: "center", gap: 12, minHeight: 60, padding: "0 16px",
+              borderRadius: 16, background: QS.card, boxShadow: "0 1px 2px rgba(11,36,20,0.06), 0 0 0 1px rgba(11,36,20,0.05)",
+              opacity: 0.45 + fill * 0.55, transition: "opacity .2s" }}>
+              <svg width="30" height="24" viewBox="0 0 34 28" aria-hidden="true">
+                <path d="M2 6a3 3 0 0 1 3-3h8l3 3h13a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z" fill={fill >= 1 ? QS.field : "#CFDDD2"} style={{ transition: "fill .25s" }} />
+              </svg>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 17, fontWeight: 600, color: QS.ink }}>{f.name}</div>
+                <div style={{ fontSize: 13, color: QS.sub, marginTop: 1 }}>{kids ? `${kids} folders inside` : "Ready for your plays"}</div>
+              </div>
+              <div style={{ width: 24, height: 24, borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center",
+                background: fill >= 1 ? QS.field : "transparent", border: fill >= 1 ? "none" : `1.5px solid ${QS.line}` }}>
+                {fill >= 1 && <svg width="12" height="10" viewBox="0 0 12 10" fill="none" style={{ animation: `qsPop .25s ${QS.ease}` }}><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ marginTop: 22, height: 6, borderRadius: 3, background: "rgba(11,36,20,0.10)", overflow: "hidden" }}>
+        <div style={{ height: "100%", width: `${t * 100}%`, background: QS.field, borderRadius: 3 }} />
+      </div>
+      <div data-testid="qs-building-status" aria-live="polite"
+        style={{ marginTop: 12, fontSize: 15, color: done ? QS.field : QS.sub, fontWeight: done ? 600 : 400, textAlign: "center" }}>
+        {done ? "Your playbook is ready" : `Setting up ${current}…`}
+      </div>
+    </div>
+  );
+}
+
+function QsSuccessSheet({ folder, onAnother, onContinue }: {
+  folder: string | null; onAnother: () => void; onContinue: () => void;
 }) {
   return (
-    <button type="button" onClick={onClick}
-      style={{
-        textAlign:"left", cursor:"pointer", width:"100%",
-        background: selected ? STEEP.apricotWash : STEEP.white,
-        border:`1.5px solid ${selected ? STEEP.rust : "rgba(167,170,175,0.35)"}`,
-        borderRadius:20, padding:"16px 18px", position:"relative",
-        transition:"border-color .15s, background .15s",
-      }}>
-      {badge && (
-        <div style={{ position:"absolute", top:-10, left:16,
-          background: badgeBg || STEEP.ink,
-          color: badgeColor || "#fff",
-          fontSize:10, fontWeight:600,
-          letterSpacing:"0.04em", textTransform:"uppercase",
-          padding:"4px 10px", borderRadius:999 }}>
-          {badge}
+    <div role="dialog" aria-modal="true" aria-labelledby="qs-saved-title" data-testid="qs-success"
+      style={{ position: "absolute", inset: 0, zIndex: 20, display: "flex", flexDirection: "column", justifyContent: "flex-end",
+        background: "rgba(11,36,20,0.4)", animation: "qsFade .25s" }}>
+      <div className="qs-anim" style={{ background: QS.bg, borderRadius: "28px 28px 0 0", padding: "10px 24px 0",
+        animation: `qsSheet .45s ${QS.ease}` }}>
+        <div aria-hidden="true" style={{ width: 36, height: 5, borderRadius: 3, background: QS.line, margin: "0 auto" }} />
+        <div style={{ width: 64, height: 64, borderRadius: 32, background: QS.field, margin: "24px auto 0",
+          display: "flex", alignItems: "center", justifyContent: "center", animation: `qsPop .45s ${QS.ease}` }}>
+          <svg width="28" height="22" viewBox="0 0 12 10" fill="none"><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
         </div>
-      )}
-      <div style={{ display:"flex", justifyContent:"space-between",
-        alignItems:"baseline", marginBottom:6 }}>
-        <span style={{ fontSize:17, fontWeight:500, color:STEEP.ink,
-          letterSpacing:"-0.01em" }}>{name}</span>
-        <span style={{ fontSize:15, color:STEEP.ink, fontWeight:500 }}>{price}</span>
+        <h2 id="qs-saved-title" style={{ margin: "16px 0 0", textAlign: "center", fontSize: 26, fontWeight: 700,
+          letterSpacing: "-0.02em", color: QS.ink, fontFamily: QS.sans }}>Play saved</h2>
+        <p style={{ margin: "6px 0 0", textAlign: "center", fontSize: 17, color: QS.sub, fontFamily: QS.sans }}>
+          {folder ? `It's in ${folder} in your playbook.` : "It's in your playbook."}
+        </p>
+        <div style={{ margin: "0 -24px" }}>
+          <QsFooter>
+            <QsPrimary label="Continue" onPress={onContinue} testId="qs-success-continue" />
+            <QsQuiet label="Save another play" onPress={onAnother} testId="qs-save-another" />
+          </QsFooter>
+        </div>
       </div>
-      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:8 }}>
-        <span style={{ fontSize:13, color:STEEP.graphite, lineHeight:1.45, flex:1 }}>
-          {sublabel}
-        </span>
-        {savings && (
-          <span style={{ fontSize:11, color:STEEP.rust, fontWeight:600,
-            letterSpacing:"0.02em", whiteSpace:"nowrap" }}>
-            {savings}
-          </span>
-        )}
-      </div>
+    </div>
+  );
+}
+
+const QS_GOAL_PHRASE: Record<string, string> = {
+  "Build my playbook": "build your playbook",
+  "Prep for game week": "prep for game week",
+  "Share with my staff": "share with your staff",
+  "Study new schemes": "study new schemes",
+  "Teach my players": "teach your players",
+};
+
+function QsPlanRow({ id, name, price, per, tag, selected, onSelect }: {
+  id: "annual" | "weekly"; name: string; price: string; per: string; tag?: string;
+  selected: boolean; onSelect: (p: "annual" | "weekly") => void;
+}) {
+  return (
+    <button type="button" className="qs-press" role="radio" aria-checked={selected} data-plan={id}
+      onClick={() => onSelect(id)}
+      style={{ width: "100%", minHeight: 58, display: "flex", alignItems: "center", gap: 10, padding: "0 14px",
+        borderRadius: 16, cursor: "pointer", textAlign: "left", fontFamily: QS.sans, boxSizing: "border-box",
+        background: selected ? QS.fieldWash : QS.card, border: `2px solid ${selected ? QS.field : "rgba(11,36,20,0.10)"}`,
+        transition: "background .18s, border-color .18s" }}>
+      <span aria-hidden="true" style={{ width: 24, height: 24, borderRadius: 12, flex: "none", boxSizing: "border-box",
+        border: selected ? `7px solid ${QS.field}` : `1.5px solid ${QS.line}`, background: "#fff", transition: "border .18s" }} />
+      <span style={{ fontSize: 17, fontWeight: 600, color: QS.ink }}>{name}</span>
+      {tag && <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", background: QS.field, borderRadius: 8, padding: "3px 8px", whiteSpace: "nowrap" }}>{tag}</span>}
+      <span style={{ marginLeft: "auto", fontSize: 17, fontWeight: 600, color: QS.ink, whiteSpace: "nowrap" }}>
+        {price}<span style={{ fontWeight: 400, color: QS.sub }}>/{per}</span>
+      </span>
     </button>
   );
 }
 
-function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()=>void }) {
-  const [stepIdx, setStepIdx] = useState(0);
-  const [purchasing, setPurchasing] = useState(false);
-  const [answers, setAnswers] = useState<OnboardingAnswers>({
-    userType: null, level: null, staff: null,
-    pain: null, volume: null,
-    plan: "annual", // Annual default — research-backed for 2026
-  });
-
-  const steps = onboardingSteps(answers.userType);
-  const step = steps[stepIdx] ?? "who";
-  useEffect(() => { trackScreen(`onboarding_${step}`); if (step === "paywall") trackPaywallViewed("onboarding"); }, [step]);
-  const totalSteps = steps.length;
-  const isFirst = stepIdx === 0;
-
-  function goNext() {
-    if (step === "paywall") {
-      // Paid plan on a real device → trigger the native Apple purchase and wait
-      // for the result before advancing. Free plan / browser preview → proceed.
-      if (answers.plan !== "free" && NativeBridge.available) {
-        // One App Store sheet at a time — repeat taps used to queue extra purchases.
-        if (purchasing) return;
-        setPurchasing(true);
-        NativeBridge.purchase(answers.plan);
-        return;
-      }
-      onComplete();
-      return;
-    }
-    if (stepIdx < steps.length - 1) {
-      setStepIdx(stepIdx + 1);
-    }
-  }
-
-  // Advance once a native purchase (or restore) succeeds.
+function QsPaywall({ goals, onDone }: { goals: string[]; onDone: (how: "purchased" | "free") => void }) {
+  const [plan, setPlanState] = useState<"annual" | "weekly">("annual");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const setPlan = (p: "annual" | "weekly") => {
+    if (p !== plan) { haptic("selection"); trackPlanSelected(p, "onboarding"); }
+    setPlanState(p);
+  };
   useEffect(() => {
     const onResult = (e: Event) => {
-      setPurchasing(false);
-      if ((e as CustomEvent).detail?.success) onComplete();
+      setBusy(false);
+      const d = (e as CustomEvent).detail as { success?: boolean } | undefined;
+      if (d?.success) { haptic("success"); onDone("purchased"); }
     };
     window.addEventListener("pb-purchase-result", onResult as EventListener);
     return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  function goBack() {
-    if (isFirst) onBack();
-    else setStepIdx(i => i - 1);
-  }
-
-  // Building step auto-advances when its progress completes
-  function buildingDone() {
-    if (step === "building") goNext();
-  }
-
-  const canContinue = (() => {
-    switch (step) {
-      case "who":      return answers.userType !== null;
-      case "level":    return answers.level !== null;
-      case "staff":    return answers.staff !== null;
-      case "pain":     return answers.pain !== null;
-      case "volume":   return answers.volume !== null;
-      case "building": return false; // auto-advances
-      case "preview":  return true;
-      case "paywall":  return true;
-      default: return false;
-    }
-  })();
-
-  const continueLabel = (() => {
-    if (step === "preview") return "See your plan";
-    if (step === "paywall") {
-      if (answers.plan === "free") return "Continue for free";
-      return purchasing ? "Opening App Store…" : "Get Unlimited";
-    }
-    return "Continue";
-  })();
-
-
-  // Total steps shown to user = real steps - 1 (building screen hidden from count)
-  // Before "coach or fan" is answered, show the full coach path — the bare
-  // ["who"] list made the first screen read "1/1".
-  const displaySteps = (answers.userType ? steps : onboardingSteps("coach")).filter(s => s !== "building");
-  const displayIdx = Math.min(displaySteps.length - 1,
-    steps.slice(0, stepIdx + 1).filter(s => s !== "building").length - 1);
-
-  // On building step, hide the top progress bar
-  const hideTopBar = step === "building";
-
+  }, [onDone]);
+  const buy = () => {
+    if (busy) return; // one App Store sheet at a time
+    if (!NativeBridge.available) { setNote("Subscribe from the PlaySave iPhone app."); return; }
+    setBusy(true);
+    NativeBridge.purchase(plan);
+  };
+  const phrases = goals.map(g => QS_GOAL_PHRASE[g]).filter(Boolean).slice(0, 2);
+  const sub = phrases.length
+    ? `Save and share every play you find to ${phrases.join(" and ")}.`
+    : "Save and share every play you find.";
+  const quiet: React.CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 10px", background: "none", border: "none",
+    color: QS.sub, fontSize: 15, fontFamily: QS.sans, cursor: "pointer" };
   return (
-    <div style={{
-      height:"100%", display:"flex", flexDirection:"column",
-      background: STEEP.white, position:"relative", overflow:"hidden",
-    }}>
-      <div style={{ position:"absolute", top:-60, right:-40, width:200, height:200,
-        borderRadius:"50%", pointerEvents:"none",
-        background:`radial-gradient(circle, ${STEEP.apricotWash} 0%, transparent 70%)`,
-        opacity:0.7 }} />
-
-      {/* Top bar */}
-      {!hideTopBar && (
-        <div style={{ flexShrink:0,
-          padding:"calc(12px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 0",
-          display:"flex", alignItems:"center", justifyContent:"space-between" }}>
-          <button type="button" onClick={goBack} aria-label="Back"
-            style={{ background:"none", border:"none", cursor:"pointer",
-              width:44, height:44, display:"flex", alignItems:"center",
-              justifyContent:"flex-start", padding:0, color:STEEP.graphite }}>
-            <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-              <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5"
-                strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          </button>
-          <div style={{ display:"flex", gap:6, alignItems:"center" }}>
-            {displaySteps.map((s, i) => (
-              <div key={s + i} style={{
-                width: i === displayIdx ? 20 : 6, height:6, borderRadius:99,
-                background: i <= displayIdx ? STEEP.rust : STEEP.fog,
-                transition:"width .2s ease, background .2s ease",
-              }} />
-            ))}
-          </div>
-          <div style={{ width:44, textAlign:"right", fontSize:12,
-            color:STEEP.graphite, fontVariantNumeric:"tabular-nums",
-            letterSpacing:"-0.01em" }}>
-            {displayIdx + 1}/{displaySteps.length}
-          </div>
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", padding: "calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 10px 0" }}>
+        <button type="button" aria-label="Close" data-testid="qs-paywall-close" onClick={() => { haptic("selection"); onDone("free"); }}
+          style={{ width: 44, height: 44, borderRadius: 22, border: "none", background: "rgba(11,36,20,0.06)",
+            display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: QS.sub }}>
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2 2 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
+        </button>
+      </div>
+      <div style={{ flex: 1, overflowY: "auto", padding: "0 24px" }}>
+        <h1 data-testid="qs-paywall-title" style={{ margin: "0", fontFamily: QS.sans, fontSize: "clamp(23px, 4.4vh, 28px)", lineHeight: 1.15,
+          fontWeight: 700, letterSpacing: "-0.025em", color: QS.ink }}>Your playbook is ready. Keep it growing.</h1>
+        <p style={{ margin: "8px 0 0", fontSize: 17, lineHeight: 1.4, color: QS.sub }}>{sub}</p>
+        <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+          {["Unlimited saves into your folders", "Unlimited shares with your staff"].map(line => (
+            <div key={line} style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 17, color: QS.ink }}>
+              <span style={{ width: 24, height: 24, borderRadius: 12, background: QS.fieldWash, display: "flex",
+                alignItems: "center", justifyContent: "center", flex: "none" }}>
+                <svg width="12" height="10" viewBox="0 0 12 10" fill="none"><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke={QS.field} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+              </span>{line}
+            </div>
+          ))}
         </div>
-      )}
-
-      {/* Content */}
-      <div style={{ flex:1, overflowY:"auto",
-        display:"flex", flexDirection:"column",
-        padding: hideTopBar
-          ? `0 ${OB_PAD}px 32px`
-          : `24px ${OB_PAD}px 32px` }}
-        className="hide-scrollbar">
-
-        {/* Vertically center the step within the available space. Auto margins
-            collapse to 0 when a step is taller than the viewport (preview /
-            paywall), so those still scroll normally from the top. */}
-        <div style={{ margin:"auto 0", width:"100%" }}>
-
-        {step === "who" && (
-          <OnboardingStepShell
-            title="Stop losing the plays you save"
-            subtitle="Tell us how you watch football and we'll build your playbook in 60 seconds.">
-            <OnboardingOption label="I'm a coach" selected={answers.userType === "coach"}
-              onClick={() => setAnswers(a => ({ ...a, userType:"coach" }))} />
-            <OnboardingOption label="I'm a fan" selected={answers.userType === "fan"}
-              onClick={() => setAnswers(a => ({ ...a, userType:"fan", level:null, staff:null }))} />
-          </OnboardingStepShell>
-        )}
-
-        {step === "level" && (
-          <OnboardingStepShell
-            title="What level do you coach?"
-            subtitle="We'll tune categories and examples to your level.">
-            {([
-              ["hs", "High school"],
-              ["college", "College"],
-              ["youth", "Youth"],
-              ["pro", "Pro"],
-            ] as const).map(([id, label]) => (
-              <OnboardingOption key={id} label={label}
-                selected={answers.level === id}
-                onClick={() => setAnswers(a => ({ ...a, level:id }))} />
-            ))}
-          </OnboardingStepShell>
-        )}
-
-        {step === "staff" && (
-          <OnboardingStepShell
-            title="Do you share plays with other coaches?"
-            subtitle="Group chats are where plays go to die.">
-            <OnboardingOption label="No — just me"
-              selected={answers.staff === "solo"}
-              onClick={() => setAnswers(a => ({ ...a, staff:"solo" }))} />
-            <OnboardingOption label="Yes — 2 to 6 coaches"
-              selected={answers.staff === "staff"}
-              onClick={() => setAnswers(a => ({ ...a, staff:"staff" }))} />
-            <OnboardingOption label="Yes — larger staff"
-              selected={answers.staff === "large"}
-              onClick={() => setAnswers(a => ({ ...a, staff:"large" }))} />
-          </OnboardingStepShell>
-        )}
-
-        {step === "pain" && (
-          <OnboardingStepShell
-            title="Which one sounds like you?"
-            subtitle="Pick the closest fit.">
-            {([
-              ["save_forget", "I save and send plays all the time but never come back to them"],
-              ["cant_find", "I know I saved it somewhere but can't find it"],
-              ["group_chat_lost", "Our group chat is full of clips nobody can find later"],
-              ["scroll_again", "I'm always scrolling X trying to find that one play again"],
-            ] as const).map(([id, label]) => (
-              <OnboardingOption key={id} label={label}
-                selected={answers.pain === id}
-                onClick={() => setAnswers(a => ({ ...a, pain:id }))} />
-            ))}
-          </OnboardingStepShell>
-        )}
-
-        {step === "volume" && (
-          <OnboardingStepShell
-            title="How many plays do you save in a week?"
-            subtitle="Saving and sending — not just bookmarking.">
-            {([
-              ["light", "A few — under 5"],
-              ["medium", "A handful — 5 to 15"],
-              ["heavy", "A lot — 15 to 30"],
-              ["constant", "Constantly — 30+"],
-            ] as const).map(([id, label]) => (
-              <OnboardingOption key={id} label={label}
-                selected={answers.volume === id}
-                onClick={() => setAnswers(a => ({ ...a, volume:id }))} />
-            ))}
-          </OnboardingStepShell>
-        )}
-
-        {step === "building" && (
-          <BuildingPlaybookStep userType={answers.userType} onDone={buildingDone} />
-        )}
-
-        {step === "preview" && (
-          <PlanPreviewStep answers={answers} />
-        )}
-
-        {step === "paywall" && (
-          <OnboardingStepShell
-            title={answers.userType === "fan"
-              ? "Save it. Find it. Share it."
-              : "Every play, ready when you need it"}>
-
-            {/* Social proof */}
-            <div style={{
-              background: STEEP.white,
-              border:`1px solid rgba(167,170,175,0.25)`,
-              borderRadius:14, padding:"12px 14px",
-              display:"flex", alignItems:"center", gap:10, marginBottom:4,
-            }}>
-              <div style={{ display:"flex", gap:1 }}>
-                {[0,1,2,3,4].map(i => (
-                  <svg key={i} width="13" height="13" viewBox="0 0 13 13" fill={STEEP.rust}>
-                    <path d="M6.5 1l1.7 3.4 3.8.5-2.8 2.6.7 3.7-3.4-1.8-3.4 1.8.7-3.7L1 4.9l3.8-.5z"/>
-                  </svg>
-                ))}
-              </div>
-              <div style={{ fontSize:12, color:STEEP.graphite, lineHeight:1.4,
-                letterSpacing:"-0.009em", flex:1 }}>
-                <span style={{ color:STEEP.ink, fontWeight:500 }}>
-                  "Replaced 3 different apps for me."
-                </span>{" "}
-                Coach Daniels, HS football
-              </div>
-            </div>
-
-            <div style={{ display:"flex", flexDirection:"column", gap:10,
-              marginTop:10, paddingTop:0 }}>
-
-              {(
-                <>
-                  {/* Annual — recommended */}
-                  <PaywallPlanCard
-                    selected={answers.plan === "annual"}
-                    onClick={() => { trackPlanSelected("annual", "onboarding"); setAnswers(a => ({ ...a, plan:"annual" })); }}
-                    name="Annual"
-                    price={`${nativePrice("annual", "$49.99")}/year`}
-                    sublabel="Unlimited playbook saves"
-                    badge="Best value"
-                    badgeBg={STEEP.rust}
-                    savings="Save 81%"
-                  />
-
-                  {/* Monthly */}
-                  <PaywallPlanCard
-                    selected={answers.plan === "weekly"}
-                    onClick={() => { trackPlanSelected("weekly", "onboarding"); setAnswers(a => ({ ...a, plan:"weekly" })); }}
-                    name="Weekly"
-                    price={`${nativePrice("weekly", "$4.99")}/wk`}
-                    sublabel="Unlimited playbook saves"
-                  />
-
-                  {/* Free — freemium tier */}
-                  <PaywallPlanCard
-                    selected={answers.plan === "free"}
-                    onClick={() => { trackPlanSelected("free", "onboarding"); setAnswers(a => ({ ...a, plan:"free" })); }}
-                    name="Free"
-                    price="$0"
-                    sublabel="5 free saves or shares · browse the full feed"
-                  />
-                </>
-              )}
-            </div>
-
-            {/* Trust links */}
-            <div style={{ display:"flex", justifyContent:"center", gap:14,
-              marginTop:6, flexWrap:"wrap" }}>
-              <button type="button"
-                onClick={() => NativeBridge.restore()}
-                style={{ background:"none", border:"none", cursor:"pointer",
-                  fontSize:13, color:STEEP.graphite, padding:"0 8px", minHeight:44,
-                  fontFamily:STEEP.sans, letterSpacing:"-0.005em" }}>
-                Restore purchases
-              </button>
-              <span style={{ fontSize:11, color:STEEP.dove }}>·</span>
-              <button type="button"
-                onClick={() => openExternal(LEGAL_URLS.terms)}
-                style={{ background:"none", border:"none", cursor:"pointer",
-                  fontSize:13, color:STEEP.graphite, padding:"0 8px", minHeight:44,
-                  fontFamily:STEEP.sans, letterSpacing:"-0.005em" }}>
-                Terms
-              </button>
-              <span style={{ fontSize:11, color:STEEP.dove }}>·</span>
-              <button type="button"
-                onClick={() => openExternal(LEGAL_URLS.privacy)}
-                style={{ background:"none", border:"none", cursor:"pointer",
-                  fontSize:13, color:STEEP.graphite, padding:"0 8px", minHeight:44,
-                  fontFamily:STEEP.sans, letterSpacing:"-0.005em" }}>
-                Privacy
-              </button>
-            </div>
-            <div style={{ fontSize:10.5, color:STEEP.graphite, lineHeight:1.45,
-              textAlign:"center", padding:"0 6px", fontFamily:STEEP.sans }}>
-              Subscriptions renew automatically at the price shown until canceled.
-              Payment is charged to your Apple ID. Cancel at least 24 hours before the
-              period ends in Settings › Apple ID › Subscriptions.
-            </div>
-            <div aria-hidden="true" style={{ height:28 }} />
-          </OnboardingStepShell>
-        )}
+        <div role="radiogroup" aria-label="Choose a plan" style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 10 }}>
+          <QsPlanRow id="annual" name="Yearly" tag="Save 81%" price={nativePrice("annual", "$49.99")} per="year"
+            selected={plan === "annual"} onSelect={setPlan} />
+          <QsPlanRow id="weekly" name="Weekly" price={nativePrice("weekly", "$4.99")} per="week"
+            selected={plan === "weekly"} onSelect={setPlan} />
+        </div>
+        <div data-testid="qs-free-note" style={{ marginTop: 12, fontSize: 14, color: QS.sub, textAlign: "center" }}>
+          Or close to keep the free plan: {FREE_ACTION_LIMIT} saves or shares.
+        </div>
+        <div style={{ margin: "10px 0 8px", fontSize: 11, lineHeight: 1.45, color: QS.sub, textAlign: "center" }}>
+          Renews automatically at the price shown until canceled. Weekly has no free trial. Charged to your Apple Account.
+          Cancel at least 24 hours before the period ends in Settings › Apple Account › Subscriptions.
         </div>
       </div>
-
-      {/* Footer CTA */}
-      {!hideTopBar && (
-        <div style={{ flexShrink:0,
-          padding:`16px ${OB_PAD}px calc(24px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))`,
-          borderTop:`1px solid rgba(167,170,175,0.18)`,
-          background: STEEP.white }}>
-          <GlowButton label={continueLabel} onPress={goNext} disabled={!canContinue} />
-          {step === "paywall" && answers.plan !== "free" && (
-            <button type="button"
-              onClick={() => { trackPlanSelected("free", "onboarding"); setAnswers(a => ({ ...a, plan:"free" })); onComplete(); }}
-              style={{ width:"100%", background:"none", border:`1.5px solid ${STEEP.dove}`,
-                borderRadius:999, minHeight:50, marginTop:10, cursor:"pointer",
-                fontSize:16, fontWeight:500, color:STEEP.ink, letterSpacing:"-0.009em",
-                fontFamily:STEEP.sans }}>
-              Continue with the free plan
-            </button>
-          )}
+      <QsFooter>
+        <QsPrimary label={busy ? "Opening App Store…" : "Continue"} onPress={buy} disabled={busy} testId="qs-subscribe" />
+        {note && <div style={{ marginTop: 8, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note}</div>}
+        <div style={{ display: "flex", justifyContent: "center", gap: 2, marginTop: 4 }}>
+          <button type="button" style={quiet} data-testid="qs-restore" onClick={() => NativeBridge.restore()}>Restore</button>
+          <button type="button" style={quiet} onClick={() => openExternal(LEGAL_URLS.terms)}>Terms</button>
+          <button type="button" style={quiet} onClick={() => openExternal(LEGAL_URLS.privacy)}>Privacy</button>
         </div>
-      )}
+      </QsFooter>
+    </div>
+  );
+}
 
+/**
+ * The 9-screen Quick start. Screens 1–8 render here; screen 9 (Home) is the
+ * app itself — onFinish lands the coach in the folder holding their first play.
+ */
+function QuickStartOnboarding({ authed, onActivate, onFinish, onSampleSaved }: {
+  authed: boolean;
+  onActivate: () => void;
+  onFinish: (dest: Screen) => void;
+  onSampleSaved: (p: UserPlayItem) => void;
+}) {
+  const reduced = useReducedMotion();
+  const [s, setS] = useState<QsState>(() => readQs() ?? { step: "welcome", role: null, sources: [], goals: [], savedCat: null });
+  const [dir, setDir] = useState<"f" | "b">("f");
+  const [email, setEmail] = useState<null | "signup" | "existing">(null);
+  const [sheet, setSheet] = useState(false);
+  const [haveAccount, setHaveAccount] = useState(false);
+  const [authErr, setAuthErr] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [limitHint, setLimitHint] = useState(false);
+  const stepIdx = QS_STEPS.indexOf(s.step);
+
+  useEffect(() => { trackScreen(`onboarding_${s.step}`); if (s.step === "paywall") trackPaywallViewed("onboarding"); }, [s.step]);
+  useEffect(() => { if (s.step !== "welcome") writeQs(s); }, [s]);
+
+  const go = (step: QsStep, patch: Partial<QsState> = {}) => {
+    const next = QS_STEPS.indexOf(step);
+    setDir(next >= stepIdx ? "f" : "b");
+    setS(prev => ({ ...prev, ...patch, step }));
+    if (step === "building") setReady(false);
+  };
+  const back = () => {
+    if (s.step === "signin") { clearQs(); go("welcome"); return; }
+    // Signed in by now — there's no going back to the sign-in screen.
+    if (s.step === "role") return;
+    go(QS_STEPS[Math.max(0, stepIdx - 1)]);
+  };
+
+  // A coach who signed in is either new (continue at Role) or returning
+  // (already has plays or Pro → straight to the app, no onboarding).
+  const afterSignIn = async () => {
+    setEmail(null); setSheet(false);
+    if (haveAccount) { clearQs(); onFinish({ id: "feed" }); return; }
+    let returning = readIsPro();
+    if (!returning) {
+      try { returning = (await fetchRemotePlays()).length > 0; } catch { /* treat as new */ }
+    }
+    if (returning) { clearQs(); onFinish({ id: "feed" }); return; }
+    go("role");
+  };
+  const afterSignInRef = useRef(afterSignIn);
+  useEffect(() => { afterSignInRef.current = afterSignIn; });
+  // Native Apple sign-in and the OAuth return both land as a session change.
+  useEffect(() => {
+    if (authed && (s.step === "signin" || s.step === "welcome") && !email) void afterSignInRef.current();
+  }, [authed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Apple sign-in while AuthScreen (which normally listens) isn't mounted.
+  useEffect(() => {
+    if (email) return;
+    const onApple = async (e: Event) => {
+      const detail = (e as CustomEvent).detail as AppleSessionDetail | undefined;
+      if (!detail) { setAuthErr("Apple Sign In returned nothing from native."); return; }
+      const result = await applyAppleSession(detail);
+      if (!result.ok) {
+        const msg = friendlyAuthError(result.error);
+        setAuthErr(msg);
+        window.dispatchEvent(new CustomEvent("pb-auth-error", { detail: msg }));
+      }
+    };
+    const onRequest = () => { void signInWithAppleFlow(() => {}, setAuthErr); };
+    window.addEventListener("pb-apple-session", onApple as EventListener);
+    window.addEventListener("pb-request-apple-signin", onRequest);
+    return () => {
+      window.removeEventListener("pb-apple-session", onApple as EventListener);
+      window.removeEventListener("pb-request-apple-signin", onRequest);
+    };
+  }, [email]);
+
+  // Screen 7: a save from the share sheet (pending-share ingest in App) or
+  // the sample play lands here.
+  useEffect(() => {
+    if (s.step !== "firstsave") return;
+    const onIngested = (e: Event) => {
+      const d = (e as CustomEvent<{ categoryName?: string | null }>).detail;
+      setS(prev => ({ ...prev, savedCat: d?.categoryName ?? prev.savedCat }));
+      haptic("success");
+      setSaved(true);
+    };
+    const onLimit = () => setLimitHint(true);
+    window.addEventListener("pb-play-ingested", onIngested);
+    window.addEventListener(FREE_LIMIT_EVENT, onLimit);
+    return () => { window.removeEventListener("pb-play-ingested", onIngested); window.removeEventListener(FREE_LIMIT_EVENT, onLimit); };
+  }, [s.step]);
+  // System rating prompt over the success sheet — only on shells that can.
+  useEffect(() => {
+    if (!saved || !shellCan("requestReview")) return;
+    const t = window.setTimeout(() => NativeBridge.post({ type: "requestReview" }), 900);
+    return () => window.clearTimeout(t);
+  }, [saved]);
+
+  const openApp = s.sources.find(x => QS_OPEN[x]) ?? "Instagram";
+  const openSource = () => openExternal(QS_OPEN[openApp]);
+
+  const trySample = async () => {
+    if (sampleBusy) return;
+    setSampleBusy(true); setSaveErr(null);
+    try {
+      const feed = await fetchGlobalFeed(40);
+      const pick = feed.find(r => r.source_url && isSupportedClipUrl(r.source_url) && r.category_name && findCatByName(r.category_name))
+        ?? feed.find(r => r.source_url && isSupportedClipUrl(r.source_url));
+      if (!pick) { setSaveErr("No sample play is available right now. Try saving from " + openApp + "."); return; }
+      const cat = (pick.category_name && findCatByName(pick.category_name)) || findCatByName("Pass Plays")!;
+      const res = await ingestPlayToAccount(pick.source_url, null, pick.title ?? null, cat.name);
+      if (!res.ok) { if (!res.limitReached) setSaveErr(saveErrorMessage(res.error)); return; }
+      onSampleSaved(makeCategorizedPlay(pick.source_url, cat.id, cat.name));
+      trackClipSaved("feed", cat.name);
+      setS(prev => ({ ...prev, savedCat: cat.name }));
+      haptic("success");
+      setSaved(true);
+    } finally { setSampleBusy(false); }
+  };
+
+  const finish = (how: "purchased" | "free") => {
+    track("onboarding_completed", { plan: how, role: s.role, sources: s.sources.join(","), goals: s.goals.join(",") });
+    const cat = s.savedCat ? findCatByName(s.savedCat) : undefined;
+    clearQs();
+    onFinish(cat ? { id: "category", catId: cat.id } : { id: "playbook" });
+  };
+
+  const toggle = (key: "sources" | "goals", v: string) => {
+    const cur = s[key];
+    if (cur.includes(v)) { haptic("selection"); setS(p => ({ ...p, [key]: cur.filter(x => x !== v) })); return; }
+    if (cur.length >= 3) { haptic("warning"); return; }
+    haptic("selection");
+    setS(p => ({ ...p, [key]: [...cur, v] }));
+  };
+
+  // Email (other options) uses the existing form, incl. Forgot password.
+  if (email) {
+    return <AuthScreen initialPhase="email" onDone={() => { void afterSignIn(); }} onExitEmail={() => setEmail(null)} />;
+  }
+
+  const anim = reduced ? undefined : `${dir === "f" ? "qsInF" : "qsInB"} .38s ${QS.ease} both`;
+  const showBar = s.step !== "welcome" && s.step !== "paywall";
+  const canBack = s.step !== "welcome" && s.step !== "role" && s.step !== "paywall";
+  let body: React.ReactNode = null;
+  let footer: React.ReactNode = null;
+
+  switch (s.step) {
+    case "welcome":
+      body = (
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center",
+          paddingTop: "calc(24px + var(--pb-safe-top, env(safe-area-inset-top)))" }}>
+          <QsWelcomeDemo />
+          <div style={{ padding: "28px 28px 0", textAlign: "center" }}>
+            <h1 style={{ margin: 0, fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em", color: QS.ink, lineHeight: 1.12 }}>
+              Every play you find, in one playbook
+            </h1>
+            <p style={{ margin: "10px auto 0", maxWidth: 300, fontSize: 17, lineHeight: 1.4, color: QS.sub }}>
+              Save clips from Instagram, X, TikTok and Facebook into folders.
+            </p>
+          </div>
+        </div>
+      );
+      footer = (
+        <QsFooter>
+          <QsPrimary label="Get Started" testId="qs-get-started" onPress={() => { onActivate(); go("signin"); }} />
+          <QsQuiet label="I already have an account" testId="qs-have-account"
+            onPress={() => { setHaveAccount(true); setSheet(true); }} />
+        </QsFooter>
+      );
+      break;
+    case "signin":
+      body = (
+        <>
+          <QsTitle title="Keep your plays safe." sub="Create your free account so your playbook is saved and on every device." />
+          <div style={{ flex: 1 }} />
+        </>
+      );
+      footer = (
+        <QsFooter>
+          <QsAppleButton onPress={() => { setAuthErr(null); void signInWithAppleFlow(() => {}, setAuthErr); }} />
+          <QsQuiet label="Other options" testId="qs-other-options" onPress={() => { setAuthErr(null); setEmail("signup"); }} />
+          {authErr && <div role="alert" style={{ fontSize: 14, color: "#B3261E", textAlign: "center", marginTop: 4 }}>{authErr}</div>}
+          <div style={{ marginTop: 6, textAlign: "center", fontSize: 12, color: QS.sub, lineHeight: 1.5 }}>
+            By continuing you agree to the{" "}
+            <button type="button" onClick={() => openExternal(LEGAL_URLS.terms)} style={{ background: "none", border: "none", padding: 0, color: QS.sub, textDecoration: "underline", fontSize: 12, cursor: "pointer" }}>Terms</button>
+            {" "}and{" "}
+            <button type="button" onClick={() => openExternal(LEGAL_URLS.privacy)} style={{ background: "none", border: "none", padding: 0, color: QS.sub, textDecoration: "underline", fontSize: 12, cursor: "pointer" }}>Privacy Policy</button>.
+          </div>
+        </QsFooter>
+      );
+      break;
+    case "role":
+      body = (
+        <>
+          <QsTitle title="What's your role?" />
+          <div role="radiogroup" style={{ display: "flex", flexDirection: "column", gap: 10, padding: "22px 24px 0" }}>
+            {QS_ROLES.map((r, k) => (
+              <QsChoice key={r} label={r} index={k} selected={s.role === r}
+                onPress={() => { haptic("selection"); setS(p => ({ ...p, role: r })); window.setTimeout(() => go("sources", { role: r }), 260); }} />
+            ))}
+          </div>
+        </>
+      );
+      break;
+    case "sources":
+      body = (
+        <>
+          <QsTitle title="Where do you find plays?" sub="Pick up to 3." />
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "22px 24px 0" }}>
+            {QS_SOURCES.map((v, k) => <QsChoice key={v} multi index={k} label={v} selected={s.sources.includes(v)} onPress={() => toggle("sources", v)} />)}
+          </div>
+        </>
+      );
+      footer = <QsFooter><QsPrimary label="Continue" testId="qs-continue" disabled={!s.sources.length} onPress={() => go("goals")} /></QsFooter>;
+      break;
+    case "goals":
+      body = (
+        <>
+          <QsTitle title="What do you want PlaySave to do?" sub="Pick up to 3." />
+          <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "22px 24px 0" }}>
+            {QS_GOALS.map((v, k) => <QsChoice key={v} multi index={k} label={v} selected={s.goals.includes(v)} onPress={() => toggle("goals", v)} />)}
+          </div>
+        </>
+      );
+      footer = <QsFooter><QsPrimary label="Continue" testId="qs-continue" disabled={!s.goals.length} onPress={() => go("building")} /></QsFooter>;
+      break;
+    case "building":
+      body = (
+        <>
+          <QsTitle title="Building your playbook" />
+          <QsBuilding onReady={() => setReady(true)} />
+        </>
+      );
+      footer = <QsFooter><QsPrimary label="Continue" testId="qs-continue" disabled={!ready} onPress={() => go("firstsave")} /></QsFooter>;
+      break;
+    case "firstsave":
+      body = (
+        <>
+          <QsTitle title="Save your first play" sub="Add PlaySave to your share menu. You only do this once." />
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", padding: "16px 0 4px" }}>
+            <QsShareDemo app={openApp} />
+            {openApp === "Instagram" && (
+              <p style={{ margin: "10px 32px 0", fontSize: 14, color: QS.sub, textAlign: "center", lineHeight: 1.35 }}>
+                In Instagram, tap the paper plane, then Share.
+              </p>
+            )}
+          </div>
+        </>
+      );
+      footer = (
+        <QsFooter>
+          {saveErr && <div role="alert" style={{ fontSize: 14, color: "#B3261E", textAlign: "center", marginBottom: 8 }}>{saveErr}</div>}
+          {limitHint && <div style={{ fontSize: 14, color: QS.sub, textAlign: "center", marginBottom: 8 }}>You've used your {FREE_ACTION_LIMIT} free saves or shares.</div>}
+          <QsPrimary label={`Open ${openApp}`} testId="qs-open-app" onPress={openSource} />
+          <QsQuiet label={sampleBusy ? "Saving…" : "Try with a sample play"} testId="qs-sample" onPress={() => { void trySample(); }} />
+          {limitHint && <QsQuiet label="Skip for now" testId="qs-skip-save" onPress={() => go("paywall")} />}
+        </QsFooter>
+      );
+      break;
+    case "paywall":
+      body = <QsPaywall goals={s.goals} onDone={finish} />;
+      break;
+  }
+
+  return (
+    <div data-testid="onboarding" data-step={s.step} style={{ height: "100%", display: "flex", flexDirection: "column",
+      background: QS.bg, fontFamily: QS.sans, color: QS.ink, position: "relative", overflow: "hidden" }}>
+      <style>{QS_CSS}</style>
+      {showBar && <QsTopBar index={stepIdx} total={QS_STEPS.length - 1} onBack={canBack ? back : undefined} />}
+      <div key={s.step} className="qs-anim" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column",
+        overflowY: "auto", animation: anim }}>
+        {body}
+      </div>
+      {footer && <div key={`f-${s.step}`} className="qs-anim" style={{ animation: reduced ? undefined : "qsFade .3s both" }}>{footer}</div>}
+      {saved && s.step === "firstsave" && (
+        <QsSuccessSheet folder={s.savedCat}
+          onAnother={() => { setSaved(false); openSource(); }}
+          onContinue={() => { setSaved(false); go("paywall"); }} />
+      )}
+      {sheet && (
+        <AuthSheet title="Sign In" onClose={() => { setSheet(false); setHaveAccount(false); }}
+          onEmailPress={() => { setSheet(false); setEmail("existing"); }}
+          onDone={() => { void afterSignIn(); }} />
+      )}
+      <PasswordResetSheet />
     </div>
   );
 }
@@ -7057,16 +7232,21 @@ async function signInWithAppleFlow(onDone: () => void, setErr: (m: string | null
   else onDone();
 }
 
-function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?: boolean }) {
-  const [phase, setPhase]     = useState<"landing"|"welcome"|"onboarding"|"create"|"email">("landing");
-  useEffect(() => { if (phase !== "onboarding") trackScreen(`auth_${phase}`); }, [phase]);
+/**
+ * Returning coaches ("Welcome back") and the email form. New coaches start in
+ * QuickStartOnboarding, which embeds the email phase for "Other options".
+ */
+function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
+  onDone:()=>void; initialPhase?: "welcome" | "email"; onExitEmail?: () => void;
+}) {
+  const [phase, setPhase]     = useState<"welcome"|"email">(initialPhase);
+  useEffect(() => { trackScreen(`auth_${phase}`); }, [phase]);
   const [sheet, setSheet]     = useState<"none"|"open">("none");
   const [email, setEmail]     = useState("");
   const [pass, setPass]       = useState("");
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [authErr, setAuthErr] = useState<string | null>(null);
-  const [emailBack, setEmailBack] = useState<"create" | "landing" | "welcome">("create");
 
   useEffect(() => {
     const onApple = async (e: Event) => {
@@ -7149,81 +7329,14 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
       : `If ${addr} has a PlaySave account, we just emailed it a link to set a new password.`);
   }
 
-  if (phase === "onboarding") {
-    return (
-      <OnboardingFlow
-        onComplete={() => { track("onboarding_completed"); setPhase("create"); }}
-        onBack={() => setPhase("landing")}
-      />
-    );
-  }
-
-  // ── Create account (immediately after the paywall) ─────────────────────────
-  if (phase === "create") {
-    return (
-      <div style={{
-        height:"100%", display:"flex", flexDirection:"column",
-        background: STEEP.white,
-      }}>
-        <button onClick={() => setPhase("onboarding")}
-          style={{ background:"none", border:"none", cursor:"pointer",
-            padding:"calc(18px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 8px",
-            display:"flex", alignItems:"center",
-            gap:6, color:STEEP.graphite, fontSize:13, alignSelf:"flex-start" }}>
-          <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-            <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5"
-              strokeLinecap="round" strokeLinejoin="round"/>
-          </svg>
-          Back
-        </button>
-        <div style={{ flex:1, display:"flex", flexDirection:"column",
-          justifyContent:"center", padding:"0 28px 40px" }}>
-          <div style={{ marginBottom:32 }}>
-            <div style={{ fontSize:26, fontWeight:400, color:STEEP.ink,
-              fontFamily:STEEP.serif, letterSpacing:"-0.025em", marginBottom:8 }}>
-              Create your account
-            </div>
-            <div style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em" }}>
-              Save your playbook and keep it synced across devices.
-            </div>
-          </div>
-
-          <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
-            {/* Apple */}
-            <button onClick={() => { void signInWithAppleFlow(onDone, setAuthErr); }}
-              style={{ width:"100%", display:"flex", alignItems:"center",
-                justifyContent:"center", gap:10, background:STEEP.ink,
-                border:"none", borderRadius:999, padding:"15px", cursor:"pointer" }}>
-              <svg width="17" height="20" viewBox="0 0 17 20" fill="#fff">
-                <path d="M14.04 10.57c-.02-2.15 1.75-3.18 1.83-3.23-1-1.46-2.55-1.66-3.1-1.68-1.32-.14-2.58.78-3.25.78-.67 0-1.7-.76-2.8-.74C5.1 5.72 3.6 6.67 2.77 8.12 1.08 11.06 2.33 15.41 4 17.6c.83 1.18 1.82 2.5 3.12 2.45 1.25-.05 1.72-.8 3.23-.8 1.5 0 1.93.8 3.24.78 1.35-.02 2.2-1.2 3.02-2.39a10.8 10.8 0 001.38-2.75c-.03-.01-2.67-1.02-2.69-4.05-.02.13 0 .13 0 .13z"/>
-                <path d="M11.72 3.44c.68-.83 1.14-1.98 1.01-3.13-1 .04-2.2.67-2.9 1.49-.63.72-1.19 1.88-1.04 2.99 1.11.08 2.25-.56 2.93-1.35z"/>
-              </svg>
-              <span style={{ fontSize:16, fontWeight:500, color:"#fff",
-                letterSpacing:"-0.009em" }}>Continue with Apple</span>
-            </button>
-            <button type="button" onClick={() => { setAuthErr(null); setEmailBack("create"); setPhase("email"); }}
-              style={{ width:"100%", background:STEEP.white, border:`1.5px solid ${STEEP.ink}`, borderRadius:999,
-                padding:"14px", minHeight:52, color:STEEP.ink, fontSize:16, fontWeight:500, cursor:"pointer",
-                letterSpacing:"-0.009em", fontFamily:STEEP.sans }}>
-              Sign in with email
-            </button>
-            {authErr && (
-              <div style={{ fontSize:12, color:"#c0392b", textAlign:"center" }}>{authErr}</div>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Email form (after onboarding + paywall) ────────────────────────────────
+  // ── Email form ────────────────────────────────
   if (phase === "email") {
     return (
       <div style={{
         height:"100%", display:"flex", flexDirection:"column",
-        background: STEEP.white,
+        background: STEEP.fog,
       }}>
-        <button onClick={() => { setAuthErr(null); setPhase(emailBack); }}
+        <button onClick={() => { setAuthErr(null); if (onExitEmail) onExitEmail(); else setPhase("welcome"); }}
           style={{ background:"none", border:"none", cursor:"pointer",
             padding:"calc(18px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 8px", display:"flex", alignItems:"center",
             gap:6, color:STEEP.graphite, fontSize:13, alignSelf:"flex-start" }}>
@@ -7298,7 +7411,7 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
     return (
       <div style={{
         height:"100%", display:"flex", flexDirection:"column",
-        background: STEEP.white,
+        background: STEEP.fog,
       }}>
         <div style={{ flex:1, display:"flex", flexDirection:"column",
           justifyContent:"center", padding:"0 28px 40px" }}>
@@ -7323,7 +7436,7 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
             )}
             <GlowButton accent
               label="Sign in with email"
-              onPress={() => { setAuthErr(null); setEmailBack("welcome"); setPhase("email"); }} />
+              onPress={() => { setAuthErr(null); setPhase("email"); }} />
             {authErr && (
               <div style={{ fontSize:12, color:"#c0392b", textAlign:"center" }}>{authErr}</div>
             )}
@@ -7333,66 +7446,7 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
     );
   }
 
-  // ── Landing ──────────────────────────────────────────────────────────────
-  return (
-    <div style={{
-      height:"100%", display:"flex", flexDirection:"column",
-      background: STEEP.white,
-      position:"relative", overflow:"hidden",
-    }}>
-      {/* Warm glow — hero context only */}
-      <div style={{ position:"absolute", top:-80, left:"50%", transform:"translateX(-50%)",
-        width:300, height:300, borderRadius:"50%",
-        background:`radial-gradient(circle, ${STEEP.apricotWash} 0%, transparent 70%)`,
-        opacity:0.8, pointerEvents:"none" }} />
-
-      {/* Center: Playbook + tagline */}
-      <div style={{ flex:1, display:"flex", flexDirection:"column",
-        alignItems:"center", justifyContent:"center", textAlign:"center",
-        padding:"0 28px" }}>
-
-        <div style={{ fontSize:44, fontWeight:400, color:STEEP.ink,
-          fontFamily:STEEP.serif,
-          letterSpacing:"-0.66px", lineHeight:1.1,
-          marginBottom:16 }}>
-          PlaySave
-        </div>
-
-        <div style={{ fontSize:16, color:STEEP.ash, lineHeight:1.5,
-          maxWidth:240, letterSpacing:"-0.009em" }}>
-          Gameplanning, made smarter.
-        </div>
-      </div>
-
-      {/* CTA */}
-      <div style={{ padding:"0 28px calc(48px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))", display:"flex",
-        flexDirection:"column", gap:14, textAlign:"center" }}>
-
-        <GlowButton label="Get Started" onPress={() => setPhase("onboarding")} />
-
-        <div style={{ textAlign:"center" }}>
-          <span style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em" }}>
-            Already have an account?{" "}
-          </span>
-          <span onClick={() => setSheet("open")}
-            style={{ fontSize:14, color:STEEP.ink,
-              fontWeight:500, cursor:"pointer", letterSpacing:"-0.009em" }}>
-            Sign In
-          </span>
-        </div>
-      </div>
-
-      {/* Bottom sheet overlay */}
-      {sheet === "open" && (
-        <AuthSheet
-          title="Sign In"
-          onClose={() => setSheet("none")}
-          onEmailPress={() => { setSheet("none"); setEmailBack("landing"); setPhase("email"); }}
-          onDone={onDone}
-        />
-      )}
-    </div>
-  );
+  return null;
 }
 
 // ─── TAB ICONS (SVG) ─────────────────────────────────────────────────────────
@@ -7645,10 +7699,15 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
+  // Quick start onboarding: new coaches (never signed in on this device) and
+  // anyone mid-onboarding (signed in at screen 2, not finished yet).
+  const [obActive, setObActive] = useState(() => !skipAuth && onboardingInProgress());
+  const [newCoachSignedOut, setNewCoachSignedOut] = useState(() => !hasSignedInBefore());
+  const showOnboarding = !skipAuth && (obActive || (!authed && newCoachSignedOut));
   // Analytics: $pageview + screen_name per in-app screen (no ids, no clip data).
   useEffect(() => {
-    if (authed || skipAuth) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
-  }, [screen.id, authed, skipAuth]);
+    if ((authed || skipAuth) && !showOnboarding) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
+  }, [screen.id, authed, skipAuth, showOnboarding]);
   const [pickerReq, setPickerReq] = useState<PickerRequest | null>(null);
   const [deepImportUrl, setDeepImportUrl] = useState<string | null>(null);
   const [, setCatsVersion] = useState(0);
@@ -7975,6 +8034,8 @@ export default function App() {
           fresh.push(play);
         }
         done.push(it.url);
+        window.dispatchEvent(new CustomEvent("pb-play-ingested", {
+          detail: { url: it.url, categoryName: categorized ? it.categoryName ?? null : null } }));
       }
       if (fresh.length) setIntakeQueue(q => [...q, ...fresh]);
       if (done.length) { NativeBridge.categorizedIngested(done); void loadFeed(); }
@@ -8033,7 +8094,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed]);
 
-  const activeIntake = authed ? intakeQueue[0] : null;
+  // Shares that arrive mid-onboarding wait until the coach reaches the app.
+  const activeIntake = authed && !obActive ? intakeQueue[0] : null;
 
   // ── Streak state (persisted to localStorage) ──────────────────────────────
   const [streak, setStreak] = useState<StreakState>(loadStreak);
@@ -8384,8 +8446,13 @@ export default function App() {
         }}>
           {!authReady
             ? <SessionRestoreScreen />
+            : showOnboarding
+            ? <QuickStartOnboarding authed={authed}
+                onActivate={() => setObActive(true)}
+                onSampleSaved={addPlay}
+                onFinish={(dest) => { setObActive(false); setNewCoachSignedOut(false); setAuthed(true); setScreen(dest); }} />
             : !authed
-            ? <AuthScreen returning={hasSignedInBefore()} onDone={() => { setAuthed(true); setScreen({ id:"feed" }); }} />
+            ? <AuthScreen onDone={() => { setAuthed(true); setScreen({ id:"feed" }); }} />
             : <>
                 <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
                   <ScreenStack screenKey={screenKey} depth={screenDepth}>
