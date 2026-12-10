@@ -110,10 +110,10 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
           fontSize:16, fontWeight:600, cursor:"pointer" }}>{busy ? "Opening App Store…" : "Upgrade"}</button>
         <button type="button" onClick={onClose} style={{ width:"100%", background:"none", border:"none",
           padding:"12px 0 4px", fontSize:14, color:STEEP.graphite, cursor:"pointer" }}>Not now</button>
-        <div style={{ display:"flex", justifyContent:"center", gap:14, fontSize:11 }}>
-          <button type="button" onClick={() => NativeBridge.restore()} style={{ background:"none", border:"none", color:STEEP.graphite, fontSize:11, cursor:"pointer" }}>Restore purchases</button>
-          <button type="button" onClick={() => openExternal(LEGAL_URLS.terms)} style={{ background:"none", border:"none", color:STEEP.graphite, fontSize:11, cursor:"pointer" }}>Terms</button>
-          <button type="button" onClick={() => openExternal(LEGAL_URLS.privacy)} style={{ background:"none", border:"none", color:STEEP.graphite, fontSize:11, cursor:"pointer" }}>Privacy</button>
+        <div style={{ display:"flex", justifyContent:"center", gap:8, fontSize:13 }}>
+          <button type="button" onClick={() => NativeBridge.restore()} style={{ background:"none", border:"none", color:STEEP.graphite, fontSize:13, minHeight:44, padding:"0 6px", cursor:"pointer" }}>Restore purchases</button>
+          <button type="button" onClick={() => openExternal(LEGAL_URLS.terms)} style={{ background:"none", border:"none", color:STEEP.graphite, fontSize:13, minHeight:44, padding:"0 6px", cursor:"pointer" }}>Terms</button>
+          <button type="button" onClick={() => openExternal(LEGAL_URLS.privacy)} style={{ background:"none", border:"none", color:STEEP.graphite, fontSize:13, minHeight:44, padding:"0 6px", cursor:"pointer" }}>Privacy</button>
         </div>
         <div style={{ fontSize:10.5, color:STEEP.graphite, textAlign:"center", lineHeight:1.45, marginTop:6 }}>
           Subscriptions renew automatically at the price shown until canceled. Payment is charged
@@ -2111,31 +2111,29 @@ function FeedCard({ play, isActive, warm = false }:
           aria-label={liked ? "Unlike" : "Like"}
           style={{ background:"none", border:"none",
             cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
-          <div style={{ width:42, height:42, borderRadius:"50%",
+          <div style={{ width:48, height:48, borderRadius:"50%",
             background:"rgba(0,0,0,0.35)", backdropFilter:"blur(12px)",
             border:`1px solid ${liked ? "rgba(192,57,43,0.4)" : "rgba(255,255,255,0.12)"}`,
             display:"flex", alignItems:"center", justifyContent:"center",
             transition:"border-color .2s" }}>
             <IconHeart filled={liked} />
           </div>
-          {shownLikes > 0 && (
-          <span style={{ fontSize:11, fontWeight:600,
-            color: liked ? C.red : "rgba(255,255,255,0.7)",
-            letterSpacing:"-0.01em" }}>{shownLikes}</span>
-          )}
+          <span style={{ fontSize:13, fontWeight:600,
+            color: liked ? C.red : "rgba(255,255,255,0.85)",
+            letterSpacing:"-0.01em", textShadow:"0 1px 4px rgba(0,0,0,0.6)" }}>{shownLikes > 0 ? shownLikes : "Like"}</span>
         </button>
 
         {/* Share */}
         <button data-testid="feed-share" onClick={e => { e.stopPropagation(); trackSignal(play.id, "share"); haptic("light"); setShowShareSheet(true); }}
           style={{ background:"none", border:"none", cursor:"pointer",
             display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
-          <div style={{ width:42, height:42, borderRadius:"50%",
+          <div style={{ width:48, height:48, borderRadius:"50%",
             background:"rgba(0,0,0,0.35)", backdropFilter:"blur(12px)",
             border:"1px solid rgba(255,255,255,0.12)",
             display:"flex", alignItems:"center", justifyContent:"center" }}>
             <IconShare />
           </div>
-          <span style={{ fontSize:11, fontWeight:600, color:"rgba(255,255,255,0.7)",
+          <span style={{ fontSize:13, fontWeight:600, color:"rgba(255,255,255,0.85)", textShadow:"0 1px 4px rgba(0,0,0,0.6)",
             letterSpacing:"-0.01em" }}>Share</span>
         </button>
 
@@ -2144,15 +2142,15 @@ function FeedCard({ play, isActive, warm = false }:
           onClick={e => { e.preventDefault(); e.stopPropagation(); haptic("light"); openExternal(play.sourceUrl); }}
           style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:5,
             textDecoration:"none" }}>
-          <div style={{ width:42, height:42, borderRadius:"50%",
+          <div style={{ width:48, height:48, borderRadius:"50%",
             background:"rgba(0,0,0,0.35)", backdropFilter:"blur(12px)",
             border:"1px solid rgba(255,255,255,0.18)",
             display:"flex", alignItems:"center", justifyContent:"center",
             transition:"border-color .15s" }}>
             <PlatformIcon platform={play.platform} />
           </div>
-          <span style={{ fontSize:11, fontWeight:600, color:"rgba(255,255,255,0.7)",
-            letterSpacing:"-0.01em" }}>
+          <span style={{ fontSize:13, fontWeight:600, color:"rgba(255,255,255,0.85)",
+            letterSpacing:"-0.01em", textShadow:"0 1px 4px rgba(0,0,0,0.6)" }}>
             {platformViewLabel(play.platform)}
           </span>
         </a>
@@ -2172,7 +2170,7 @@ function FeedCard({ play, isActive, warm = false }:
           <span style={{ opacity:0.45, display:"flex", alignItems:"center" }}>
             <PlatformIcon platform={play.platform} size={11} />
           </span>
-          <span style={{ fontSize:11, color:"rgba(255,255,255,0.45)",
+          <span style={{ fontSize:13, color:"rgba(255,255,255,0.7)",
             fontWeight:500, letterSpacing:"0.01em" }}>
             {platformOriginalLabel(play.platform)}
           </span>
@@ -2428,16 +2426,16 @@ function FeedScreen() {
         <button type="button" aria-label="Search your plays"
           onClick={() => window.dispatchEvent(new CustomEvent("pb-open-search"))}
           style={{ position:"absolute", left:14, background:"rgba(0,0,0,0.35)",
-            border:"1px solid rgba(255,255,255,0.14)", borderRadius:999, width:36, height:36,
+            border:"1px solid rgba(255,255,255,0.14)", borderRadius:999, width:44, height:44,
             display:"flex", alignItems:"center", justifyContent:"center", cursor:"pointer" }}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
             <circle cx="7" cy="7" r="5" stroke="rgba(255,255,255,0.9)" strokeWidth="1.5"/>
             <path d="M11 11l3 3" stroke="rgba(255,255,255,0.9)" strokeWidth="1.5" strokeLinecap="round"/>
           </svg>
         </button>
         <span style={{ fontSize:15, fontWeight:600, color:"rgba(255,255,255,0.9)",
             letterSpacing:"-0.01em", userSelect:"none" }}>
-          {refreshing ? "Refreshing…" : "For You"}
+          {refreshing ? "Refreshing…" : "Feed"}
         </span>
       </div>
 
@@ -3685,6 +3683,13 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
         <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
           <h1 style={{ margin:0, fontSize:32, fontWeight:400, color:T.text, fontFamily:STEEP.serif,
             letterSpacing:"-0.03em", lineHeight:1.1 }}>Playbook</h1>
+          <div style={{ display:"flex", alignItems:"center", gap:4 }}>
+          <button type="button" data-testid="playbook-add-clip" onClick={() => { haptic("light"); openImportSheet(); }}
+            style={{ minHeight:44, padding:"0 16px", borderRadius:999, border:"none", cursor:"pointer",
+              background: isDark ? "rgba(255,255,255,0.1)" : STEEP.ink, color: isDark ? T.text : "#fff",
+              fontSize:15, fontWeight:600, fontFamily:STEEP.sans, letterSpacing:"-0.01em" }}>
+            Paste a link
+          </button>
           <button type="button" aria-label="New category" data-testid="playbook-new-category" onClick={() => setNewCat(true)}
             style={{ width:44, height:44, borderRadius:22, border:"none", cursor:"pointer", background:"none",
               display:"flex", alignItems:"center", justifyContent:"center" }}>
@@ -3693,6 +3698,7 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
               <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.text} strokeWidth="1.9" strokeLinecap="round" /></svg>
             </span>
           </button>
+          </div>
         </div>
         <div style={{ fontSize:13, color:T.textFaint, margin:"4px 0 12px", fontVariantNumeric:"tabular-nums" }}>
           <span style={{ color: T.accent }}>{plural(totalSaved, "play")}</span>
@@ -3764,7 +3770,7 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
                   <span style={{ fontSize:15, fontWeight:600, color:T.text, letterSpacing:"-0.01em",
                     whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{cat.name}</span>
                 </div>
-                <div style={{ fontSize:12.5, color:T.textFaint, marginTop:1 }}>{catMeta(cat.id)}</div>
+                <div style={{ fontSize:15, color:T.textSec, marginTop:2 }}>{catMeta(cat.id)}</div>
               </PressCard>
             ))}
 
@@ -5113,6 +5119,13 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
 
           {/* ── Library ───────────────────────────────────────────────────── */}
           <SettingsGroup label="Library">
+            <SettingsRow onPress={onHowItWorks}
+              iconBg="rgba(92,156,255,0.18)" label="How to save clips"
+              iconEl={<svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <circle cx="7" cy="7" r="6" stroke="#5c9cff" strokeWidth="1.4"/>
+                <path d="M7 9.5V7M7 4.5v.5" stroke="#5c9cff" strokeWidth="1.6" strokeLinecap="round"/>
+              </svg>}
+            />
             <SettingsRow onPress={() => setImportOpen(true)}
               iconBg="rgba(76,217,100,0.18)" label="Sharing & Import"
               iconEl={<svg width="15" height="15" viewBox="0 0 15 15" fill="none">
@@ -5563,6 +5576,7 @@ function StreakCard() {
   const { isDark } = useTheme();
   const T = th(isDark);
   const hasStreak = streak.count > 0;
+  if (!hasStreak) return null;
   const nextMilestone = streak.count < 7 ? 7 : streak.count < 30 ? 30 : streak.count < 100 ? 100 : 365;
   const daysToNext = nextMilestone - streak.count;
 
@@ -6133,6 +6147,55 @@ function ShareCardModal({ play, onClose }: {
   );
 }
 
+
+// ─── Password reset (email link → set a new password) ────────────────────────
+let pendingPasswordRecovery = typeof window !== "undefined" && /type=recovery/.test(window.location.hash);
+function PasswordResetSheet() {
+  const [open, setOpen] = useState(pendingPasswordRecovery);
+  const [pw, setPw] = useState("");
+  const [show, setShow] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const on = () => setOpen(true);
+    window.addEventListener("pb-password-recovery", on);
+    return () => window.removeEventListener("pb-password-recovery", on);
+  }, []);
+  if (!open) return null;
+  async function save() {
+    if (pw.length < 6) { setMsg("Use at least 6 characters."); return; }
+    setBusy(true);
+    const { error } = await supabase.auth.updateUser({ password: pw });
+    setBusy(false);
+    if (error) { setMsg(friendlyAuthError(error.message)); return; }
+    pendingPasswordRecovery = false;
+    setOpen(false);
+  }
+  return (
+    <div data-testid="password-reset" style={{ position:"absolute", inset:0, zIndex:90, background:"rgba(0,0,0,0.55)",
+      display:"flex", alignItems:"flex-end" }}>
+      <div style={{ width:"100%", background:STEEP.white, borderRadius:"24px 24px 0 0",
+        padding:"24px 24px calc(28px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))", boxSizing:"border-box" }}>
+        <div style={{ fontSize:24, fontFamily:STEEP.serif, color:STEEP.ink, marginBottom:6 }}>Set a new password</div>
+        <div style={{ fontSize:15, color:STEEP.graphite, marginBottom:16 }}>You're signed in. Choose a new password for next time.</div>
+        <div style={{ position:"relative", marginBottom:12 }}>
+          <input aria-label="New password" type={show ? "text" : "password"} value={pw} autoComplete="new-password"
+            onChange={e => setPw(e.target.value)} placeholder="New password (at least 6 characters)"
+            style={{ width:"100%", boxSizing:"border-box", background:STEEP.fog, border:`1px solid ${STEEP.dove}`, borderRadius:16,
+              padding:"15px 76px 15px 16px", fontSize:15, color:STEEP.ink, outline:"none" }} />
+          <button type="button" onClick={() => setShow(v => !v)} aria-label={show ? "Hide password" : "Show password"}
+            style={{ position:"absolute", right:6, top:"50%", transform:"translateY(-50%)", minHeight:44, minWidth:60,
+              background:"none", border:"none", color:STEEP.ink, fontSize:14, fontWeight:600, cursor:"pointer" }}>{show ? "Hide" : "Show"}</button>
+        </div>
+        {msg && <div style={{ fontSize:14, color:"#c0392b", marginBottom:12 }}>{msg}</div>}
+        <GlowButton label={busy ? "…" : "Save password"} disabled={busy} onPress={() => { void save(); }} />
+        <button type="button" onClick={() => { pendingPasswordRecovery = false; setOpen(false); }}
+          style={{ width:"100%", minHeight:48, marginTop:8, background:"none", border:"none", color:STEEP.graphite,
+            fontSize:15, cursor:"pointer" }}>Not now</button>
+      </div>
+    </div>
+  );
+}
 
 function GlowButton({ label, onPress, accent = false, disabled = false }:
   { label:string; onPress:()=>void; accent?:boolean; disabled?:boolean }) {
@@ -6782,7 +6845,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
               <button type="button"
                 onClick={() => NativeBridge.restore()}
                 style={{ background:"none", border:"none", cursor:"pointer",
-                  fontSize:11, color:STEEP.graphite, padding:6,
+                  fontSize:13, color:STEEP.graphite, padding:"0 8px", minHeight:44,
                   fontFamily:STEEP.sans, letterSpacing:"-0.005em" }}>
                 Restore purchases
               </button>
@@ -6790,7 +6853,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
               <button type="button"
                 onClick={() => openExternal(LEGAL_URLS.terms)}
                 style={{ background:"none", border:"none", cursor:"pointer",
-                  fontSize:11, color:STEEP.graphite, padding:6,
+                  fontSize:13, color:STEEP.graphite, padding:"0 8px", minHeight:44,
                   fontFamily:STEEP.sans, letterSpacing:"-0.005em" }}>
                 Terms
               </button>
@@ -6798,7 +6861,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
               <button type="button"
                 onClick={() => openExternal(LEGAL_URLS.privacy)}
                 style={{ background:"none", border:"none", cursor:"pointer",
-                  fontSize:11, color:STEEP.graphite, padding:6,
+                  fontSize:13, color:STEEP.graphite, padding:"0 8px", minHeight:44,
                   fontFamily:STEEP.sans, letterSpacing:"-0.005em" }}>
                 Privacy
               </button>
@@ -6809,6 +6872,7 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
               Payment is charged to your Apple ID. Cancel at least 24 hours before the
               period ends in Settings › Apple ID › Subscriptions.
             </div>
+            <div aria-hidden="true" style={{ height:28 }} />
           </OnboardingStepShell>
         )}
         </div>
@@ -6824,9 +6888,9 @@ function OnboardingFlow({ onComplete, onBack }: { onComplete:()=>void; onBack:()
           {step === "paywall" && answers.plan !== "free" && (
             <button type="button"
               onClick={() => { trackPlanSelected("free", "onboarding"); setAnswers(a => ({ ...a, plan:"free" })); onComplete(); }}
-              style={{ width:"100%", background:"none", border:"none",
-                padding:"14px 0 0", cursor:"pointer",
-                fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em",
+              style={{ width:"100%", background:"none", border:`1.5px solid ${STEEP.dove}`,
+                borderRadius:999, minHeight:50, marginTop:10, cursor:"pointer",
+                fontSize:16, fontWeight:500, color:STEEP.ink, letterSpacing:"-0.009em",
                 fontFamily:STEEP.sans }}>
               Continue with the free plan
             </button>
@@ -6930,9 +6994,9 @@ function AuthSheet({ title, onEmailPress, onClose, onDone }:
         </button>
 
         <button type="button" onClick={onEmailPress}
-          style={{ display:"block", width:"100%", background:"none", border:"none",
-            color:STEEP.graphite, fontSize:13, cursor:"pointer", padding:"4px 0 16px",
-            textDecoration:"underline", textUnderlineOffset:3, letterSpacing:"-0.009em" }}>
+          style={{ display:"block", width:"100%", marginBottom:16, background:STEEP.white, border:`1.5px solid ${STEEP.ink}`, borderRadius:999,
+                padding:"14px", minHeight:52, color:STEEP.ink, fontSize:16, fontWeight:500, cursor:"pointer",
+                letterSpacing:"-0.009em", fontFamily:STEEP.sans }}>
           Sign in with email
         </button>
 
@@ -6999,6 +7063,7 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
   const [sheet, setSheet]     = useState<"none"|"open">("none");
   const [email, setEmail]     = useState("");
   const [pass, setPass]       = useState("");
+  const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [authErr, setAuthErr] = useState<string | null>(null);
   const [emailBack, setEmailBack] = useState<"create" | "landing" | "welcome">("create");
@@ -7071,6 +7136,19 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
     }
   }
 
+  async function sendPasswordReset() {
+    const addr = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) {
+      setAuthErr("Type your email address above, then tap Forgot password.");
+      return;
+    }
+    setLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(addr, { redirectTo: "https://playbook-pink.vercel.app" });
+    setLoading(false);
+    setAuthErr(error ? friendlyAuthError(error.message)
+      : `If ${addr} has a PlaySave account, we just emailed it a link to set a new password.`);
+  }
+
   if (phase === "onboarding") {
     return (
       <OnboardingFlow
@@ -7124,9 +7202,9 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
                 letterSpacing:"-0.009em" }}>Continue with Apple</span>
             </button>
             <button type="button" onClick={() => { setAuthErr(null); setEmailBack("create"); setPhase("email"); }}
-              style={{ background:"none", border:"none", color:STEEP.graphite, fontSize:13,
-                cursor:"pointer", padding:"2px 0", textDecoration:"underline",
-                textUnderlineOffset:3, letterSpacing:"-0.009em" }}>
+              style={{ width:"100%", background:STEEP.white, border:`1.5px solid ${STEEP.ink}`, borderRadius:999,
+                padding:"14px", minHeight:52, color:STEEP.ink, fontSize:16, fontWeight:500, cursor:"pointer",
+                letterSpacing:"-0.009em", fontFamily:STEEP.sans }}>
               Sign in with email
             </button>
             {authErr && (
@@ -7163,7 +7241,7 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
               Continue with email
             </div>
             <div style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em" }}>
-              Sign in, or create an account with a new email
+              Already have an account? We'll sign you in. New here? We'll create one with this email.
             </div>
           </div>
           <div style={{ display:"flex", flexDirection:"column", gap:10, marginBottom:20 }}>
@@ -7175,14 +7253,30 @@ function AuthScreen({ onDone, returning = false }: { onDone:()=>void; returning?
                 borderRadius:16, padding:"15px 16px",
                 color:STEEP.ink, fontSize:15, outline:"none",
                 letterSpacing:"-0.009em" }} />
-            <input placeholder="Password (6+ chars)" type="password" value={pass}
+            <div style={{ position:"relative" }}>
+            <input placeholder="Password (at least 6 characters)" type={showPass ? "text" : "password"} value={pass}
+              aria-label="Password"
               autoComplete="current-password" autoCapitalize="none" autoCorrect="off"
               spellCheck={false} enterKeyHint="go"
               onChange={e => setPass(e.target.value)}
               style={{ background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
-                borderRadius:16, padding:"15px 16px",
+                borderRadius:16, padding:"15px 76px 15px 16px", width:"100%", boxSizing:"border-box",
                 color:STEEP.ink, fontSize:15, outline:"none",
                 letterSpacing:"-0.009em" }} />
+            <button type="button" data-testid="toggle-password" onClick={() => setShowPass(v => !v)}
+              aria-label={showPass ? "Hide password" : "Show password"}
+              style={{ position:"absolute", right:6, top:"50%", transform:"translateY(-50%)", minHeight:44, minWidth:60,
+                background:"none", border:"none", color:STEEP.ink, fontSize:14, fontWeight:600, cursor:"pointer",
+                fontFamily:STEEP.sans }}>
+              {showPass ? "Hide" : "Show"}
+            </button>
+            </div>
+            <button type="button" data-testid="forgot-password" onClick={() => { void sendPasswordReset(); }}
+              style={{ alignSelf:"flex-end", minHeight:44, background:"none", border:"none", padding:"0 4px",
+                color:STEEP.ink, fontSize:14, fontWeight:500, cursor:"pointer", textDecoration:"underline",
+                textUnderlineOffset:3, fontFamily:STEEP.sans }}>
+              Forgot password?
+            </button>
           </div>
           {authErr && (
             <div style={{ fontSize:13, color:"#c0392b", lineHeight:1.4,
@@ -7392,8 +7486,8 @@ function TabBar({ active, onTab }: { active:string; onTab:(t:string)=>void }) {
               aria-label={label} aria-current={isActive ? "page" : undefined}
               style={{
                 display:"flex", alignItems:"center",
-                gap: isActive ? 6 : 0,
-                padding: isActive ? "8px 16px" : "8px 13px",
+                gap:6, minHeight:44,
+                padding: isActive ? "8px 16px" : "8px 12px",
                 background: isActive ? T.tabActiveBg : "transparent",
                 border:"none",
                 borderRadius:999,
@@ -7401,15 +7495,13 @@ function TabBar({ active, onTab }: { active:string; onTab:(t:string)=>void }) {
                 transition:"all .2s cubic-bezier(0.34,1.1,0.64,1)",
               }}>
               <Icon active={isActive} color={isActive ? T.tabActiveFg : T.tabIcon} />
-              {isActive && (
-                <span style={{
-                  fontSize:13, fontWeight:500,
-                  color: T.tabActiveFg,
-                  letterSpacing:"-0.01em", whiteSpace:"nowrap",
-                }}>
-                  {label}
-                </span>
-              )}
+              <span style={{
+                fontSize:14, fontWeight: isActive ? 600 : 500,
+                color: isActive ? T.tabActiveFg : T.tabIcon,
+                letterSpacing:"-0.01em", whiteSpace:"nowrap",
+              }}>
+                {label}
+              </span>
             </button>
           );
         })}
@@ -7519,6 +7611,10 @@ export default function App() {
     })();
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        pendingPasswordRecovery = true;
+        window.dispatchEvent(new CustomEvent("pb-password-recovery"));
+      }
       if (session) {
         markHasSignedIn();
         setAuthed(true);
@@ -8331,6 +8427,7 @@ export default function App() {
                     : null
                   }
                   </ScreenStack>
+                  <PasswordResetSheet />
                   {tabId && !activeIntake && (
                     <TabBar active={tabId} onTab={id => { if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
                   )}
