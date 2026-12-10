@@ -79,7 +79,7 @@ const usageOf = s => ({ used: s.actions.size, saves: [...s.actions].filter(a => 
 async function open(opts = {}) {
   const { host = PROD, path = "/", webdriver = false, shell = null, uid = null, email = "coach.qa@gmail.com",
     hasSignedIn = false, authMode = "existing" } = opts;
-  const ph = { requests: 0, events: [], keys: new Set() };
+  const ph = { requests: 0, events: [], keys: new Set(), paths: [] };
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   ctx.on("page", () => {});
   const origin = new URL(host).origin;
@@ -89,13 +89,15 @@ async function open(opts = {}) {
 
   await ctx.route(/posthog\.com/, async r => {
     const req = r.request();
-    if (/\/(e|i\/v0\/e|batch|capture)\/?(\?|$)/.test(new URL(req.url()).pathname + "?")) {
+    const pth = new URL(req.url()).pathname;
+    ph.paths.push(pth);
+    if (/\/(e|i\/v0\/e|batch|capture|s)\/?(\?|$)/.test(pth + "?")) {
       ph.requests++;
       for (const e of decodeBody(req.postDataBuffer(), req.url())) { ph.events.push(e); if (e.api_key) ph.keys.add(e.api_key); }
       return json(r, 200, { status: 1 });
     }
     ph.requests += 0;
-    return json(r, 200, { featureFlags: {}, config: {} });
+    return json(r, 200, { featureFlags: {}, config: { enable_collect_everything: false }, sessionRecording: { endpoint: "/s/", sampleRate: "1.00", minimumDurationMilliseconds: 0 }, captureDeadClicks: false });
   });
   await ctx.route(`${SUPABASE}/**`, async r => {
     const req = r.request(); const u = new URL(req.url()); const p = u.pathname;
@@ -223,6 +225,55 @@ for (const env of ["testflight", "simulator", "debug"]) {
     const pv = await t.waitFor("$pageview");
     expect(pv.properties.is_internal === true && pv.properties.environment === "test" && pv.properties.platform === "ios_app",
       JSON.stringify({ i: pv.properties.is_internal, e: pv.properties.environment, p: pv.properties.platform }));
+    await t.ctx.close();
+  });
+}
+
+// ─── Session replay (PLA-27) ─────────────────────────────────────────────────
+const snaps = t => t.ph.events.filter(e => e.event === "$snapshot");
+await test("replay: App Store shell build records (masked inputs), no console/network capture", async () => {
+  const t = await open({ shell: { version: "1.0.1", build: "15", env: "appstore" }, uid: "00000000-0000-0000-0000-00000000c001", email: "coach.replay@gmail.com" });
+  await t.waitFor("$pageview");
+  const t0 = Date.now(); while (!snaps(t).length && Date.now() - t0 < 12000) await sleep(300);
+  expect(snaps(t).length > 0, "no $snapshot events (paths: " + [...new Set(t.ph.paths)].join(",") + ")");
+  const blob = JSON.stringify(snaps(t));
+  expect(!blob.includes("coach.replay@gmail.com"), "account email appears unmasked in the recording");
+  expect(!/"plugin":"rrweb\/console@1"/.test(blob), "console logs recorded");
+  expect(!/"plugin":"posthog\/network@1"/.test(blob), "network requests recorded");
+  expect(t.errors.length === 0, "page errors: " + t.errors.join(" | "));
+  await t.ctx.close();
+});
+await test("replay: production web (human browser) records too", async () => {
+  const t = await open({ uid: "00000000-0000-0000-0000-00000000c002" });
+  await t.waitFor("$pageview");
+  const t0 = Date.now(); while (!snaps(t).length && Date.now() - t0 < 12000) await sleep(300);
+  expect(snaps(t).length > 0, "no $snapshot events");
+  await t.ctx.close();
+});
+await test("replay: password / email inputs are masked in the snapshot", async () => {
+  const t = await open({ shell: { version: "1.0.1", build: "15", env: "appstore" } });
+  await t.waitFor("$pageview");
+  await t.page.waitForTimeout(500);
+  const inputs = await t.page.locator("input").count();
+  if (inputs) await t.page.locator("input").first().fill("SECRET-INPUT-VALUE-123").catch(() => {});
+  await t.page.waitForTimeout(3500);
+  expect(!JSON.stringify(snaps(t)).includes("SECRET-INPUT-VALUE-123"), "typed input text appears in recording");
+  await t.ctx.close();
+});
+for (const [label, o] of [
+  ["Vercel preview host", { host: PREVIEW, uid: "00000000-0000-0000-0000-00000000c003" }],
+  ["localhost", { host: "http://localhost:4173", uid: "00000000-0000-0000-0000-00000000c004" }],
+  ["TestFlight build", { shell: { version: "1.0.1", build: "15", env: "testflight" }, uid: "00000000-0000-0000-0000-00000000c005" }],
+  ["simulator build", { shell: { version: "1.0.1", build: "15", env: "simulator" }, uid: "00000000-0000-0000-0000-00000000c006" }],
+  ["automated browser", { webdriver: true, uid: "00000000-0000-0000-0000-00000000c007" }],
+  ["?qa=1 run", { path: "/?qa=1", uid: "00000000-0000-0000-0000-00000000c008" }],
+  ["internal account (qa+x@)", { uid: "00000000-0000-0000-0000-00000000c009", email: "qa+one@gmail.com" }],
+]) {
+  await test(`replay: never records on ${label}`, async () => {
+    const t = await open(o);
+    await t.page.waitForTimeout(6000);
+    expect(snaps(t).length === 0, "recorded a snapshot on " + label);
+    expect(!t.ph.paths.some(x => /recorder|lazy-recorder/.test(x)), "recorder script requested");
     await t.ctx.close();
   });
 }

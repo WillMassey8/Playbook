@@ -36,3 +36,11 @@ Never send clip URLs, titles, search text, or custom category names (they are se
 ## Tests
 `node qa/analytics.mjs` — builds the site, serves it under the real hostnames, intercepts every PostHog request
 (nothing is sent) and asserts events + super properties + internal-traffic handling.
+
+## Session replay (PLA-27, Dec 10 2026)
+
+- Records only real production sessions (App Store build / production web). Never dev, Vercel previews, QA, TestFlight, simulator, automated browsers or internal accounts (`replayAllowed()` in `src/lib/analytics.ts`; internal accounts are stopped at identify).
+- posthog-js is loaded from `posthog-js/dist/module.full.no-external` (recorder bundled, no CDN script). Replay needs the /flags remote-config request, so `advanced_disable_flags` is only false when replay is allowed.
+- Masking: `maskAllInputs`, `.ph-mask` / `[data-ph-mask]` text masked, `.ph-no-capture` blocked. Console and network capture are off in code and in the project settings. "Discard client IP data" is on.
+- Project settings (PlaySave 795982): replay on, 100% sample, min duration 2 s, retention 30 d.
+- QA: `node qa/analytics.mjs` (replay tests).

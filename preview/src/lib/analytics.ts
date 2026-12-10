@@ -12,7 +12,12 @@
  *    the email as a *person* property, set once at identify) identifies a coach.
  *  - $current_url / $referrer are stripped to origin + screen name (no query,
  *    no hash), so deep-link payloads can never leak.
- *  - Autocapture, session replay, surveys, heatmaps and remote scripts are off.
+ *  - Autocapture, surveys, heatmaps and remote scripts are off.
+ *  - Session replay (PLA-27) records ONLY real production App Store / web
+ *    sessions (never dev, previews, QA, TestFlight, simulator, internal
+ *    accounts). All inputs are masked, console + network capture are off
+ *    (also off in the project settings), IPs are discarded server-side, and
+ *    anything tagged .ph-no-capture / [data-ph-mask] is masked or blocked.
  *
  * WHERE EVENTS COME FROM
  *  - Auth: initAnalytics(supabase) subscribes to onAuthStateChange →
@@ -67,6 +72,14 @@ const QA_PARAMS = ["qa", "skip", "qaLogin", "shareTest"];
 function isLocalHost(h: string): boolean {
   return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1" || h.endsWith(".local")
     || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+}
+
+/** Session replay runs only for real production sessions (see header). The
+ *  `ph_replay=1` flag exists for the QA harness and is honoured only together
+ *  with the forced-test mode (automated browser / localhost). */
+export function replayAllowed(c: Classification, search = ""): boolean {
+  if (c.reason === "forced-test") return new URLSearchParams(search).get("ph_replay") === "1";
+  return c.enabled && c.environment === "production" && !c.isInternal;
 }
 
 export function classifyRuntime(r: RuntimeInfo, gitSha: string): Classification {
@@ -180,7 +193,12 @@ export function initAnalytics(supabaseClient?: {
     cls = classifyRuntime(runtimeInfo(), (import.meta.env?.VITE_GIT_SHA as string | undefined) ?? "");
     if (!cls.enabled) return;
     const c = cls;
-    void import("posthog-js").then(({ default: posthog }) => {
+    const replay = replayAllowed(c, location.search);
+    // The recorder is bundled (no CDN script load) and only downloaded when replay is allowed.
+    const loadPostHog = (): Promise<{ default: PostHog }> => replay
+      ? import("posthog-js/dist/module.full.no-external") as unknown as Promise<{ default: PostHog }>
+      : import("posthog-js");
+    void loadPostHog().then(({ default: posthog }) => {
       posthog.init(POSTHOG_KEY, {
         api_host: POSTHOG_HOST,
         person_profiles: "identified_only",
@@ -189,11 +207,22 @@ export function initAnalytics(supabaseClient?: {
         capture_pageleave: false,
         capture_dead_clicks: false,
         capture_heatmaps: false,
-        disable_session_recording: true,
+        disable_session_recording: !replay,
+        enable_recording_console_log: false,
+        capture_performance: false,
+        session_recording: {
+          maskAllInputs: true,
+          maskTextSelector: "[data-ph-mask], .ph-mask",
+          blockSelector: ".ph-no-capture, [data-ph-block]",
+          recordCrossOriginIframes: false,
+          maskCapturedNetworkRequestFn: () => null,
+        },
         disable_surveys: true,
         disable_web_experiments: true,
         disable_external_dependency_loading: true,
-        advanced_disable_flags: true,
+        // Replay needs PostHog's remote config (the project's recording on/off + endpoint), which
+        // comes back on the /flags request. No feature flags are defined or evaluated by the app.
+        advanced_disable_flags: !replay,
         persistence: "localStorage",
         // posthog-js drops events from automation by itself; the QA-only forced
         // mode (?ph_force=1) needs them so the pipeline can be asserted.
@@ -243,7 +272,7 @@ function onAuth(event: string, session: AuthSession | null) {
       const internal = isInternalEmail(u.email);
       run(p => {
         p.identify(u.id, { ...(u.email ? { email: u.email } : {}), ...(internal ? { is_internal: true } : {}) });
-        if (internal) p.register({ is_internal: true });
+        if (internal) { p.register({ is_internal: true }); p.stopSessionRecording?.(); }
       });
       // A real sign-in happened now. supabase-js can also emit SIGNED_IN when it
       // restores a stored session at launch, so require a recent last_sign_in_at.

@@ -5073,7 +5073,7 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
           </div>
           <div style={{ fontSize:20, fontWeight:400, color:T.text,
             fontFamily:STEEP.serif, letterSpacing:"-0.02em" }}>Coach</div>
-          <div style={{ fontSize:13, color:T.textFaint, letterSpacing:"-0.009em" }}>{accountEmail}</div>
+          <div className="ph-mask" style={{ fontSize:13, color:T.textFaint, letterSpacing:"-0.009em" }}>{accountEmail}</div>
         </div>
 
         <div style={{ padding:"0 16px" }}>
