@@ -477,8 +477,8 @@ await test("onboarding: screens, paywall_viewed(onboarding), plan_selected, onbo
   await pg.getByTestId("qs-continue").click();
   await at("label");
   await pg.getByTestId("qs-continue").click();
+  await at("celebrate"); // auto-advances after ~2.2 s
   await t.waitFor("onboarding_demo_labeled");
-  await at("celebrate");
   expect(!t.find("clip_saved").length, "demo label fired clip_saved");
   await at("signin");
   await t.waitFor("$pageview", p => p.screen_name === "onboarding_signin");
