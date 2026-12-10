@@ -6500,7 +6500,7 @@ function QsShareDemo({ app }: { app: string }) {
     </div>
   );
   const row = (name: string, bg: string, right: React.ReactNode) => (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderTop: "0.5px solid rgba(60,60,67,0.18)" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 12px", borderTop: "0.5px solid rgba(60,60,67,0.18)" }}>
       <div style={{ width: 26, height: 26, borderRadius: 7, background: bg }} />
       <div style={{ flex: 1, fontSize: 14, color: "#000" }}>{name}</div>
       {right}
@@ -6511,8 +6511,8 @@ function QsShareDemo({ app }: { app: string }) {
       lineHeight: "22px", textAlign: "center", fontWeight: 600, ...ring(on) }}>+</div>
   );
   const sheet = (children: React.ReactNode, tall = false) => (
-    <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, top: tall ? 34 : undefined,
-      background: "#F2F2F7", borderRadius: "16px 16px 0 0", padding: "10px 0 12px",
+    <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, top: tall ? 14 : undefined,
+      background: "#F2F2F7", borderRadius: "16px 16px 0 0", padding: "8px 0 8px",
       animation: `qsSheet .45s ${QS.ease}` }}>{children}</div>
   );
   return (
@@ -6558,13 +6558,12 @@ function QsShareDemo({ app }: { app: string }) {
             <div style={{ margin: "0 10px", background: "#fff", borderRadius: 10, overflow: "hidden" }}>
               <div style={{ fontSize: 11, color: "#6c6c70", padding: "8px 12px 4px" }}>FAVORITES</div>
               {i === 4 ? row("PlaySave", QS.field, <span style={{ fontSize: 16, color: "#c7c7cc" }}>≡</span>)
-                : <div style={{ fontSize: 12, color: "#8e8e93", padding: "6px 12px 10px" }}>No favorites</div>}
+                : <div style={{ fontSize: 12, color: "#8e8e93", padding: "4px 12px 7px" }}>No favorites</div>}
             </div>
-            <div style={{ margin: "10px 10px 0", background: "#fff", borderRadius: 10, overflow: "hidden" }}>
-              <div style={{ fontSize: 11, color: "#6c6c70", padding: "8px 12px 4px" }}>SUGGESTIONS</div>
+            <div style={{ margin: "8px 10px 0", background: "#fff", borderRadius: 10, overflow: "hidden" }}>
+              <div style={{ fontSize: 11, color: "#6c6c70", padding: "6px 12px 2px" }}>SUGGESTIONS</div>
               {row("Messages", "#34C759", i === 2 ? null : plus(false))}
               {i !== 4 && row("PlaySave", QS.field, i === 2 ? null : plus(i === 3))}
-              {row("Notes", "#F7C948", i === 2 ? null : plus(false))}
             </div>
           </>, true
         )}
