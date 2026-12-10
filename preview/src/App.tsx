@@ -4724,14 +4724,14 @@ function ImportClipPreview({ url, platformLabel, shortUrl }:
   );
 }
 
-function ImportLinkSheet({ onClose, onImported, initialUrl, mandatory }:
+function ImportLinkSheet({ onClose, onImported, initialUrl, prefillUrl, mandatory }:
   { onClose: () => void; onImported: (p: UserPlayItem) => void;
-    initialUrl?: string; mandatory?: boolean }) {
+    initialUrl?: string; prefillUrl?: string; mandatory?: boolean }) {
   const { isDark } = useTheme();
   const T = th(isDark);
   // When a link is shared in (initialUrl), skip straight to the questions step.
   const [step, setStep]         = useState<"paste" | "questions" | "done">(initialUrl ? "questions" : "paste");
-  const [url, setUrl]           = useState(initialUrl ?? "");
+  const [url, setUrl]           = useState(initialUrl || prefillUrl || "");
   const [title, setTitle]       = useState("");
   const [parentId, setParentId] = useState<string>("");
   const [subId, setSubId]       = useState<string>("");
@@ -7710,6 +7710,8 @@ export default function App() {
   }, [screen.id, authed, skipAuth, showOnboarding]);
   const [pickerReq, setPickerReq] = useState<PickerRequest | null>(null);
   const [deepImportUrl, setDeepImportUrl] = useState<string | null>(null);
+  // Home Screen quick action "Paste a link": sheet opens on the paste step with the clipboard link filled in.
+  const [deepPrefill, setDeepPrefill] = useState<string>("");
   const [, setCatsVersion] = useState(0);
   useEffect(() => {
     const on = () => setCatsVersion(v => v + 1);
@@ -8359,7 +8361,8 @@ export default function App() {
       else if (link.kind === "profile") navigate({ id: "profile" });
       else if (link.kind === "search") navigate({ id: "search", query: link.query });
       else if (link.kind === "category") navigate({ id: "category", catId: link.catId });
-      else if (link.kind === "import") setDeepImportUrl(link.url);
+      else if (link.kind === "import") { setDeepPrefill(""); setDeepImportUrl(link.url); }
+      else if (link.kind === "paste") { setDeepPrefill(link.url); setDeepImportUrl(""); }
       else if (link.kind === "clip") {
         const pool = likablePool(USER_PLAYS, feedList);
         const hit = pool.find(p => p.id === link.playId || p.id === `remote-${link.playId}` || p.id === `user-${link.playId}` || p.sourceUrl === link.playId);
@@ -8501,7 +8504,8 @@ export default function App() {
                   {deepImportUrl != null && (
                     <ImportLinkSheet
                       initialUrl={deepImportUrl}
-                      onClose={() => setDeepImportUrl(null)}
+                      prefillUrl={deepPrefill}
+                      onClose={() => { setDeepImportUrl(null); setDeepPrefill(""); }}
                       onImported={addPlay}
                     />
                   )}
