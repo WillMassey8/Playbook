@@ -6689,7 +6689,7 @@ function QsPlanRow({ id, name, price, per, tag, selected, onSelect }: {
   return (
     <button type="button" className="qs-press" role="radio" aria-checked={selected} data-plan={id}
       onClick={() => onSelect(id)}
-      style={{ width: "100%", minHeight: 58, display: "flex", alignItems: "center", gap: 10, padding: "0 14px",
+      style={{ width: "100%", minHeight: 58, display: "flex", alignItems: "center", gap: 8, padding: "0 12px",
         borderRadius: 16, cursor: "pointer", textAlign: "left", fontFamily: QS.sans, boxSizing: "border-box",
         background: selected ? QS.fieldWash : QS.card, border: `2px solid ${selected ? QS.field : "rgba(11,36,20,0.10)"}`,
         transition: "background .18s, border-color .18s" }}>
@@ -6697,7 +6697,7 @@ function QsPlanRow({ id, name, price, per, tag, selected, onSelect }: {
         border: selected ? `7px solid ${QS.field}` : `1.5px solid ${QS.line}`, background: "#fff", transition: "border .18s" }} />
       <span style={{ fontSize: 17, fontWeight: 600, color: QS.ink }}>{name}</span>
       {tag && <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", background: QS.field, borderRadius: 8, padding: "3px 8px", whiteSpace: "nowrap" }}>{tag}</span>}
-      <span style={{ marginLeft: "auto", fontSize: 17, fontWeight: 600, color: QS.ink, whiteSpace: "nowrap" }}>
+      <span style={{ marginLeft: "auto", flexShrink: 0, fontSize: 17, fontWeight: 600, color: QS.ink, whiteSpace: "nowrap" }}>
         {price}<span style={{ fontWeight: 400, color: QS.sub }}>/{per}</span>
       </span>
     </button>
@@ -6742,7 +6742,7 @@ function QsPaywall({ goals, onDone }: { goals: string[]; onDone: (how: "purchase
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2 2 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
         </button>
       </div>
-      <div style={{ flex: 1, overflowY: "auto", padding: "0 24px" }}>
+      <div style={{ flex: 1, overflowY: "auto", padding: "0 clamp(12px, 6vw, 24px)" }}>
         <h1 data-testid="qs-paywall-title" style={{ margin: "0", fontFamily: QS.sans, fontSize: "clamp(23px, 4.4vh, 28px)", lineHeight: 1.15,
           fontWeight: 700, letterSpacing: "-0.025em", color: QS.ink }}>Your playbook is ready. Keep it growing.</h1>
         <p style={{ margin: "8px 0 0", fontSize: 17, lineHeight: 1.4, color: QS.sub }}>{sub}</p>
