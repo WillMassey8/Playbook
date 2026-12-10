@@ -36,7 +36,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // ─── In-memory server (same rules as the SQL functions) ─────────────────────
 const servers = new Map();
 function server(uid) {
-  if (!servers.has(uid)) servers.set(uid, { actions: new Set(), plays: new Set(), pro: false, ingests: 0, blocked: 0 });
+  if (!servers.has(uid)) servers.set(uid, { actions: new Set(), plays: new Set(), pro: false, ingests: 0, blocked: 0, syncCalls: 0, verifyCalls: [] });
   return servers.get(uid);
 }
 const usageOf = s => ({ used: s.actions.size, saves: [...s.actions].filter(a => a.startsWith("save:")).length,
@@ -72,8 +72,20 @@ async function session(uid, { seed = [], shell = false } = {}) {
     s.actions.add("share:" + body.p_item_key);
     return json(r, 200, usageOf(s));
   });
+  // verify-subscription (newer shells): only Apple-signed JWS grant Pro.
+  // Stand-in rule: "apple-signed.*" verifies, anything else is rejected.
+  await ctx.route("**/functions/v1/verify-subscription", async r => {
+    const body = JSON.parse(r.request().postData() || "{}");
+    s.verifyCalls.push(body);
+    const list = body.signedTransactions || [];
+    const ok = list.filter(j => j.startsWith("apple-signed.")).length;
+    if (ok) s.pro = true;
+    else if (list.length === 0 && body.storekitIsPro === false) s.pro = false;
+    return json(r, 200, { ...usageOf(s), verified: ok > 0, verified_count: ok, rejected: list.filter(j => !j.startsWith("apple-signed.")).map(() => "JWS signature invalid") });
+  });
   await ctx.route("**/rest/v1/rpc/sync_entitlement", async r => {
     const body = JSON.parse(r.request().postData() || "{}");
+    s.syncCalls++;
     await sleep(400); // slow on purpose: a save right after Restore must wait for it
     s.pro = !!body.p_is_pro;
     return json(r, 200, usageOf(s));
@@ -268,6 +280,33 @@ if (!process.env.PB_ONLY_LIVE) {
     await t.page.evaluate(() => window.dispatchEvent(new CustomEvent("pb-entitlement", { detail: { isPro: false } })));
     await t.page.waitForTimeout(800);
     expect(await saveFromFeed(t.page, 8) === "paywall", "not blocked after the subscription ended");
+    await t.ctx.close();
+  });
+
+  await test("Newer shell: signed StoreKit transactions are verified server-side, not the legacy flag", async () => {
+    const uid = "00000000-0000-0000-0000-00000000a004";
+    const t = await session(uid, { shell: true, seed: [] });
+    for (let i = 0; i < LIMIT; i++) await saveViaShareExtension(t.page, U(100 + i));
+    await saveViaShareExtension(t.page, U(110));
+    expect(t.s.blocked > 0 && !(await userPlays(t.page)).some(p => p.sourceUrl === U(110)), "6th save not blocked at the limit");
+    if (await paywallShown(t.page)) await closePaywall(t.page);
+    const blockedBefore = t.s.blocked;
+    const syncBefore = t.s.syncCalls;
+    // A forged transaction: shell says Pro but the JWS does not verify → still blocked.
+    await t.page.evaluate(() => { window.__pbStoreKitJWS = ["forged.jws.sig"];
+      window.dispatchEvent(new CustomEvent("pb-entitlement", { detail: { isPro: true } })); });
+    await t.page.waitForTimeout(800);
+    await saveViaShareExtension(t.page, U(120));
+    expect(!t.s.pro && t.s.blocked > blockedBefore, "forged JWS unlocked saves on the server");
+    if (await paywallShown(t.page)) await closePaywall(t.page);
+    // A genuine (Apple-signed) transaction → unlimited.
+    await t.page.evaluate(() => { window.__pbStoreKitJWS = ["apple-signed.payload.sig"];
+      window.dispatchEvent(new CustomEvent("pb-entitlement", { detail: { isPro: true } })); });
+    await saveViaShareExtension(t.page, U(121));
+    expect((await userPlays(t.page)).some(p => p.sourceUrl === U(121)), "verified subscriber save refused");
+    const last = t.s.verifyCalls.at(-1);
+    expect(last && last.signedTransactions[0] === "apple-signed.payload.sig" && last.storekitIsPro === true, "verify-subscription body: " + JSON.stringify(last));
+    expect(t.s.syncCalls === syncBefore, "legacy sync_entitlement was called although JWS were available");
     await t.ctx.close();
   });
 

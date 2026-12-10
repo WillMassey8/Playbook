@@ -24,6 +24,8 @@ config.userContentController.add(self, name: "playbook")
 | `openURL` | `url: string` | Open http(s) in Safari (`UIApplication.shared.open`). |
 | `categorizedIngested` | `urls: string[]` | Remove those URLs from the App Group queue. |
 | `purchase` / `restore` | `plan?` | StoreKit (optional for v1 free). |
+
+After every entitlement check the shell sets `window.__pbStoreKitJWS` (Apple-signed JWS of current subscription entitlements; shell-patches/verified-subscriptions) before firing `pb-entitlement`. The web app sends them to the `verify-subscription` edge function; older shells fall back to `sync_entitlement(bool)`.
 | `persistSession` | `session: string \| null`, `hasSignedIn: boolean` | Write/clear the supabase-js session JSON in the Keychain (not the App Group). On the next launch, a `WKUserScript` at document start writes it back to `localStorage` if the WebView store was evicted. After Sign Out, `session` is null but `hasSignedIn` stays true so the coach sees Welcome back, not Get Started. Delete Account clears both. |
 
 The website data store on the WKWebView **must** be `WKWebsiteDataStore.default()` (persistent). Do not use `.nonPersistent()`. See `ios/ShippedShell/INTEGRATION.md` on the splash / shell branch (PR #6) for the Keychain helper and ContentView wiring.
