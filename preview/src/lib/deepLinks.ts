@@ -7,6 +7,7 @@ export type DeepLink =
   | { kind: "profile" }
   | { kind: "feed" }
   | { kind: "import"; url: string }
+  | { kind: "paste"; url: string }   // Home Screen quick action: open Paste a link, field prefilled
   | { kind: "category"; catId: string }
   | { kind: "search"; query: string };
 
@@ -34,6 +35,9 @@ function fromPath(path: string, params: URLSearchParams): DeepLink | null {
   if (head === "import" || head === "share") {
     const url = firstParam(params, ["url", "u", "link"]);
     return { kind: "import", url };
+  }
+  if (head === "paste" || head === "paste-link") {
+    return { kind: "paste", url: firstParam(params, ["url", "u", "link"]) };
   }
   if (head === "liked" || head === "likes") return { kind: "liked" };
   if (head === "profile" || head === "settings") return { kind: "profile" };
@@ -104,6 +108,10 @@ export function webHashForDeepLink(link: DeepLink): string {
     case "import": {
       const q = link.url ? `?url=${encodeURIComponent(link.url)}` : "";
       return `#/import${q}`;
+    }
+    case "paste": {
+      const q = link.url ? `?url=${encodeURIComponent(link.url)}` : "";
+      return `#/paste${q}`;
     }
     case "category": return `#/category/${encodeURIComponent(link.catId)}`;
     case "search": {

@@ -42,6 +42,12 @@ test("webHashForDeepLink matches parsers", () => {
   const hash = webHashForDeepLink({ kind: "import", url: "https://x.com/a/status/1" });
   assert.deepEqual(parsePlaySaveLink(hash), { kind: "import", url: "https://x.com/a/status/1" });
 });
+test("paste quick action: playsave://paste prefills the clipboard link", () => {
+  assert.deepEqual(parsePlaySaveLink("playsave://paste?url=https%3A%2F%2Fx.com%2Fa%2Fstatus%2F1"), { kind: "paste", url: "https://x.com/a/status/1" });
+  assert.deepEqual(parsePlaySaveLink("playsave://paste"), { kind: "paste", url: "" });
+  const hash = webHashForDeepLink({ kind: "paste", url: "https://x.com/a/status/1" });
+  assert.deepEqual(parsePlaySaveLink(hash), { kind: "paste", url: "https://x.com/a/status/1" });
+});
 test("search matches title, notes, category, parent, and X alias", () => {
   assert.equal(searchPlays(plays, "speed", cats).length, 1);
   assert.equal(searchPlays(plays, "trips bunch", cats).length, 1);
