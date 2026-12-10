@@ -503,7 +503,7 @@ if (BASE) {
     await s.ctx.close();
   }
 
-  // ── Sign-in / onboarding (Quick start, 9 screens) ─────────────────────────
+  // ── Sign-in / onboarding (Quick start, Cal AI-style 16 steps) ─────────────────────────
   const onb = (p, step) => p.locator(`[data-testid="onboarding"][data-step="${step}"]`).waitFor({ timeout: 15000 });
   {
     const s = await local({ signedIn: false });
@@ -548,25 +548,105 @@ if (BASE) {
       await tap(p, p.getByRole("button", { name: /^Back$/ }));
       await onb(p, "welcome");
     });
-    await check("Onboarding", "Get Started → Sign in → Back", "screen 2 'Keep your plays safe.' with progress bar; Back returns to Welcome", async () => {
+    await check("Onboarding", "Get Started → Name → Back", "screen 2 'What should we call you, Coach?' with progress bar; Continue disabled until a name; Back returns to Welcome", async () => {
       await clearPosts(p);
       await tap(p, p.getByTestId("qs-get-started"));
-      await onb(p, "signin");
-      expect(/Keep your plays safe\./.test(await bodyText(p)), "headline missing");
+      await onb(p, "name");
+      expect(/What should we call you, Coach\?/.test(await bodyText(p)), "headline missing");
       expect(await p.getByTestId("qs-progress").count(), "no progress bar");
-      expect((await posts(p, "haptic")).length > 0, "no haptic on Get Started");
-      await shot(p, "onb-signin");
+      expect(await p.getByTestId("qs-continue").isDisabled(), "Continue enabled with no name");
+      await shot(p, "onb-name");
       await tap(p, p.getByTestId("qs-back"));
       await onb(p, "welcome");
     });
-    await check("Sign-in", "Sign in → Continue with Apple", "Apple first; starts native Sign in with Apple", async () => {
+    await check("Onboarding", "Name → Role → Level → Side (one pick each)", "Continue disabled until a pick; each answer fires onboarding_answer", async () => {
       await tap(p, p.getByTestId("qs-get-started"));
+      await onb(p, "name");
+      await p.getByTestId("qs-name").fill("Dan");
+      await tap(p, p.getByTestId("qs-continue"));
+      for (const [step, n, pick, next] of [["role", 5, "Offensive coordinator", "level"], ["level", 5, "High school", "side"], ["side", 4, "Offense", "sources"]]) {
+        await onb(p, step);
+        expect((await p.getByRole("radio").count()) === n, `${step}: not ${n} options`);
+        expect(await p.getByTestId("qs-continue").isDisabled(), `${step}: Continue enabled with no pick`);
+        await clearPosts(p);
+        await tap(p, p.getByRole("radio", { name: pick }));
+        expect((await posts(p, "haptic")).length > 0, `${step}: no haptic`);
+        await shot(p, `onb-${step}`);
+        await tap(p, p.getByTestId("qs-continue"));
+        await onb(p, next);
+      }
+    });
+    await check("Onboarding", "Where you find plays: pick up to 3", "Continue disabled until a pick; a 4th pick is ignored", async () => {
+      expect(await p.getByTestId("qs-continue").isDisabled(), "Continue enabled with no pick");
+      for (const n of ["Instagram", "X", "TikTok", "Facebook"]) await tap(p, p.getByRole("checkbox", { name: n, exact: true }));
+      const on = await p.locator('[role=checkbox][aria-checked="true"]').count();
+      expect(on === 3, `${on} picked`);
+      await shot(p, "onb-sources");
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "habit");
+    });
+    await check("Onboarding", "How you save → Goals → Without/With → Thank you", "habit pick; goals pick; compare; 'Thank you, Dan!'", async () => {
+      await tap(p, p.getByRole("radio", { name: "Screenshots" }));
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "goals");
+      await tap(p, p.getByRole("checkbox", { name: "Share with my staff" }));
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "compare");
+      await shot(p, "onb-compare");
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "thanks");
+      expect(/Thank you, Dan!/.test(await bodyText(p)), "name not used");
+      await shot(p, "onb-thanks");
+    });
+    await check("Onboarding", "Loader → Here's your playbook", "~4 s, uses the name, ends 'Your playbook is ready', then results on its own", async () => {
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "building");
+      expect(/Dan, we're setting up your playbook/.test(await bodyText(p)), "name not in loader");
+      const t0 = Date.now();
+      await p.getByText("Your playbook is ready").waitFor({ timeout: 8000 });
+      const ms = Date.now() - t0;
+      expect(ms > 2500, `build only took ${ms} ms`);
+      await shot(p, "onb-building");
+      await onb(p, "results");
+      expect(/Dan, here's your playbook/.test(await bodyText(p)) && /Pass Plays/.test(await bodyText(p)), "results missing");
+      await shot(p, "onb-results");
+      return `ready after ${ms} ms`;
+    });
+    await check("Onboarding", "Label your first play (demo)", "feed clip plays muted inline; name + folder; no save, no DB write, no free action", async () => {
+      const writes = [];
+      p.on("request", r => { if (r.method() !== "GET" && /rest\/v1\/(?!rpc\/feed)|functions\/v1/.test(r.url())) writes.push(r.method() + " " + r.url()); });
+      const before = await p.evaluate(() => [localStorage.getItem("playbook.userPlays.v1"), localStorage.getItem("playbook.savedCount.v1")]);
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "label");
+      await p.waitForTimeout(1200);
+      const v = await p.evaluate(() => { const e = document.querySelector('[data-testid="qs-label-clip"] video'); return e ? { muted: e.muted, inline: e.playsInline, loop: e.loop, src: e.currentSrc || e.src } : null; });
+      expect(v && v.muted && v.inline && /sample-play\.mp4/.test(v.src), "clip: " + JSON.stringify(v));
+      expect(!/Tap to play/i.test(await bodyText(p)), "Tap to play shown");
+      expect((await p.getByTestId("qs-label-name").getAttribute("placeholder")) === "Trips Right Mesh", "placeholder");
+      await p.getByTestId("qs-label-name").fill("Trips Right Mesh");
+      await tap(p, p.getByRole("radio", { name: "Quick Game" }));
+      await shot(p, "onb-label");
+      await clearPosts(p);
+      await tap(p, p.getByTestId("qs-continue"));
+      await onb(p, "celebrate");
+      const b = await bodyText(p);
+      expect(/It's in your playbook!/.test(b) && /Trips Right Mesh/.test(b) && /Quick Game/.test(b), "celebration copy");
+      expect((await posts(p, "haptic")).some(m => m.style === "success"), "no success haptic");
+      await shot(p, "onb-celebrate");
+      const after = await p.evaluate(() => [localStorage.getItem("playbook.userPlays.v1"), localStorage.getItem("playbook.savedCount.v1")]);
+      expect(JSON.stringify(before) === JSON.stringify(after), "local playbook or free count changed");
+      expect(!writes.length, "writes: " + writes.join(", "));
       await onb(p, "signin");
+      return "auto-advanced to Save your progress";
+    });
+    await check("Sign-in", "Save your progress → Sign in with Apple", "black Apple pill first; starts native Sign in with Apple", async () => {
+      expect(/Save your progress/.test(await bodyText(p)), "headline");
+      await shot(p, "onb-signin");
       await clearPosts(p);
       await tap(p, p.getByTestId("qs-apple"));
       expect((await posts(p, "signInWithApple")).length === 1, "no signInWithApple");
     });
-    await check("Sign-in", "Sign in → Other options → Back", "email form; Back returns to screen 2", async () => {
+    await check("Sign-in", "Save your progress → Continue with email → Back", "email form; Back returns to Save your progress", async () => {
       await tap(p, p.getByTestId("qs-other-options"));
       await p.locator('input[type="email"]').waitFor({ timeout: T });
       await tap(p, p.getByRole("button", { name: /^Back$/ }));
@@ -576,67 +656,12 @@ if (BASE) {
     await s.ctx.close();
   }
   {
-    // Signed in at screen 2, new coach: screens 3–8.
-    const feed = [{ id: "f1", source_url: "https://x.com/CoachDanCasey/status/1980441997854011558", source_platform: "twitter",
-      title: "Quick Game clip", thumbnail_url: null, embed_url: null, category_name: "Quick Game", created_at: "2026-12-01T00:00:00Z" }];
-    const s = await local({ seed: [], onboarding: { step: "role", role: null, sources: [], goals: [], savedCat: null }, feed });
+    // Signed in after the demo: celebration skips Save your progress.
+    const s = await local({ seed: [], onboarding: { step: "celebrate", name: "Dan", role: "Head coach", level: "High school", side: "Offense", sources: ["X"], habit: "Screenshots", goals: [], label: "Trips Right Mesh", labelCat: "Quick Game" } });
     const p = s.page;
-    await check("Onboarding", "Role: one tap", "5 role cards; one tap advances to Where you find plays", async () => {
-      await onb(p, "role");
-      expect((await p.getByRole("radio").count()) === 5, "not 5 roles");
-      await shot(p, "onb-role");
-      await tap(p, p.getByRole("radio", { name: "Offensive coordinator" }));
-      await onb(p, "sources");
-    });
-    await check("Onboarding", "Where you find plays: pick up to 3", "Continue disabled until a pick; a 4th pick is ignored", async () => {
-      expect(await p.getByTestId("qs-continue").isDisabled(), "Continue enabled with no pick");
-      for (const n of ["Instagram", "X", "TikTok", "Facebook"]) await tap(p, p.getByRole("checkbox", { name: n, exact: true }));
-      const on = await p.locator('[role=checkbox][aria-checked="true"]').count();
-      expect(on === 3, `${on} picked`);
-      await shot(p, "onb-sources");
-      await tap(p, p.getByTestId("qs-continue"));
-      await onb(p, "goals");
-    });
-    await check("Onboarding", "What you want PlaySave to do → Building", "pick → Continue; ~4 s build ends on 'Your playbook is ready'", async () => {
-      await tap(p, p.getByRole("checkbox", { name: "Share with my staff" }));
-      await tap(p, p.getByTestId("qs-continue"));
-      await onb(p, "building");
-      const t0 = Date.now();
-      await p.getByText("Your playbook is ready").waitFor({ timeout: 8000 });
-      const ms = Date.now() - t0;
-      expect(ms > 2500, `build only took ${ms} ms`);
-      await shot(p, "onb-building");
-      await tap(p, p.getByTestId("qs-continue"));
-      await onb(p, "firstsave");
-      return `ready after ${ms} ms`;
-    });
-    await check("Onboarding", "Save your first play → Open Instagram", "5-tap share tutorial; button opens the first picked app", async () => {
-      const b = await bodyText(p);
-      expect(/Tap Share/.test(b), "no tutorial step");
-      await clearPosts(p);
-      await tap(p, p.getByTestId("qs-open-app"));
-      await urlPosted(p, /instagram\.com/);
-      await shot(p, "onb-firstsave");
-    });
-    await check("Onboarding", "Share from the share sheet → success sheet", "a share from the extension shows 'Play saved' with its folder", async () => {
-      await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-add-categorized", { detail: { items: [
-        { url: "https://x.com/CoachDanCasey/status/2069095673417318780", categoryId: "5", categoryName: "Play Action" }] } })));
-      await p.getByTestId("qs-success").waitFor({ timeout: 8000 });
-      expect(/Play Action/.test(await bodyText(p)), "folder not named");
-      await shot(p, "onb-saved");
-    });
-    await check("Onboarding", "Success sheet → Save another play", "reopens the app; sheet closes", async () => {
-      await clearPosts(p);
-      await tap(p, p.getByTestId("qs-save-another"));
-      await urlPosted(p, /instagram\.com/);
-      await p.waitForTimeout(400);
-      expect(!(await p.getByTestId("qs-success").count()), "sheet still open");
-    });
-    await check("Onboarding", "Try with a sample play", "saves a real feed clip; success sheet names its folder", async () => {
-      await tap(p, p.getByTestId("qs-sample"));
-      await p.getByTestId("qs-success").waitFor({ timeout: 8000 });
-      expect(/Quick Game/.test(await bodyText(p)), "folder not named");
-      await tap(p, p.getByTestId("qs-success-continue"));
+    await check("Onboarding", "Signed-in coach: celebration → paywall", "Continue skips Save your progress", async () => {
+      await onb(p, "celebrate");
+      await tap(p, p.getByTestId("qs-celebrate-continue"));
       await onb(p, "paywall");
     });
     await check("Paywall", "Onboarding paywall prices", "Yearly $49.99 / year 'Save 81%' preselected, Weekly $4.99 / week; no per-week/monthly equivalent, no trial, no 'steal'", async () => {
@@ -645,14 +670,14 @@ if (BASE) {
       expect(!/\$0\.96|\/mo\b|month|free for \d|trial for|steal/i.test(b), "forbidden copy");
       expect(await p.locator('[data-plan="annual"][aria-checked="true"]').count(), "annual not preselected");
       expect(/Restore/.test(b) && /Terms/.test(b) && /Privacy/.test(b), "Restore/legal links missing");
+      expect(!(await p.locator('[data-testid="onboarding"] svg circle[r="4"]').count()), "drawn X/O art present");
       await shot(p, "onb-paywall");
     });
-    await check("Paywall", "Real football clip (hero)", "muted, inline, autoplaying mp4 — no drawn X/O diagram, no play button", async () => {
-      await p.waitForTimeout(1200);
-      const v = await p.evaluate(() => { const e = document.querySelector('[data-testid="qs-paywall-clip"]'); return e ? { muted: e.muted, inline: e.playsInline, paused: e.paused, t: e.currentTime, src: e.currentSrc } : null; });
-      expect(v && v.muted && v.inline && !v.paused && v.t > 0 && /football-play\.mp4/.test(v.src), "clip: " + JSON.stringify(v));
-      expect(!(await p.locator('[data-testid="onboarding"] svg circle[r="4"]').count()), "drawn X/O art still present");
-      return `playing at ${v.t.toFixed(1)} s, muted, inline`;
+    await check("Paywall", "Plan cards", "tap Weekly selects it; tap Yearly back", async () => {
+      await tap(p, p.locator('[data-plan="weekly"]'));
+      expect(await p.locator('[data-plan="weekly"][aria-checked="true"]').count(), "weekly not selected");
+      await tap(p, p.locator('[data-plan="annual"]'));
+      expect(await p.locator('[data-plan="annual"][aria-checked="true"]').count(), "annual not selected");
     });
     await check("Paywall", "Restore / Terms / Privacy", "restore posts to native; legal links open", async () => {
       await clearPosts(p);
@@ -672,7 +697,7 @@ if (BASE) {
       await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-purchase-result", { detail: { success: true, plan: "annual" } })));
       await p.locator('[data-testid="onboarding"]').waitFor({ state: "detached", timeout: 8000 });
       await p.waitForTimeout(800);
-      expect(/Quick Game/.test(await bodyText(p)), "not in the saved play's folder");
+      expect(/Pass Plays/.test(await bodyText(p)), "not on the playbook");
       const flag = await p.evaluate(() => localStorage.getItem("playbook.onboarding.v2"));
       expect(flag === null, "onboarding flag left behind");
       await shot(p, "onb-home");
@@ -681,14 +706,14 @@ if (BASE) {
     await s.ctx.close();
   }
   {
-    const s = await local({ onboarding: { step: "paywall", role: "Head coach", sources: ["X"], goals: [], savedCat: "Quick Game" } });
+    const s = await local({ onboarding: { step: "paywall", name: "Dan", role: "Head coach", sources: ["X"], goals: [], label: "", labelCat: "Quick Game" } });
     const p = s.page;
-    await check("Paywall", "Close (X) → free tier Home", "closing lands in the playbook folder with the saved play", async () => {
+    await check("Paywall", "Close (X) → free tier Home", "closing lands on the playbook (free plan)", async () => {
       await onb(p, "paywall");
       await tap(p, p.getByTestId("qs-paywall-close"));
       await p.locator('[data-testid="onboarding"]').waitFor({ state: "detached", timeout: 8000 });
       await p.waitForTimeout(800);
-      expect(/Quick Game/.test(await bodyText(p)), "not in the Quick Game folder");
+      expect(/Pass Plays/.test(await bodyText(p)), "not on the playbook");
       await shot(p, "onb-free-home");
     });
     await check("Onboarding", "Returning signed-in coach", "relaunch skips onboarding", async () => {

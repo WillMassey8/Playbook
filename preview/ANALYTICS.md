@@ -23,7 +23,7 @@ Filter internal traffic in PostHog with `is_internal != true` (every event carri
 
 ## Events
 `$pageview {screen_name}` (feed, playbook, category, grid, clip, liked, profile, how_it_works, search, auth_*, onboarding_*) ·
-`sign_up_completed {method}` · `signed_in {method}` · `signed_out` · `onboarding_completed {plan: purchased|free, role, sources, goals}` (onboarding_* screens: welcome, signin, role, sources, goals, building, firstsave, paywall) ·
+`sign_up_completed {method}` · `signed_in {method}` · `signed_out` · `onboarding_completed {plan: purchased|free, role, level, side, sources, habit, goals, named, labeled_demo}` (onboarding_* screens: welcome, name, role, level, side, sources, habit, goals, compare, thanks, building, results, label, celebrate, signin, paywall) · `onboarding_answer {question: name|role|level|side|sources|habit|goals, answer}` (on Continue; name sends only `given`) · `onboarding_demo_labeled {folder, named}` (label demo, nothing saved) ·
 `clip_saved {source: feed|share_extension|paste_link, category}` · `clip_shared {method: share_sheet|card|copy_link}` ·
 `category_created {is_subcategory}` · `clip_liked` · `feed_clip_viewed {clip_platform}` (1.5 s dwell, ≤1 per 3 s) ·
 `paywall_viewed {trigger: onboarding|limit|profile}` · `plan_selected {plan, trigger}` · `purchase_started {plan}` ·

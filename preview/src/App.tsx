@@ -6943,9 +6943,9 @@ function QsPaywall({ onDone }: { onDone: (how: "purchased" | "free") => void }) 
   };
   const yearly = nativePrice("annual", "$49.99"), weekly = nativePrice("weekly", "$4.99");
   const steps = [
-    { t: "Today", d: "Unlimited saves and shares, right away.", icon: qi(<><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></>) },
-    { t: "Every save", d: "Plays land in the right folder for you.", icon: qi(<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>) },
-    { t: "Game week", d: "Pull up any play or send it to your staff.", icon: qi(<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></>) },
+    { t: "Today", d: "Unlock unlimited saves and shares.", icon: qi(<><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></>) },
+    { t: "Every week", d: "New plays land in your playbook folders.", icon: qi(<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>) },
+    { t: "Anytime", d: "Cancel in your App Store settings.", icon: qi(<><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.3 2.3 4.7-5"/></>) },
   ];
   const link: React.CSSProperties = { minHeight: 40, padding: "0 4px", background: "none", border: "none", color: QS.sub, fontSize: 13, fontFamily: QS.sans, cursor: "pointer" };
   return (
