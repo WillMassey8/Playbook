@@ -10,8 +10,10 @@
  * app never resets it. ingest-shared-url enforces it for every new save and
  * answers 402 { code: "free_limit_reached" } once the coach is over the limit.
  *
- * Subscribers are unlimited: the iOS shell's StoreKit 2 entitlement is mirrored
- * to public.user_entitlements via sync_entitlement() (Restore lifts it at once).
+ * Subscribers are unlimited. Newer iOS shells send Apple-signed StoreKit 2
+ * transactions that the verify-subscription edge function checks server-side;
+ * older shells mirror a boolean via sync_entitlement() (honoured while
+ * app_settings.entitlement_mode = 'legacy'). Restore lifts the block at once.
  */
 import { supabase } from "./supabase";
 import { canonicalizeSourceUrl } from "./urls";
@@ -80,10 +82,40 @@ export function awaitEntitlementSync(): Promise<unknown> {
   return entitlementSync.catch(() => undefined);
 }
 
-/** Mirror the StoreKit 2 entitlement (iOS shell only) to the server. */
+/**
+ * Apple-signed JWS of the device's current StoreKit 2 entitlements, set by shell
+ * builds that include shell-patches/verified-subscriptions (undefined on older
+ * builds, and until the shell's first entitlement check finishes).
+ */
+function shellEntitlementJWS(): string[] | undefined {
+  if (typeof window === "undefined") return undefined;
+  const v = (window as unknown as { __pbStoreKitJWS?: unknown }).__pbStoreKitJWS;
+  if (!Array.isArray(v)) return undefined;
+  return v.filter((s): s is string => typeof s === "string").slice(0, 20);
+}
+
+/**
+ * Tell the server about the StoreKit 2 entitlement (iOS shell only).
+ * Newer shells hand over Apple's signed transactions, which the
+ * verify-subscription edge function checks against Apple's certificates.
+ * Older shells (the current App Store build) only have the boolean, which goes
+ * through the legacy sync_entitlement() RPC the server still honours.
+ */
 export function syncEntitlement(isPro: boolean): Promise<FreeUsage | null> {
   const run = async () => {
     if (!(await signedIn())) return null;
+    const signedTransactions = shellEntitlementJWS();
+    if (signedTransactions) {
+      try {
+        const { data, error } = await supabase.functions.invoke("verify-subscription", {
+          body: { signedTransactions, storekitIsPro: isPro },
+        });
+        if (!error) {
+          const u = parseUsage(data);
+          if (u) return emitUsage(u);
+        }
+      } catch { /* fall back to the legacy mirror below */ }
+    }
     try {
       const { data, error } = await supabase.rpc("sync_entitlement", { p_is_pro: isPro });
       if (error) return null;
