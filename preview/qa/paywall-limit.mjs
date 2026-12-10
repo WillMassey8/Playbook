@@ -287,15 +287,18 @@ if (!process.env.PB_ONLY_LIVE) {
     const uid = "00000000-0000-0000-0000-00000000a004";
     const t = await session(uid, { shell: true, seed: [] });
     for (let i = 0; i < LIMIT; i++) await saveViaShareExtension(t.page, U(100 + i));
-    expect(await saveFromFeed(t.page, 6) === "paywall", "not blocked at the limit");
-    await closePaywall(t.page);
+    await saveViaShareExtension(t.page, U(110));
+    expect(t.s.blocked > 0 && !(await userPlays(t.page)).some(p => p.sourceUrl === U(110)), "6th save not blocked at the limit");
+    if (await paywallShown(t.page)) await closePaywall(t.page);
+    const blockedBefore = t.s.blocked;
     const syncBefore = t.s.syncCalls;
     // A forged transaction: shell says Pro but the JWS does not verify → still blocked.
     await t.page.evaluate(() => { window.__pbStoreKitJWS = ["forged.jws.sig"];
       window.dispatchEvent(new CustomEvent("pb-entitlement", { detail: { isPro: true } })); });
     await t.page.waitForTimeout(800);
     await saveViaShareExtension(t.page, U(120));
-    expect(!t.s.pro && t.s.blocked > 0, "forged JWS unlocked saves on the server");
+    expect(!t.s.pro && t.s.blocked > blockedBefore, "forged JWS unlocked saves on the server");
+    if (await paywallShown(t.page)) await closePaywall(t.page);
     // A genuine (Apple-signed) transaction → unlimited.
     await t.page.evaluate(() => { window.__pbStoreKitJWS = ["apple-signed.payload.sig"];
       window.dispatchEvent(new CustomEvent("pb-entitlement", { detail: { isPro: true } })); });

@@ -1,0 +1,48 @@
+--- Playbook/StoreManager.swift
++++ Playbook/StoreManager.swift
+@@ -25,6 +25,11 @@
+ 
+     @Published private(set) var products: [Product] = []
+     @Published private(set) var isPro: Bool = false
++    /// Apple-signed JWS (`VerificationResult.jwsRepresentation`) of each current
++    /// subscription entitlement. The web app sends these to the
++    /// verify-subscription edge function, which checks Apple's signature
++    /// server-side. nil until the first entitlement check finishes.
++    @Published private(set) var entitlementJWS: [String]? = nil
+ 
+     private var updatesTask: Task<Void, Never>?
+ 
+@@ -116,13 +121,16 @@
+     /// Pro is active if any of our subscription products is a current, non-revoked entitlement.
+     func refreshEntitlements() async {
+         var active = false
++        var jws: [String] = []
+         for await result in Transaction.currentEntitlements {
+             if case .verified(let transaction) = result,
+                Self.productIDs.contains(transaction.productID),
+                transaction.revocationDate == nil {
+                 active = true
++                jws.append(result.jwsRepresentation)
+             }
+         }
++        entitlementJWS = jws
+         isPro = active
+     }
+ }
+--- Playbook/ContentView.swift
++++ Playbook/ContentView.swift
+@@ -248,7 +248,14 @@
+             let flag = isPro ? "true" : "false"
+             let pricesJSON = (try? JSONSerialization.data(withJSONObject: store.displayPrices))
+                 .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
++            // Apple-signed transactions for server-side verification (verify-subscription).
++            // Left unset until StoreKit has answered, so the web app never sends a premature [].
++            let jwsJS = store.entitlementJWS
++                .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
++                .flatMap { String(data: $0, encoding: .utf8) }
++                .map { "window.__pbStoreKitJWS = \($0);" } ?? ""
+             let js = """
++            \(jwsJS)
+             window.__pbPro = \(flag);
+             try { localStorage.setItem('playbook.isPro', '\(isPro ? "1" : "0")'); } catch (e) {}
+             window.dispatchEvent(new CustomEvent('pb-entitlement', { detail: { isPro: \(flag) } }));
