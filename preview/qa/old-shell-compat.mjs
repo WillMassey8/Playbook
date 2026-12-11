@@ -73,6 +73,9 @@ for (const S of SHELLS) {
     await pg.waitForTimeout(300);
     await pg.getByTestId("qs-paywall-close").click();
     await pg.locator('button[aria-label="Playbook"]').waitFor({ timeout: 20000 });
+    // PLA-32: a coach who just onboarded lands on the feed with the first-run tour; Skip it to reach Profile.
+    await pg.waitForTimeout(3500);
+    if (await pg.getByTestId("tour-skip").count()) { await pg.getByTestId("tour-skip").click(); await pg.waitForTimeout(400); }
     await pg.locator('button[aria-label="Profile"]').click();
     await pg.waitForTimeout(900);
     const name = await pg.getByTestId("profile-coach-name").innerText();
