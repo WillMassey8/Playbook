@@ -7132,10 +7132,20 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
     window.addEventListener("pb-purchase-result", onResult as EventListener);
     return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
   }, [onDone]);
+  // The phone's Apple ID may already hold an active PlaySave subscription
+  // (re-created account, new phone). Then the primary button restores it
+  // instead of starting a second purchase (what Cal AI / Duolingo do).
+  const [deviceSubscribed, setDeviceSubscribed] = useState(readIsPro);
+  useEffect(() => {
+    const on = (e: Event) => setDeviceSubscribed(!!(e as CustomEvent).detail?.isPro);
+    window.addEventListener("pb-entitlement", on);
+    return () => window.removeEventListener("pb-entitlement", on);
+  }, []);
   const buy = () => {
     if (busy) return;
     if (!NativeBridge.available) { setNote("Subscribe from the PlaySave iPhone app."); return; }
     setBusy(true);
+    if (deviceSubscribed) { haptic("light"); NativeBridge.restore(); return; }
     NativeBridge.purchase(plan);
   };
   const yearly = nativePrice("annual", "$49.99"), weekly = nativePrice("weekly", "$4.99");
@@ -7181,7 +7191,12 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
           Free plan: {FREE_ACTION_LIMIT} saves or shares. Close anytime.
         </div>
         <div style={{ marginTop: 12 }}>
-          <QsPrimary label={busy ? "Opening App Store…" : "Continue"} onPress={buy} disabled={busy} testId="qs-subscribe" />
+          {deviceSubscribed && (
+            <div data-testid="qs-already-subscribed" style={{ marginBottom: 10, textAlign: "center", fontSize: 14, lineHeight: 1.35, color: QS.sub }}>
+              Your Apple ID already has PlaySave Pro. Restore it to this account.
+            </div>
+          )}
+          <QsPrimary label={busy ? "Opening App Store…" : deviceSubscribed ? "Restore my subscription" : "Continue"} onPress={buy} disabled={busy} testId="qs-subscribe" />
         </div>
         {note && <div style={{ marginTop: 6, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note}</div>}
         <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.4, color: QS.sub, textAlign: "center" }}>
@@ -7246,10 +7261,13 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   const afterSignIn = async () => {
     setEmail(null); setSheet(false);
     if (haveAccount) { clearQs(); onFinish({ id: "feed" }); return; }
-    let returning = readIsPro();
-    if (!returning) {
-      try { returning = (await fetchRemotePlays()).length > 0; } catch { /* treat as new */ }
-    }
+    // "Returning" = this ACCOUNT already has saved plays. The device's StoreKit
+    // flag (readIsPro) belongs to the Apple ID, not the account: a coach who
+    // deleted their account and signed up again still has an active
+    // subscription on the phone, and must still see onboarding + the paywall
+    // (where it becomes "Restore my subscription").
+    let returning = false;
+    try { returning = (await fetchRemotePlays()).length > 0; } catch { /* treat as new */ }
     if (returning) { clearQs(); onFinish({ id: "feed" }); return; }
     void pushCoachNameToAccount();
     go(s.step === "welcome" ? "name" : "paywall");
@@ -8303,10 +8321,13 @@ export default function App() {
     void fetchFreeUsage();
   }, [authed, skipAuth]);
   // Mirror StoreKit (iOS shell) to the server; Restore → is_pro → saves unblock.
+  // Not while onboarding is up: a re-created account must not be handed the
+  // phone's subscription behind the coach's back. It is claimed when they tap
+  // Restore on the paywall, or once onboarding finishes.
   useEffect(() => {
-    if ((!authed && !skipAuth) || !NativeBridge.available) return;
+    if ((!authed && !skipAuth) || !NativeBridge.available || showOnboarding) return;
     void syncEntitlement(isPro);
-  }, [authed, skipAuth, isPro]);
+  }, [authed, skipAuth, isPro, showOnboarding]);
   // Tell the iOS shell (build 12+) so the Share Extension can say "open
   // PlaySave to upgrade" instead of "Saved" once the free limit is used up.
   const limitBlocked = (authed || skipAuth) && !effectivePro && savedCount >= FREE_SAVE_LIMIT;

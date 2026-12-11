@@ -90,7 +90,7 @@ for (const S of SHELLS) {
       expect(getStarted === 0, "Get started shown on an old shell");
       expect(!types.includes("shareSetup") && !types.includes("coachName"), "new messages sent to an old shell");
     }
-    expect(unknown.every(t => ["haptic", "share", "statusBar", "theme", "freeLimit"].includes(t)), "unhandled message types (non-ignorable): " + unknown.join(","));
+    expect(unknown.every(t => ["haptic", "share", "statusBar", "theme", "freeLimit", "accountCleared"].includes(t)), "unhandled message types (non-ignorable): " + unknown.join(","));
     if (unknown.length) console.log(`      ignored by this shell (default: break): ${unknown.join(", ")}`);
     expect(errors.length === 0, "page errors: " + errors.join(" | "));
     await ctx.close();

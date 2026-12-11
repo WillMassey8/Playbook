@@ -12,6 +12,9 @@
  *     into the iOS Keychain. session=null clears the tokens; hasSignedIn is
  *     kept after Sign Out so a wiped WebView still skips Get Started.
  *     On launch the shell injects the backup into localStorage at document start.
+ *   { type: "accountCleared", reason: "signOut" | "deleteAccount" }  (PLA-30; newer shells only)
+ *     The coach signed out or deleted their account: clear queued shares, saved-link
+ *     history, ShareMedia previews and the shared-keychain session mirror.
  *   { type: "openURL", url: string }
  *     Open in Safari / SFSafariViewController (privacy, terms, source posts).
  *   { type: "purchase", plan }
@@ -114,6 +117,14 @@ export const NativeBridge = {
       session: opts.session,
       hasSignedIn: opts.hasSignedIn,
     });
+  },
+  /**
+   * Sign Out / Delete Account finished: ask newer shells to drop this coach's
+   * leftovers (queued shares, saved-link history, share previews, shared
+   * keychain mirror). Older shells ignore unknown message types.
+   */
+  accountCleared(reason: "signOut" | "deleteAccount") {
+    this.post({ type: "accountCleared", reason });
   },
   pushStatus() { this.post({ type: "pushStatus" }); },
   requestPush() { this.post({ type: "requestPush" }); },
