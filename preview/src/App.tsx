@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext, useMemo } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext, useMemo, useCallback, memo } from "react";
 import { createPortal } from "react-dom";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
@@ -818,48 +818,54 @@ function directTwimgFromProxy(src: string): string | null {
 const streamCache = new Map<string, string | null>();
 const streamInFlight = new Map<string, Promise<string | null>>();
 
-async function fetchTwitterStream(id: string): Promise<string | null> {
-  try {
-    const endpoint =
-      `/tw-syndication/tweet-result?id=${id}&lang=en&token=${syndicationToken(id)}`;
-    const res = await fetch(endpoint);
-    if (!res.ok) return null;
-    if (!/\bjson\b/i.test(res.headers.get("content-type") ?? "")) return null;
-    const payload = await res.json();
-    const mediaDetails: Array<Record<string, unknown>> = payload?.mediaDetails ?? [];
-    for (const media of mediaDetails) {
-      const type = media.type as string | undefined;
-      if (type !== "video" && type !== "animated_gif") continue;
-      const variants = (media.video_info as { variants?: Array<Record<string, unknown>> })
-        ?.variants ?? [];
-      const url = pickMp4Variant(variants);
-      if (url) return throughVideoProxy(url);
-    }
-  } catch { /* syndication unavailable */ }
-  return null;
+/** One syndication request per tweet answers BOTH the playable stream and the
+ *  poster still (they used to be two separate requests, and every card in a
+ *  150-clip feed fired its own poster request at mount). */
+type TwitterMedia = { stream: string | null; poster: string | null; failed?: boolean };
+const mediaInFlight = new Map<string, Promise<TwitterMedia>>();
+function fetchTwitterMedia(id: string): Promise<TwitterMedia> {
+  const pending = mediaInFlight.get(id);
+  if (pending) return pending;
+  const lookup = (async (): Promise<TwitterMedia> => {
+    try {
+      const endpoint =
+        `/tw-syndication/tweet-result?id=${id}&lang=en&token=${syndicationToken(id)}`;
+      const res = await fetch(endpoint);
+      if (!res.ok) return { stream: null, poster: null, failed: true };
+      if (!/\bjson\b/i.test(res.headers.get("content-type") ?? "")) return { stream: null, poster: null, failed: true };
+      const payload = await res.json();
+      const mediaDetails: Array<Record<string, unknown>> = payload?.mediaDetails ?? [];
+      const posterMedia = mediaDetails.find(x => typeof x.media_url_https === "string");
+      const poster = (posterMedia?.media_url_https as string | undefined) ?? null;
+      for (const media of mediaDetails) {
+        const type = media.type as string | undefined;
+        if (type !== "video" && type !== "animated_gif") continue;
+        const variants = (media.video_info as { variants?: Array<Record<string, unknown>> })
+          ?.variants ?? [];
+        const url = pickMp4Variant(variants);
+        if (url) return { stream: throughVideoProxy(url), poster };
+      }
+      return { stream: null, poster };
+    } catch { return { stream: null, poster: null, failed: true }; /* syndication unavailable */ }
+  })().then(m => { mediaInFlight.delete(id); return m; });
+  mediaInFlight.set(id, lookup);
+  return lookup;
 }
 
 const posterCache = new Map<string, string | null>();
-const posterInFlight = new Map<string, Promise<string | null>>();
 /** Poster image for an X video (for playbook thumbnails) — not stored. */
 function resolveTwitterPoster(sourceUrl: string): Promise<string | null> {
   const id = extractTweetId(sourceUrl);
   if (!id) return Promise.resolve(null);
   if (posterCache.has(id)) return Promise.resolve(posterCache.get(id)!);
-  const pending = posterInFlight.get(id);
-  if (pending) return pending;
-  const lookup = (async () => {
-    try {
-      const res = await fetch(`/tw-syndication/tweet-result?id=${id}&lang=en&token=${syndicationToken(id)}`);
-      if (!res.ok || !/\bjson\b/i.test(res.headers.get("content-type") ?? "")) return null;
-      const payload = await res.json();
-      const media: Array<Record<string, unknown>> = payload?.mediaDetails ?? [];
-      const m = media.find(x => typeof x.media_url_https === "string");
-      return (m?.media_url_https as string | undefined) ?? null;
-    } catch { return null; }
-  })().then(u => { posterCache.set(id, u); posterInFlight.delete(id); return u; });
-  posterInFlight.set(id, lookup);
-  return lookup;
+  return fetchTwitterMedia(id).then(m => {
+    // A failed lookup (offline / rate limit) is not an answer: never cache it,
+    // so it cannot mark a playable clip as unavailable.
+    if (m.failed) return null;
+    posterCache.set(id, m.poster);
+    if (!streamCache.has(id)) streamCache.set(id, m.stream);
+    return m.poster;
+  });
 }
 
 /** Temporary X stream for muted <video> autoplay — not stored. */
@@ -870,10 +876,13 @@ function resolveTwitterStream(sourceUrl: string): Promise<string | null> {
   if (streamCache.has(id)) return Promise.resolve(streamCache.get(id)!);
   const pending = streamInFlight.get(id);
   if (pending) return pending;
-  const lookup = fetchTwitterStream(id).then(url => {
-    streamCache.set(id, url);
+  const lookup = fetchTwitterMedia(id).then(async m => {
+    // One quiet retry for a transient failure before calling the clip unavailable.
+    if (m.failed) { await new Promise(r => setTimeout(r, 700)); m = await fetchTwitterMedia(id); }
+    streamCache.set(id, m.stream);
+    if (!posterCache.has(id)) posterCache.set(id, m.poster);
     streamInFlight.delete(id);
-    return url;
+    return m.stream;
   }, () => {
     streamInFlight.delete(id);
     return null;
@@ -1116,6 +1125,16 @@ function noteAutoplayBlocked() {
   autoplayBlockedSeen = true;
   window.dispatchEvent(new Event(AUTOPLAY_BLOCKED_EVENT));
 }
+/** `value` turning true only counts after it stayed true for `ms`; turning false is instant. */
+function useDelayedFlag(value: boolean, ms: number): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!value) { setOn(false); return; }
+    const t = window.setTimeout(() => setOn(true), ms);
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return value && on;
+}
 /** True once this phone has refused muted autoplay (Low Power Mode). */
 function useAutoplayBlocked(): boolean {
   const [blocked, setBlocked] = useState(autoplayBlockedSeen);
@@ -1170,11 +1189,39 @@ function installGestureUnlock() {
   document.addEventListener("click", unlock, { capture: true });
 }
 
+/** One-shot, self-contained: play() muted so WebKit starts (and keeps) loading, then
+ *  pause on the first decoded frame. Independent of React effect lifecycles so a
+ *  re-render (or StrictMode's double effect) can never leave a neighbour playing. */
+function primeVideo(v: HTMLVideoElement) {
+  if (v.dataset.pbPrimed === "1") return;
+  v.dataset.pbPrimed = "1";
+  let done = false;
+  let cap = 0;
+  const settle = () => {
+    if (done) return;
+    done = true;
+    v.removeEventListener("loadeddata", settle);
+    window.clearTimeout(cap);
+    if (v.dataset.pbWant !== "1" && !v.paused) v.pause();
+  };
+  cap = window.setTimeout(settle, 4000);
+  v.addEventListener("loadeddata", settle);
+  const p = v.play();
+  // Low Power Mode refuses this play(): the shell's __pbKick primes it instead.
+  p?.catch?.(() => { v.dataset.pbPrimed = "0"; settle(); });
+  if (v.readyState >= 2) settle();
+}
+
 /** Coach-owned uploads and temporary X streams — never stored social files. */
-function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFailed, onPlaying, onBlocked, failAfterMs = 6000, rate = 1 }: {
+function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, failAfterMs = 6000, rate = 1 }: {
   src: string; isActive: boolean; paused: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   warm?: boolean;
+  /** How long a preloaded neighbour waits before it starts buffering, so the
+   *  clip on screen and the next one get the bandwidth first. */
+  warmDelayMs?: number;
+  /** true when the clip on screen has been waiting for data for over a second. */
+  onStalled?: (stalled: boolean) => void;
   onFailed?: () => void;
   onPlaying?: () => void;
   /** true when iOS blocked autoplay and the clip is waiting for a tap. */
@@ -1186,23 +1233,43 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
   const failedRef = useRef(onFailed);
   const playingRef = useRef(onPlaying);
   const blockedCb = useRef(onBlocked);
+  const stalledCb = useRef(onStalled);
   failedRef.current = onFailed;
   playingRef.current = onPlaying;
   blockedCb.current = onBlocked;
+  stalledCb.current = onStalled;
   const [visible, setVisible] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const blockedRef = useRef(false);
   const reported = useRef(false);
   const played = useRef(false);
   // The clip on screen gets the bandwidth first; neighbours only fetch
-  // metadata until it has had a moment to start.
+  // metadata until it has had a moment to start (the very next clip does not
+  // wait at all, the ones after it queue behind it).
   const [fullPreload, setFullPreload] = useState(isActive);
   useEffect(() => {
     if (isActive) { setFullPreload(true); return; }
     if (!warm) return;
-    const t = window.setTimeout(() => setFullPreload(true), 1500);
+    if (warmDelayMs <= 0) { setFullPreload(true); return; }
+    const t = window.setTimeout(() => setFullPreload(true), warmDelayMs);
     return () => window.clearTimeout(t);
-  }, [isActive, warm]);
+  }, [isActive, warm, warmDelayMs]);
+
+  // The <video> only exists while the clip is on screen or being preloaded.
+  // When it leaves that window, release its decoder and buffer right away
+  // (iOS keeps a detached <video> alive until GC otherwise).
+  const lastEl = useRef<HTMLVideoElement | null>(null);
+  const setVideoEl = useCallback((el: HTMLVideoElement | null) => {
+    (videoRef as React.MutableRefObject<HTMLVideoElement | null>).current = el;
+    if (el) { lastEl.current = el; return; }
+    const old = lastEl.current;
+    lastEl.current = null;
+    if (!old) return;
+    gestureVideos.delete(old);
+    try { old.pause(); old.removeAttribute("src"); old.load(); } catch { /* already gone */ }
+    delete old.dataset.pbSrc;
+    delete old.dataset.pbPrimed;
+  }, [videoRef]);
 
   const markBlocked = (b: boolean) => {
     if (blockedRef.current === b) return;
@@ -1269,6 +1336,19 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
       markBlocked(false);
       playingRef.current?.();
     };
+    // Real stall (not just "not started yet"): data ran out for over a second.
+    let stallTimer = 0;
+    const clearStall = () => {
+      if (stallTimer) { window.clearTimeout(stallTimer); stallTimer = 0; }
+      stalledCb.current?.(false);
+    };
+    const onWaiting = () => {
+      if (!isActive || stallTimer) return;
+      stallTimer = window.setTimeout(() => { stallTimer = 0; stalledCb.current?.(true); }, 1000);
+    };
+    v.addEventListener("waiting", onWaiting);
+    v.addEventListener("playing", clearStall);
+    v.addEventListener("timeupdate", clearStall);
     v.addEventListener("canplay", kick);
     v.addEventListener("loadeddata", kick);
     v.addEventListener("playing", onPlay);
@@ -1278,6 +1358,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
     // Attach listeners before assigning src so a rejected CDN response is caught.
     if (v.dataset.pbSrc !== src) {
       v.dataset.pbSrc = src;
+      delete v.dataset.pbPrimed;     // new source → needs priming again
       v.src = src;
     }
     if (shouldPlay) kick(); else v.pause();
@@ -1288,6 +1369,10 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
     const retry = shouldPlay ? window.setInterval(() => { if (v.paused && v.readyState >= 2) kick(); }, 1000) : 0;
     return () => {
       if (retry) window.clearInterval(retry);
+      if (stallTimer) window.clearTimeout(stallTimer);
+      v.removeEventListener("waiting", onWaiting);
+      v.removeEventListener("playing", clearStall);
+      v.removeEventListener("timeupdate", clearStall);
       v.removeEventListener("canplay", kick);
       v.removeEventListener("loadeddata", kick);
       v.removeEventListener("playing", onPlay);
@@ -1298,9 +1383,23 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
       window.removeEventListener("pageshow", kick);
       gestureVideos.delete(v);
     };
-    // markBlocked only touches refs/state setters.
+    // markBlocked only touches refs/state setters. `warm` re-runs this when a
+    // card re-enters the preload window and gets a brand-new <video>.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive, paused, src, videoRef]);
+  }, [isActive, paused, src, videoRef, warm]);
+
+  // Preload for real. The iOS WKWebView treats preload="auto" like "metadata"
+  // (WebKit mediaDataLoadsAutomatically = NO → AutoPreloadingNotPermitted): a
+  // neighbour that is merely mounted downloads only its header, and its bytes
+  // start flowing at the swipe, which is the half-second spinner. Calling
+  // play() once (muted, inline, so allowed) lifts that restriction for the
+  // element (WebKit HTMLMediaElement::effectivePreloadValue → Auto once
+  // playback was prepared), and pausing on the first decoded frame keeps the
+  // buffer filling while the frame is already on screen when the card arrives.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v && !isActive && warm && fullPreload) primeVideo(v);
+  }, [isActive, warm, fullPreload, src, videoRef]);
 
   // Hold-for-2x. Leaving the clip always drops back to 1x.
   // The native `loop` attribute is seek-based in WebKit (HTMLMediaElement
@@ -1344,7 +1443,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, onFail
   return (
     <>
       <video
-        ref={videoRef}
+        ref={setVideoEl}
         loop muted playsInline
         controls={false}
         disablePictureInPicture
@@ -1367,14 +1466,22 @@ const HOLD_FOR_SPEED_MS = 400;
 /** Hold zone: the right side of the clip (TikTok / Reels hold either edge;
  *  the left edge is iOS's swipe-back, and the coach asked for the right). */
 const HOLD_ZONE_FROM = 0.6;
+/** Slow-motion zone for film study: the middle of the screen, from just below
+ *  the vertical centre down to the "View original on …" line. Left of the 2x
+ *  zone, and clear of the iOS swipe-back edge. */
+const HOLD_SLOW_X_FROM = 0.15;
+const HOLD_SLOW_Y_FROM = 0.45;
+/** Fallback bottom of the slow zone for pages without a "View original" line. */
+const HOLD_SLOW_Y_TO_FALLBACK = 0.74;
 
-/** TikTok / Reels "hold for 2x" on a full-screen clip. Only real <video>
- *  playback can change rate; IG/FB/TikTok embeds simply never trigger it. */
+/** TikTok / Reels "hold for 2x" on a full-screen clip, plus a half-speed hold
+ *  (middle of the screen, just above "View original") for film study. Only real
+ *  <video> playback can change rate; IG/FB/TikTok embeds simply never trigger it. */
 function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, enabled: boolean) {
-  const [fast, setFast] = useState(false);
+  const [speed, setSpeed] = useState<1 | 2 | 0.5>(1);
   const fastRef = useRef(false);
   const timer = useRef<number | null>(null);
-  const origin = useRef<{ x: number; y: number } | null>(null);
+  const origin = useRef<{ x: number; y: number; mode: 2 | 0.5 } | null>(null);
   const swallowClick = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -1386,12 +1493,12 @@ function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, ena
     origin.current = null;
     if (!fastRef.current) return;
     fastRef.current = false;
-    setFast(false);
+    setSpeed(1);
     const v = videoRef.current;
     if (v) v.playbackRate = 1;
   };
 
-  // While 2x is held the feed must not scroll (React touch listeners are passive).
+  // While a speed hold is active the feed must not scroll (React touch listeners are passive).
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
@@ -1409,19 +1516,32 @@ function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, ena
     swallowClick.current = false;
     if (!enabled || (e.pointerType === "mouse" && e.button !== 0)) return;
     const t = e.target as HTMLElement | null;
-    if (t?.closest("button, a, input, textarea, select, [data-no-hold]")) return;
+    if (t?.closest("button, a, input, textarea, select")) return;
+    const noHold = t?.closest("[data-no-hold]") as HTMLElement | null;
     const r = e.currentTarget.getBoundingClientRect();
-    if (e.clientX - r.left < r.width * HOLD_ZONE_FROM) return;
-    origin.current = { x: e.clientX, y: e.clientY };
+    const relX = e.clientX - r.left, relY = e.clientY - r.top;
+    let mode: 2 | 0.5 | null = null;
+    if (relX >= r.width * HOLD_ZONE_FROM) {
+      if (!noHold) mode = 2;
+    } else if (relX >= r.width * HOLD_SLOW_X_FROM && relY >= r.height * HOLD_SLOW_Y_FROM) {
+      // Down to the "View original …" line; the empty gradient above the text
+      // belongs to the info panel but is still part of the slow zone.
+      const anchor = e.currentTarget.querySelector("[data-hold-anchor]");
+      const limit = anchor ? anchor.getBoundingClientRect().top - r.top - 8 : r.height * HOLD_SLOW_Y_TO_FALLBACK;
+      if (relY < limit && (!noHold || noHold.hasAttribute("data-hold-info"))) mode = 0.5;
+    }
+    if (!mode) return;
+    origin.current = { x: e.clientX, y: e.clientY, mode };
     cancelTimer();
     timer.current = window.setTimeout(() => {
       timer.current = null;
       const v = videoRef.current;
-      if (!v || v.paused || !origin.current) return;
-      v.playbackRate = 2;
+      const o = origin.current;
+      if (!v || v.paused || !o) return;
+      v.playbackRate = o.mode;
       fastRef.current = true;
       swallowClick.current = true;   // the release is not a pause tap
-      setFast(true);
+      setSpeed(o.mode);
       haptic("light");
     }, HOLD_FOR_SPEED_MS);
   };
@@ -1437,7 +1557,10 @@ function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, ena
     e.preventDefault();
   };
   return {
-    fast,
+    /** 1 normally, 2 while the 2x hold is down, 0.5 while the slow-motion hold is down. */
+    speed,
+    /** true while any speed hold is active (chrome fades, the feed cannot scroll). */
+    fast: speed !== 1,
     rootRef,
     holdHandlers: {
       onPointerDown, onPointerMove,
@@ -1448,12 +1571,12 @@ function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, ena
   };
 }
 
-/** "2x speed ▶▶" — bottom-centre like TikTok and Reels. */
-function SpeedPill({ show, bottom = "calc(118px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }:
-  { show: boolean; bottom?: string }) {
+/** "2x speed ▶▶" / "0.5x speed ▶" — bottom-centre like TikTok and Reels. */
+function SpeedPill({ show, speed = 2, bottom = "calc(118px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }:
+  { show: boolean; speed?: number; bottom?: string }) {
   if (!show) return null;
   return (
-    <div data-testid="speed-pill" role="status" aria-live="polite"
+    <div data-testid="speed-pill" data-speed={speed} role="status" aria-live="polite"
       style={{ position:"absolute", left:"50%", bottom, transform:"translateX(-50%)",
         zIndex:6, display:"flex", alignItems:"center", gap:7, padding:"8px 14px",
         borderRadius:999, background:"rgba(0,0,0,0.55)", backdropFilter:"blur(12px)",
@@ -1461,11 +1584,17 @@ function SpeedPill({ show, bottom = "calc(118px + var(--pb-safe-bottom, env(safe
         color:"#fff", fontSize:14, fontWeight:600, letterSpacing:"-0.01em",
         pointerEvents:"none", fontFamily: STEEP.sans, whiteSpace:"nowrap",
         animation:"pbPillIn .16s ease-out" }}>
-      2x speed
-      <svg width="16" height="12" viewBox="0 0 16 12" fill="#fff" aria-hidden="true">
-        <path d="M1 1.2v9.6c0 .6.7 1 1.2.6L8 6.6c.4-.3.4-.9 0-1.2L2.2.6C1.7.2 1 .6 1 1.2z"/>
-        <path d="M8 1.2v9.6c0 .6.7 1 1.2.6L15 6.6c.4-.3.4-.9 0-1.2L9.2.6C8.7.2 8 .6 8 1.2z"/>
-      </svg>
+      {speed === 0.5 ? "0.5x speed" : "2x speed"}
+      {speed === 0.5 ? (
+        <svg width="9" height="12" viewBox="0 0 9 12" fill="#fff" aria-hidden="true">
+          <path d="M1 1.2v9.6c0 .6.7 1 1.2.6L8 6.6c.4-.3.4-.9 0-1.2L2.2.6C1.7.2 1 .6 1 1.2z"/>
+        </svg>
+      ) : (
+        <svg width="16" height="12" viewBox="0 0 16 12" fill="#fff" aria-hidden="true">
+          <path d="M1 1.2v9.6c0 .6.7 1 1.2.6L8 6.6c.4-.3.4-.9 0-1.2L2.2.6C1.7.2 1 .6 1 1.2z"/>
+          <path d="M8 1.2v9.6c0 .6.7 1 1.2.6L15 6.6c.4-.3.4-.9 0-1.2L9.2.6C8.7.2 8 .6 8 1.2z"/>
+        </svg>
+      )}
       <style>{`@keyframes pbPillIn { from { opacity:0; transform:translate(-50%, 6px); } to { opacity:1; transform:translate(-50%, 0); } }`}</style>
     </div>
   );
@@ -1854,8 +1983,10 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
 }
 
 // ─── Single full-screen feed card ─────────────────────────────────────────────
-function FeedCard({ play, isActive, warm = false }:
-  { play:typeof FEED[0]; isActive:boolean; warm?:boolean }) {
+const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank = 1 }:
+  { play:typeof FEED[0]; isActive:boolean; warm?:boolean;
+    /** Distance from the clip on screen (-1 = previous, 1 = next, 2, 3…). */
+    warmRank?:number }) {
   const [showShareSheet, setShowShareSheet] = useState(false);
   const [savedTo, setSavedTo]           = useState<string|null>(play.savedAt);
   const { openPicker }                  = usePicker();
@@ -1947,6 +2078,7 @@ function FeedCard({ play, isActive, warm = false }:
   const [videoReady, setVideoReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [tapToPlay, setTapToPlay] = useState(false);
+  const [stalled, setStalled] = useState(false);
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
   const baseSrc = userVideo || streamSrc;
@@ -1967,12 +2099,15 @@ function FeedCard({ play, isActive, warm = false }:
     setPoster((play as FeedPlay).thumbnailUrl ?? null);
   }, [play.id]);
 
+  // Only clips on or next to the screen look the poster up themselves; FeedScreen
+  // prefetches the ones further ahead into the same cache.
   useEffect(() => {
     if ((play as FeedPlay).thumbnailUrl || play.platform !== "twitter") return;
+    if (!isActive && !warm && !posterCache.has(extractTweetId(play.sourceUrl) ?? "")) return;
     let live = true;
     void resolveTwitterPoster(play.sourceUrl).then(u => { if (live && u) setPoster(u); });
     return () => { live = false; };
-  }, [play.id, play.platform, play.sourceUrl]);
+  }, [play.id, play.platform, play.sourceUrl, isActive, warm]);
 
   const skipClip = () => {
     if (skipped.current) return;
@@ -2022,7 +2157,10 @@ function FeedCard({ play, isActive, warm = false }:
   // is held invisible in the iOS app. TikTok's player is visible on its own.
   const autoplayOff = useAutoplayBlocked();
   const coverEmbed = hasEmbed && NativeBridge.available && play.platform !== "tiktok" && !autoplayOff;
-  const showWait = isActive && !videoReady && !loadFailed && !tapToPlay && (!hasEmbed || coverEmbed);
+  const waiting = isActive && !videoReady && !loadFailed && !tapToPlay && (!hasEmbed || coverEmbed);
+  // Never flash a spinner for a normal start: it only appears once the clip has
+  // really been stuck for a second (first load, or data running out mid-clip).
+  const showWait = useDelayedFlag(waiting, 1000) || (isActive && stalled && !loadFailed);
   const chromeStyle: React.CSSProperties = { opacity: hold.fast ? 0 : 1, transition:"opacity .15s",
     pointerEvents: hold.fast ? "none" : undefined };
 
@@ -2045,9 +2183,11 @@ function FeedCard({ play, isActive, warm = false }:
           paused={paused}
           videoRef={videoRef}
           warm={warm}
-          rate={hold.fast ? 2 : 1}
+          warmDelayMs={warmRank >= 2 ? 1200 * (warmRank - 1) : 0}
+          rate={hold.speed}
           onPlaying={() => setVideoReady(true)}
           onBlocked={setTapToPlay}
+          onStalled={setStalled}
           onFailed={handleVideoFailed}
         />
       )}
@@ -2057,14 +2197,14 @@ function FeedCard({ play, isActive, warm = false }:
           sourceUrl={play.sourceUrl} platform={play.platform} />
       )}
 
-      <SpeedPill show={hold.fast} />
+      <SpeedPill show={hold.fast} speed={hold.speed} />
 
       {/* TikTok / IG / FB — official embed. Dead embeds are removed, not left black. */}
       {!autoplaySrc && embedUrl && !embedFailed && (
         <OfficialEmbedPlayer
           embedUrl={embedUrl}
           isActive={isActive}
-          warm={warm}
+          warm={warm && warmRank <= 2}
           onUnavailable={() => {
             setEmbedFailed(true);
             skipClip();
@@ -2074,10 +2214,11 @@ function FeedCard({ play, isActive, warm = false }:
 
       {showWait && (
         <div style={{ position:"absolute", inset:0, display:"flex",
-          alignItems:"center", justifyContent:"center", pointerEvents:"none", zIndex: 2 }}>
-          <div style={{ width:28, height:28, borderRadius:"50%",
-            border:"2px solid rgba(255,255,255,0.15)",
-            borderTopColor:"rgba(255,255,255,0.85)",
+          alignItems:"center", justifyContent:"center", pointerEvents:"none", zIndex: 2,
+          animation:"pbOpacityIn .3s ease-out" }}>
+          <div data-testid="clip-spinner" style={{ width:22, height:22, borderRadius:"50%",
+            border:"2px solid rgba(255,255,255,0.12)",
+            borderTopColor:"rgba(255,255,255,0.6)",
             animation:"spin 0.7s linear infinite" }} />
         </div>
       )}
@@ -2159,13 +2300,13 @@ function FeedCard({ play, isActive, warm = false }:
       </div>
 
       {/* Bottom gradient + info */}
-      <div onClick={e => e.stopPropagation()} data-no-hold
+      <div onClick={e => e.stopPropagation()} data-no-hold data-hold-info
         style={{ ...chromeStyle, position:"absolute", bottom:0, left:0, right:0,
         background:"linear-gradient(transparent, rgba(0,0,0,0.75) 40%, rgba(0,0,0,0.95) 100%)",
         padding:"60px 16px 96px", zIndex: 3 }}>
 
         {/* Source attribution — required by platform ToS */}
-        <a href={play.sourceUrl} target="_blank" rel="noopener noreferrer"
+        <a href={play.sourceUrl} target="_blank" rel="noopener noreferrer" data-hold-anchor
           onClick={e => { e.preventDefault(); e.stopPropagation(); openExternal(play.sourceUrl); }}
           style={{ display:"inline-flex", alignItems:"center", gap:5,
             marginBottom:8, textDecoration:"none" }}>
@@ -2227,9 +2368,34 @@ function FeedCard({ play, isActive, warm = false }:
       )}
     </div>
   );
-}
+});
 
 // ─── FEED SCREEN (TikTok-style) ───────────────────────────────────────────────
+/** Clips kept mounted + buffered with their first frame decoded: 1 back, 3 ahead.
+ *  Anything further is unmounted (decoder and buffer released). */
+const FEED_WARM_BEHIND = 1;
+const FEED_WARM_AHEAD = 3;
+/** Clips further ahead only get their stream address and poster fetched. */
+const FEED_PREFETCH_AHEAD = 6;
+const preloadedImages = new Map<string, HTMLImageElement>();
+/** Download + decode a poster so it paints the frame the card arrives. */
+function preloadImage(url: string | null | undefined) {
+  if (!url || typeof Image === "undefined" || preloadedImages.has(url)) return;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+  img.decode?.().catch(() => {});
+  preloadedImages.set(url, img);
+  if (preloadedImages.size > 40) preloadedImages.delete(preloadedImages.keys().next().value as string);
+}
+/** Resolve everything a clip needs before the coach gets there. */
+function prefetchClipAssets(p: FeedPlay) {
+  preloadImage(p.thumbnailUrl);
+  if (p.platform !== "twitter" || p.videoStoragePath) return;
+  void resolveTwitterStream(p.sourceUrl);
+  void resolveTwitterPoster(p.sourceUrl).then(preloadImage);
+}
+
 function FeedScreen() {
   const [activeIdx, setActiveIdx] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -2268,6 +2434,13 @@ function FeedScreen() {
   // fails, so a black or dead embed never stays in the reel.
   const activeIdxRef = useRef(0);
   useEffect(() => { activeIdxRef.current = activeIdx; }, [activeIdx]);
+  // Look ahead: stream address + poster for the next few clips (and the previous one).
+  useEffect(() => {
+    for (let d = -FEED_WARM_BEHIND; d <= FEED_PREFETCH_AHEAD; d++) {
+      const p = feedOrder[activeIdx + d];
+      if (p) prefetchClipAssets(p);
+    }
+  }, [activeIdx, feedOrder]);
   // Keep a fresh session on the first clip. Overflow anchoring otherwise
   // holds the placeholder card when the signed-in library is prepended.
   const firstId = feedOrder[0]?.id;
@@ -2475,7 +2648,8 @@ function FeedScreen() {
           <div key={play.id} style={{ height:"100%", scrollSnapAlign:"start",
             scrollSnapStop:"always", flexShrink:0 }}>
             <FeedCard play={play} isActive={activeIdx === i}
-              warm={i >= activeIdx - 1 && i <= activeIdx + 2 && i !== activeIdx} />
+              warm={i >= activeIdx - FEED_WARM_BEHIND && i <= activeIdx + FEED_WARM_AHEAD && i !== activeIdx}
+              warmRank={i - activeIdx} />
           </div>
         ))}
       </div>
@@ -4153,11 +4327,11 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
       {autoplaySrc && (
         <NativeClipVideo key={attempt} src={autoplaySrc} isActive={isActive}
           paused={paused} videoRef={videoRef} warm={warm}
-          rate={hold.fast ? 2 : 1}
+          rate={hold.speed}
           onPlaying={() => setVideoReady(true)}
           onFailed={handleVideoFailed} />
       )}
-      <SpeedPill show={hold.fast} bottom="calc(118px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" />
+      <SpeedPill show={hold.fast} speed={hold.speed} bottom="calc(118px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" />
       {!autoplaySrc && embedUrl && !embedFailed && (
         <OfficialEmbedPlayer
           embedUrl={embedUrl}
@@ -5074,6 +5248,7 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
     window.addEventListener("pb-purchase-result", onResult as EventListener);
     return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
   }, [toast]);
+  const [titleCollapsed, setTitleCollapsed]   = useState(false);
   const [signOutConfirm, setSignOutConfirm]   = useState(false);
   const [deleteStep, setDeleteStep]           = useState<0|1|2>(0); // 0=hidden 1=confirm 2=typed
   const [deleting, setDeleting]               = useState(false);
@@ -5091,19 +5266,43 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
   }
 
   return (
-    <div style={{ display:"flex", flexDirection:"column", height:"100%",
+    <div data-testid="profile-screen" style={{ display:"flex", flexDirection:"column", height:"100%",
       background:T.bg2, overflow:"hidden",
+      // Native, not web: no text selection / callouts, no pinch or double-tap zoom.
+      WebkitUserSelect:"none", userSelect:"none", WebkitTouchCallout:"none", touchAction:"pan-y",
       // Lift the whole screen above the floating tab bar (zIndex 20) while the
       // import sheet is open, so the sheet sits on top and taps reach it.
       position:"relative", zIndex: importOpen ? 50 : undefined }}>
-      <div style={{ flex:1, overflowY:"auto", paddingBottom:100 }}
-        className="hide-scrollbar">
+      {/* Compact nav bar (UINavigationBar): fades in once the large title has scrolled away. */}
+      <div data-testid="profile-compact-title" aria-hidden="true"
+        style={{ position:"absolute", top:0, left:0, right:0, zIndex:3,
+          paddingTop:"var(--pb-safe-top, env(safe-area-inset-top))", height:"calc(44px + var(--pb-safe-top, env(safe-area-inset-top)))",
+          boxSizing:"border-box", display:"flex", alignItems:"center", justifyContent:"center",
+          background: isDark ? "rgba(18,19,22,0.94)" : "rgba(243,248,241,0.94)",
+          backdropFilter:"saturate(180%) blur(20px)", WebkitBackdropFilter:"saturate(180%) blur(20px)",
+          borderBottom:`0.5px solid ${T.divider}`,
+          opacity: titleCollapsed ? 1 : 0, transition:"opacity .18s ease", pointerEvents:"none" }}>
+        <span style={{ fontSize:17, fontWeight:600, letterSpacing:"-0.02em", color:T.text }}>Profile</span>
+      </div>
+      <div data-testid="profile-scroll" className="hide-scrollbar"
+        onScroll={e => setTitleCollapsed(e.currentTarget.scrollTop > 40)}
+        style={{ flex:1, overflowY:"auto", paddingBottom:100,
+          // The list may rubber-band like any iOS list, but never drags the page
+          // (or the screen behind it) with it.
+          overscrollBehaviorY:"contain", WebkitOverflowScrolling:"touch" }}>
+
+        {/* ── Large title (UINavigationBar prefersLargeTitles) ──────────── */}
+        <div style={{ padding:"calc(var(--pb-safe-top, env(safe-area-inset-top)) + 6px) 20px 0" }}>
+          <h1 data-testid="profile-large-title"
+            style={{ margin:0, fontSize:34, lineHeight:"41px", fontWeight:700,
+              letterSpacing:"-0.02em", color:T.text, fontFamily:STEEP.sans }}>Profile</h1>
+        </div>
 
         {/* ── Avatar + identity ─────────────────────────────────────────── */}
         <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
-          padding:"36px 20px 28px", gap:10,
+          padding:"14px 20px 24px", gap:10,
           borderBottom:`1px solid ${T.divider}` }}>
-          <div style={{ width:80, height:80, borderRadius:"50%",
+          <div data-testid="profile-avatar" style={{ width:80, height:80, borderRadius:"50%",
             background: isDark
               ? "linear-gradient(145deg, rgba(255,255,255,0.10), rgba(255,255,255,0.04))"
               : STEEP.skyWash,

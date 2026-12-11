@@ -71,6 +71,7 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible), [role="button"]:f
 @keyframes pbSheetPop  { from { transform: translate3d(-24%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes pbPush { from { transform: translate3d(100%, 0, 0); box-shadow: -12px 0 30px rgba(0,0,0,0.12); } to { transform: none; box-shadow: none; } }
 @keyframes pbPop  { from { transform: translate3d(-30%, 0, 0); opacity: 0.6; } to { transform: none; opacity: 1; } }
+@keyframes pbOpacityIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pbFadeIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
 .pb-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(143,168,152,0.35); border-top-color: #0B2414; animation: spin .7s linear infinite; display: inline-block; }
 [role="dialog"] input::placeholder, [data-testid="newcat"] input::placeholder { color: #55705E; opacity: 0.8; }
