@@ -1,0 +1,394 @@
+/**
+ * PLA-32 first-run tour (once, skippable, flag playbook.tourDone.v1).
+ * Reverse-engineered — sources, frame timings and measurements in
+ * /workspace/pla32/refs/specs.md:
+ *
+ *  1. Swipe  — TikTok in-feed coach mark (60fps.design tiktok-swipe-up-coach-mark-interaction):
+ *              dim ≈ 0.55–0.6 black fades in 0.5 s after the feed shows (≈0.25 s fade),
+ *              white phone + hand glyph, hand travels ≈60 pt up in 1.13 s, returns in 0.40 s,
+ *              2.0 s loop, short bold copy. Dismissed by doing the swipe (interactive).
+ *  2. Save   — Cal AI "Tap + to add your first meal" coach on the real control (ScreensDesign) +
+ *              Revolut button-highlight glow (60fps.design). The coach taps the real Save,
+ *              picks a category and a subcategory in the real picker (interactive).
+ *  3. Speed  — Instagram "Hold and drag…" tooltip (60fps.design, measured 2.046 px/pt):
+ *              scrim ≈0.7, 40×58 pt line hand at 38 %, 17 pt bold copy ≤230 pt wide at
+ *              57–62 %, white "Got it" pill 73×28 pt 28 pt under the copy.
+ *  4. Playbook tab — Cal AI/Instagram coach mark on the tab.
+ *  5. Share  — Pinterest tutorial finish card ("Hooray! Lastly, let's …", Not now / Next),
+ *              confetti on finish (60fps.design pinterest-reorder-interaction-onboarding).
+ *              "Show me how" opens the PLA-29 share-bar setup.
+ *  Skip is on every step (Pinterest "Not now" / "Skip").
+ */
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { tap } from "./haptics";
+import { burstConfetti } from "./confetti";
+import { markTourDone, tourPending } from "./flags";
+import { useWelcomeOpen } from "./welcomeState";
+import { track } from "../lib/analytics";
+
+const C = { chalk: "#F3F8F1", ink: "#0B2414", orange: "#B84400", field: "#1A7338", sub: "#55705E" };
+const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif";
+type Step = "swipe" | "save" | "speed" | "playbook" | "share";
+const ALL: Step[] = ["swipe", "save", "speed", "playbook", "share"];
+type R = { x: number; y: number; w: number; h: number };
+
+const SAVE_SEL = '[data-testid="feed-save"], [data-testid="feed-saved-pill"]';
+
+function relRect(el: Element, root: Element): R {
+  const a = el.getBoundingClientRect(), b = root.getBoundingClientRect();
+  return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height };
+}
+/** The Save control of the clip that is on screen (the feed renders every card). */
+function visibleSave(root: Element): Element | null {
+  const b = root.getBoundingClientRect();
+  for (const el of Array.from(document.querySelectorAll(SAVE_SEL))) {
+    const r = el.getBoundingClientRect();
+    const cy = r.top + r.height / 2;
+    if (r.width > 0 && cy > b.top && cy < b.bottom) return el;
+  }
+  return null;
+}
+function scrollerOf(el: Element | null): HTMLElement | null {
+  let p = el?.parentElement ?? null;
+  while (p) {
+    const s = getComputedStyle(p);
+    if ((s.overflowY === "scroll" || s.overflowY === "auto") && p.scrollHeight > p.clientHeight + 4) return p;
+    p = p.parentElement;
+  }
+  return null;
+}
+
+const HAND = (size: number, stroke = "#fff") => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M22 14a8 8 0 0 1-8 8" />
+    <path d="M18 11v-1a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
+    <path d="M14 10V9a2 2 0 0 0-2-2a2 2 0 0 0-2 2v1" />
+    <path d="M10 9.5V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v10" />
+    <path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+  </svg>
+);
+
+export default function FirstRunTour({ active, onShareSetup }: { active: boolean; onShareSetup: () => void }) {
+  const welcomeOpen = useWelcomeOpen();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [steps, setSteps] = useState<Step[] | null>(null);
+  const [i, setI] = useState(0);
+  const [rects, setRects] = useState<{ root: R; save: R | null; tab: R | null }>({ root: { x: 0, y: 0, w: 0, h: 0 }, save: null, tab: null });
+  const [celebrate, setCelebrate] = useState(false);
+  const awaitingPicker = useRef(false);
+  const wasActive = useRef(active);
+  const down = useRef<{ y: number; t: number } | null>(null);
+  const [swiped, setSwiped] = useState(false);
+
+  const ready = active && !welcomeOpen;
+  const step: Step | null = steps ? steps[i] ?? null : null;
+
+  // Start: once, for a coach who just finished onboarding (or ?tour=1).
+  useEffect(() => {
+    if (steps || !ready || !tourPending()) return;
+    let n = 0;
+    const iv = window.setInterval(() => {
+      n++;
+      const root = rootRef.current;
+      const hasClip = !!(root && visibleSave(root));
+      if (hasClip || n > 12) {
+        window.clearInterval(iv);
+        const s = hasClip ? ALL : ALL.filter(x => x === "playbook" || x === "share");
+        setSteps(s); setI(0);
+        track("tour_started", { steps: s.length, has_clip: hasClip });
+      }
+    }, 300);
+    return () => window.clearInterval(iv);
+  }, [ready, steps]);
+
+  const measure = useCallback(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const save = visibleSave(root);
+    const tab = document.querySelector('button[aria-label="Playbook"]');
+    const b = root.getBoundingClientRect();
+    setRects({ root: { x: 0, y: 0, w: b.width, h: b.height }, save: save ? relRect(save, root) : null, tab: tab ? relRect(tab, root) : null });
+  }, []);
+  useLayoutEffect(() => {
+    if (!step || !ready) return;
+    measure();
+    const iv = window.setInterval(measure, 400);
+    window.addEventListener("resize", measure);
+    return () => { window.clearInterval(iv); window.removeEventListener("resize", measure); };
+  }, [step, ready, measure]);
+
+  useEffect(() => { if (step) track("tour_step", { step, index: i + 1 }); }, [step, i]);
+
+  const finish = useCallback((how: "completed" | "skipped") => {
+    markTourDone();
+    track(how === "completed" ? "tour_completed" : "tour_skipped", { at: step ?? "none" });
+    setSteps(null);
+  }, [step]);
+
+  const next = useCallback((style: "selection" | "light" | "medium" = "selection") => {
+    tap(style);
+    if (!steps) return;
+    if (i + 1 >= steps.length) { finish("completed"); return; }
+    setI(i + 1); setSwiped(false);
+  }, [steps, i, finish]);
+
+  // Save step: the coach taps the real Save → the real category/subcategory
+  // picker opens (tour hides) → when it closes, the tour moves on.
+  useEffect(() => {
+    if (step !== "save") return;
+    const onClick = (e: MouseEvent) => {
+      const t = e.target as Element | null;
+      if (t?.closest(SAVE_SEL)) awaitingPicker.current = true;
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [step]);
+  useEffect(() => {
+    if (ready && !wasActive.current && step === "save" && awaitingPicker.current) {
+      awaitingPicker.current = false;
+      window.setTimeout(() => next("medium"), 350);
+    }
+    wasActive.current = ready;
+  }, [ready, step, next]);
+  // A save that doesn't open a sheet (picker skipped) still counts.
+  useEffect(() => {
+    if (step !== "save") return;
+    const iv = window.setInterval(() => {
+      if (awaitingPicker.current && ready && rootRef.current && document.querySelector('[data-testid="feed-saved-pill"]')) {
+        const s = visibleSave(rootRef.current);
+        if (s?.getAttribute("data-testid") === "feed-saved-pill") { awaitingPicker.current = false; next("medium"); }
+      }
+    }, 500);
+    return () => window.clearInterval(iv);
+  }, [step, ready, next]);
+
+  // Swipe step: the coach swipes up on the overlay → we scroll the real feed.
+  const doSwipe = () => {
+    if (swiped) return;
+    setSwiped(true);
+    const root = rootRef.current;
+    const sc = scrollerOf(root ? visibleSave(root) : null);
+    if (sc) sc.scrollBy({ top: sc.clientHeight, behavior: "smooth" });
+    tap("medium");
+    window.setTimeout(() => next("selection"), 650);
+  };
+
+  // Target missing for >1.2 s (feed emptied, tab bar hidden) — move on rather than trap the coach.
+  const missing = (step === "save" && !rects.save) || (step === "playbook" && !rects.tab);
+  useEffect(() => {
+    if (!missing || !ready) return;
+    const t = window.setTimeout(() => next("selection"), 1200);
+    return () => window.clearTimeout(t);
+  }, [missing, ready, next]);
+
+  const finishWithShare = (open: boolean) => {
+    tap(open ? "success" : "light");
+    setCelebrate(true);
+    finish("completed");
+    if (open) window.setTimeout(onShareSetup, 900);
+  };
+  useEffect(() => {
+    if (!celebrate) return;
+    const cv = canvasRef.current, root = rootRef.current;
+    let stop: (() => void) | null = null;
+    if (cv && root && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      const b = root.getBoundingClientRect();
+      stop = burstConfetti(cv, { x: b.width / 2, y: b.height * 0.62, count: 60, durationMs: 1500 });
+    }
+    const t = window.setTimeout(() => setCelebrate(false), 1600);
+    return () => { window.clearTimeout(t); stop?.(); };
+  }, [celebrate]);
+
+  if (celebrate) {
+    return <div ref={rootRef} style={{ position: "absolute", inset: 0, zIndex: 900, pointerEvents: "none" }}>
+      <canvas ref={canvasRef} data-testid="tour-confetti" style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }} />
+    </div>;
+  }
+  // Keep the root mounted so the start check can measure.
+  if (!step || !ready) return <div ref={rootRef} aria-hidden="true" style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: -1 }} />;
+
+  const { root, save, tab } = rects;
+  const n = steps!.length, k = i + 1;
+  const skip = (
+    <button type="button" data-testid="tour-skip" onClick={() => { tap("light"); finish("skipped"); }}
+      style={{ position: "absolute", pointerEvents: "auto", top: "calc(10px + var(--pb-safe-top, env(safe-area-inset-top, 0px)))", right: 14, zIndex: 5,
+        minHeight: 36, padding: "0 16px", borderRadius: 999, border: "none", background: "rgba(255,255,255,0.18)", color: "#fff",
+        fontFamily: SANS, fontSize: 15, fontWeight: 600, cursor: "pointer", backdropFilter: "blur(12px)", WebkitBackdropFilter: "blur(12px)" }}>
+      Skip
+    </button>
+  );
+
+  let body: React.ReactNode = null;
+  if (step === "swipe") {
+    body = (
+      <div data-testid="tour-swipe" className="frt-fade" style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.6)", touchAction: "none", pointerEvents: "auto" }}
+        onPointerDown={e => { down.current = { y: e.clientY, t: Date.now() }; }}
+        onPointerUp={e => { const d = down.current; down.current = null; if (d && d.y - e.clientY > 40) doSwipe(); }}
+        onWheel={e => { if (e.deltaY > 20) doSwipe(); }}>
+        <div style={{ position: "absolute", left: 0, right: 0, top: "34%", display: "flex", flexDirection: "column", alignItems: "center" }}>
+          {/* TikTok glyph: 82×168 pt phone outline with a play mark, hand loops a swipe up */}
+          <div style={{ position: "relative", width: 82, height: 150 }}>
+            <div style={{ position: "absolute", inset: 0, borderRadius: 16, border: "3px solid rgba(255,255,255,0.9)", background: "rgba(255,255,255,0.08)" }} />
+            <svg width="22" height="24" viewBox="0 0 22 24" style={{ position: "absolute", left: 31, top: 63 }} aria-hidden="true"><path d="M3 2.5v19L20 12z" fill="rgba(255,255,255,0.9)" /></svg>
+            <div className="frt-hand-swipe" style={{ position: "absolute", left: 40, top: 92 }}>{HAND(56)}</div>
+          </div>
+          <div style={{ marginTop: 34, fontFamily: SANS, fontSize: 22, fontWeight: 700, color: "#fff", letterSpacing: "-0.01em", textAlign: "center" }}>
+            Swipe up for the next play
+          </div>
+        </div>
+        {skip}
+      </div>
+    );
+  } else if (step === "save" && save) {
+    const pad = 6, hole = { x: save.x - pad, y: save.y - pad, w: save.w + pad * 2, h: save.h + pad * 2 };
+    const cardW = Math.min(root.w - 32, 340);
+    const cardBottom = root.h - hole.y + 14;
+    body = (
+      <div data-testid="tour-save" className="frt-fade" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+        <Blockers root={root} hole={hole} />
+        <div aria-hidden="true" className="frt-glow" style={{ position: "absolute", left: hole.x, top: hole.y, width: hole.w, height: hole.h, borderRadius: 20,
+          boxShadow: "0 0 0 9999px rgba(0,0,0,0.7)", pointerEvents: "none" }} />
+        <Card k={k} n={n} bottom={cardBottom} left={(root.w - cardW) / 2} width={cardW} arrowX={hole.x + hole.w / 2 - (root.w - cardW) / 2}
+          title="Tap Save to Playbook" body="Pick a category, then a subcategory. The play lands right in your playbook."
+          action={<button type="button" data-testid="tour-next" onClick={() => next("light")} style={quietBtn}>Next</button>} />
+        {skip}
+      </div>
+    );
+  } else if (step === "speed") {
+    const bottomY = save ? save.y - 64 : root.h * 0.6;
+    body = (
+      <div data-testid="tour-speed" className="frt-fade" style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.7)", pointerEvents: "auto" }}>
+        <Ring x={root.w * 0.8} y={root.h * 0.27} label="2×" delay={0} />
+        <Ring x={root.w * 0.5} y={bottomY} label="½×" delay={1.1} />
+        <div style={{ position: "absolute", left: 0, right: 0, top: "40%", display: "flex", flexDirection: "column", alignItems: "center", padding: "0 24px" }}>
+          <div style={{ maxWidth: 260, textAlign: "center", fontFamily: SANS, fontSize: 17, lineHeight: "22px", fontWeight: 700, color: "#fff" }}>
+            Hold the top right for 2× speed.<br />Hold the bottom middle for ½× slow-mo.
+          </div>
+          <button type="button" data-testid="tour-gotit" onClick={() => next("light")} style={{ ...pillBtn, marginTop: 28 }}>Got it</button>
+        </div>
+        {skip}
+      </div>
+    );
+  } else if (step === "playbook" && tab) {
+    const pad = 4, hole = { x: tab.x - pad, y: tab.y - pad, w: tab.w + pad * 2, h: tab.h + pad * 2 };
+    const cardW = Math.min(root.w - 32, 340);
+    return (
+      <div ref={rootRef} data-testid="first-run-tour" data-step={step} style={{ position: "absolute", inset: 0, zIndex: 900, pointerEvents: "none" }}>
+        <style>{CSS}</style>
+        <div data-testid="tour-playbook" className="frt-fade" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+          <Blockers root={root} hole={hole} onHole={() => next("light")} />
+          <div aria-hidden="true" className="frt-glow" style={{ position: "absolute", left: hole.x, top: hole.y, width: hole.w, height: hole.h, borderRadius: 999,
+            boxShadow: "0 0 0 9999px rgba(0,0,0,0.7)", pointerEvents: "none" }} />
+          <Card k={k} n={n} bottom={root.h - hole.y + 14} left={(root.w - cardW) / 2} width={cardW} arrowX={hole.x + hole.w / 2 - (root.w - cardW) / 2}
+            title="Your playbook" body="Every play you save lands here, sorted by category and subcategory."
+            action={<button type="button" data-testid="tour-next" onClick={() => next("light")} style={quietBtn}>Next</button>} />
+          {skip}
+        </div>
+      </div>
+    );
+  } else if (step === "share") {
+    body = (
+      <div data-testid="tour-share" className="frt-fade" style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.55)", pointerEvents: "auto" }}>
+        <div className="frt-sheet" style={{ position: "absolute", left: 12, right: 12, bottom: "calc(12px + var(--pb-safe-bottom, env(safe-area-inset-bottom, 0px)))",
+          background: "#fff", borderRadius: 24, padding: "20px 20px 16px", boxShadow: "0 12px 40px rgba(0,0,0,0.3)", fontFamily: SANS }}>
+          <ShareArt />
+          <div style={{ marginTop: 16, fontSize: 13, color: C.sub, fontWeight: 500 }}>{k} of {n}</div>
+          <div style={{ marginTop: 4, fontSize: 20, lineHeight: "25px", fontWeight: 700, color: C.ink, letterSpacing: "-0.01em" }}>
+            Lastly, save plays from Instagram and TikTok
+          </div>
+          <div style={{ marginTop: 6, fontSize: 15, lineHeight: "21px", color: C.sub }}>
+            Tap Share on any clip, then tap PlaySave. Pin it once for one-tap saves.
+          </div>
+          <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
+            <button type="button" data-testid="tour-notnow" onClick={() => finishWithShare(false)}
+              style={{ flex: 1, height: 50, borderRadius: 999, border: "none", background: "rgba(11,36,20,0.07)", color: C.ink, fontFamily: SANS, fontSize: 16, fontWeight: 600, cursor: "pointer" }}>Not now</button>
+            <button type="button" data-testid="tour-showme" onClick={() => finishWithShare(true)}
+              style={{ flex: 1.4, height: 50, borderRadius: 999, border: "none", background: C.orange, color: "#fff", fontFamily: SANS, fontSize: 16, fontWeight: 600, cursor: "pointer" }}>Show me how</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={rootRef} data-testid="first-run-tour" data-step={step} style={{ position: "absolute", inset: 0, zIndex: 900, pointerEvents: "none" }}>
+      <style>{CSS}</style>
+      {body}
+    </div>
+  );
+}
+
+const quietBtn: React.CSSProperties = { minHeight: 44, padding: "0 4px 0 16px", background: "none", border: "none", color: C.ink, fontFamily: SANS, fontSize: 16, fontWeight: 700, cursor: "pointer" };
+const pillBtn: React.CSSProperties = { minWidth: 96, height: 36, padding: "0 22px", borderRadius: 999, border: "none", background: "#fff", color: C.ink, fontFamily: SANS, fontSize: 15, fontWeight: 600, cursor: "pointer" };
+
+/** Four transparent rects around the hole: taps outside are swallowed, taps inside reach the real control. */
+function Blockers({ root, hole, onHole }: { root: R; hole: R; onHole?: () => void }) {
+  const s: React.CSSProperties = { position: "absolute", background: "transparent", pointerEvents: "auto" };
+  return (
+    <>
+      <div style={{ ...s, left: 0, top: 0, width: root.w, height: Math.max(0, hole.y) }} />
+      <div style={{ ...s, left: 0, top: hole.y + hole.h, width: root.w, height: Math.max(0, root.h - hole.y - hole.h) }} />
+      <div style={{ ...s, left: 0, top: hole.y, width: Math.max(0, hole.x), height: hole.h }} />
+      <div style={{ ...s, left: hole.x + hole.w, top: hole.y, width: Math.max(0, root.w - hole.x - hole.w), height: hole.h }} />
+      {onHole && <div data-testid="tour-hole" onClick={onHole} style={{ ...s, left: hole.x, top: hole.y, width: hole.w, height: hole.h, cursor: "pointer" }} />}
+    </>
+  );
+}
+
+function Card({ k, n, title, body, action, bottom, left, width, arrowX }: { k: number; n: number; title: string; body: string; action: React.ReactNode; bottom: number; left: number; width: number; arrowX: number }) {
+  return (
+    <div className="frt-card" style={{ position: "absolute", pointerEvents: "auto", left, width, bottom, background: "#fff", borderRadius: 16, padding: "14px 16px 6px",
+      boxShadow: "0 10px 32px rgba(0,0,0,0.28)", fontFamily: SANS }}>
+      <div style={{ fontSize: 13, color: C.sub, fontWeight: 500 }}>{k} of {n}</div>
+      <div style={{ marginTop: 3, fontSize: 18, lineHeight: "23px", fontWeight: 700, color: C.ink, letterSpacing: "-0.01em" }}>{title}</div>
+      <div style={{ marginTop: 4, fontSize: 15, lineHeight: "21px", color: C.sub }}>{body}</div>
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>{action}</div>
+      <span aria-hidden="true" style={{ position: "absolute", bottom: -7, left: Math.max(18, Math.min(width - 18, arrowX)) - 8, width: 16, height: 16, background: "#fff", transform: "rotate(45deg)", borderRadius: 3 }} />
+    </div>
+  );
+}
+
+/** Pinterest / Instagram touch ring with a pressing hand. */
+function Ring({ x, y, label, delay }: { x: number; y: number; label: string; delay: number }) {
+  return (
+    <div style={{ position: "absolute", left: x - 34, top: y - 34, width: 68, height: 68 }}>
+      <span className="frt-ring" style={{ position: "absolute", inset: 0, borderRadius: 34, border: "2px solid rgba(255,255,255,0.9)", background: "rgba(255,255,255,0.14)", animationDelay: `${delay}s` }} />
+      <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontFamily: SANS, fontSize: 20, fontWeight: 800 }}>{label}</span>
+      <span className="frt-hand-press" style={{ position: "absolute", left: 30, top: 34, animationDelay: `${delay}s` }}>{HAND(44)}</span>
+    </div>
+  );
+}
+
+function ShareArt() {
+  const tile = (bg: string, child: React.ReactNode, hl = false) => (
+    <div style={{ width: 52, height: 52, borderRadius: 13, background: bg, display: "flex", alignItems: "center", justifyContent: "center",
+      boxShadow: hl ? `0 0 0 3px #fff, 0 0 0 5px ${C.orange}` : "none" }}>{child}</div>
+  );
+  return (
+    <div aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: 14, justifyContent: "center", padding: "6px 0" }}>
+      {tile("rgba(11,36,20,0.07)", <svg width="22" height="26" viewBox="0 0 22 26" fill="none" stroke={C.ink} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 16V2M6 7l5-5 5 5" /><path d="M6 11H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-2" /></svg>)}
+      <svg width="26" height="14" viewBox="0 0 26 14" fill="none" stroke={C.sub} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 7h22M18 2l5 5-5 5" /></svg>
+      {tile(C.field, <span style={{ fontFamily: "'Playfair Display', Georgia, serif", color: C.chalk, fontSize: 22, fontWeight: 500 }}>P</span>, true)}
+    </div>
+  );
+}
+
+// Loops measured from TikTok (2.0 s: 1.13 s up, 0.40 s back) and the Instagram/Pinterest press ring.
+const CSS = `
+.frt-fade { animation: frtFade .25s ease-out .1s both; }
+@keyframes frtFade { from { opacity: 0; } to { opacity: 1; } }
+.frt-hand-swipe { animation: frtSwipe 2s cubic-bezier(.45,0,.55,1) .3s infinite; }
+@keyframes frtSwipe { 0%,8% { transform: translateY(0); opacity: 1; } 64% { transform: translateY(-60px); opacity: 1; } 70% { transform: translateY(-60px); opacity: .9; } 90%,100% { transform: translateY(0); opacity: 1; } }
+.frt-ring { animation: frtRing 2.2s ease-out infinite; }
+@keyframes frtRing { 0% { transform: scale(.7); opacity: 0; } 15% { transform: scale(1); opacity: 1; } 55% { transform: scale(1); opacity: 1; } 75% { transform: scale(1.25); opacity: 0; } 100% { opacity: 0; } }
+.frt-hand-press { animation: frtPress 2.2s cubic-bezier(.32,.72,0,1) infinite; }
+@keyframes frtPress { 0% { transform: translate(14px,14px); opacity: 0; } 12% { transform: translate(0,0); opacity: 1; } 55% { transform: translate(0,0) scale(.94); opacity: 1; } 75%,100% { transform: translate(14px,14px); opacity: 0; } }
+.frt-glow { animation: frtGlow 1.6s ease-in-out infinite; }
+@keyframes frtGlow { 0%,100% { outline: 2px solid rgba(255,255,255,0.95); outline-offset: 0; } 50% { outline: 2px solid rgba(255,255,255,0.35); outline-offset: 5px; } }
+.frt-card { animation: frtCard .32s cubic-bezier(.32,.72,0,1) .1s both; }
+@keyframes frtCard { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+.frt-sheet { animation: frtSheet .42s cubic-bezier(.32,.72,0,1) both; }
+@keyframes frtSheet { from { transform: translateY(110%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .frt-hand-swipe, .frt-ring, .frt-hand-press, .frt-glow { animation: none !important; } }
+`;
