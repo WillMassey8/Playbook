@@ -1,6 +1,6 @@
-diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/PlaySave.entitlements mac-work/PlaySave/PlaySave.entitlements
---- mac-orig/PlaySave/PlaySave.entitlements	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/PlaySave/PlaySave.entitlements	2026-12-10 18:07:20.125828738 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/PlaySave/PlaySave.entitlements mac-new/PlaySave/PlaySave.entitlements
+--- mac-base/PlaySave/PlaySave.entitlements	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/PlaySave/PlaySave.entitlements	2026-12-10 18:31:32.468042100 -0600
 @@ -6,5 +6,9 @@
  	<array>
  		<string>group.com.wymas.Playbook</string>
@@ -11,9 +11,9 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/PlaySave.entitlements mac-wor
 +	</array>
  </dict>
  </plist>
-diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/PlaySaveShared.swift mac-work/PlaySave/PlaySaveShared.swift
---- mac-orig/PlaySave/PlaySaveShared.swift	1969-12-31 18:00:00.000000000 -0600
-+++ mac-work/PlaySave/PlaySaveShared.swift	2026-12-10 18:04:35.626484160 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/PlaySave/PlaySaveShared.swift mac-new/PlaySave/PlaySaveShared.swift
+--- mac-base/PlaySave/PlaySaveShared.swift	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/PlaySave/PlaySaveShared.swift	2026-12-10 18:47:37.436197329 -0600
 @@ -0,0 +1,206 @@
 +//
 +//  PlaySaveShared.swift
@@ -148,7 +148,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/PlaySaveShared.swift mac-work
 +        }
 +        var s = c.string ?? link
 +        while s.hasSuffix("/") { s.removeLast() }
-+        return s.lowercased()
++        return s   // host already lowercased; paths stay case-sensitive (IG/TikTok IDs)
 +    }
 +}
 +
@@ -221,10 +221,10 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/PlaySaveShared.swift mac-work
 +        return get(account: "mirrored") == "1" ? false : nil
 +    }
 +}
-diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac-work/PlaySave/ShareViewController.swift
---- mac-orig/PlaySave/ShareViewController.swift	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/PlaySave/ShareViewController.swift	2026-12-10 18:06:00.490146034 -0600
-@@ -1,23 +1,25 @@
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/PlaySave/ShareViewController.swift mac-new/PlaySave/ShareViewController.swift
+--- mac-base/PlaySave/ShareViewController.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/PlaySave/ShareViewController.swift	2026-12-10 18:53:35.438772247 -0600
+@@ -1,23 +1,26 @@
  //
  //  ShareViewController.swift
 -//  PlaySave
@@ -244,6 +244,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
  
  import UIKit
  import SwiftUI
++import Combine
 +import Network
 +import ImageIO
 +import LinkPresentation
@@ -259,7 +260,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
      required init?(coder: NSCoder) {
          super.init(coder: coder)
          configurePresentation()
-@@ -28,30 +30,26 @@
+@@ -28,30 +31,26 @@
          configurePresentation()
      }
  
@@ -298,7 +299,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
          addChild(host)
          host.view.frame = view.bounds
          host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-@@ -59,7 +57,7 @@
+@@ -59,7 +58,7 @@
          host.didMove(toParent: self)
      }
  
@@ -307,7 +308,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
  
      private func openMainApp(sharedURL: String?) {
          var comps = URLComponents()
-@@ -67,89 +65,232 @@
+@@ -67,89 +66,237 @@
          comps.host = "import"
          if let sharedURL { comps.queryItems = [URLQueryItem(name: "url", value: sharedURL)] }
          guard let deepLink = comps.url else { return }
@@ -335,7 +336,25 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
  
 -    // MARK: Save to App Group inbox (de-duplicated). Returns success.
 +// MARK: - Queue (App Group)
-+
+ 
+-    @discardableResult
+-    static func save(url: String) -> Bool {
+-        guard !url.isEmpty, let fileURL = sharedFileURL() else { return false }
+-        var arr: [[String: String]] = []
+-        if let data = try? Data(contentsOf: fileURL),
+-           let existing = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] {
+-            arr = existing
+-        }
+-        if !arr.contains(where: { $0["url"] == url }) {
+-            arr.append(["url": url])
+-        }
+-        guard let data = try? JSONSerialization.data(withJSONObject: arr) else { return false }
+-        do {
+-            try data.write(to: fileURL, options: .atomic)
+-            return true
+-        } catch {
+-            return false
+-        }
 +enum ShareQueue {
 +    static let fileName = "pendingCategorized.json"
 +
@@ -343,20 +362,19 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +        guard let data = PlaySaveAppGroup.read(fileName),
 +              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] else { return [] }
 +        return arr
-+    }
-+
+     }
+ 
+-    static func sharedFileURL() -> URL? {
+-        FileManager.default
+-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+-            .appendingPathComponent("pendingCategorized.json")
 +    static func contains(_ link: String) -> Bool {
 +        let k = PlaySaveLinks.key(link)
 +        return pending().contains { PlaySaveLinks.key($0["url"] ?? "") == k }
-+    }
+     }
  
-     @discardableResult
--    static func save(url: String) -> Bool {
--        guard !url.isEmpty, let fileURL = sharedFileURL() else { return false }
--        var arr: [[String: String]] = []
--        if let data = try? Data(contentsOf: fileURL),
--           let existing = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] {
--            arr = existing
+-    // MARK: Free limit (5 saves or shares) — written by the app (build 12+)
++    @discardableResult
 +    static func add(_ item: [String: String]) -> Bool {
 +        guard let link = item["url"], !link.isEmpty, PlaySaveAppGroup.container != nil else { return false }
 +        var ok = false
@@ -364,22 +382,29 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +            var arr = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[String: String]] } ?? []
 +            if !arr.contains(where: { $0["url"] == link }) { arr.append(item) }
 +            if let out = try? JSONSerialization.data(withJSONObject: arr) { data = out; ok = true }
-         }
--        if !arr.contains(where: { $0["url"] == url }) {
--            arr.append(["url": url])
++        }
 +        return ok
 +    }
-+
+ 
+-    /// True when the signed-in coach has used the free saves/shares and isn't
+-    /// subscribed. The clip is still queued so it lands after they upgrade.
 +    /// Free limit (5 saves or shares), mirrored by the app into freeLimit.json.
-+    static func freeLimitBlocked() -> Bool {
+     static func freeLimitBlocked() -> Bool {
+-        guard let url = FileManager.default
+-                .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+-                .appendingPathComponent("freeLimit.json"),
+-              let data = try? Data(contentsOf: url),
 +        guard let data = PlaySaveAppGroup.read("freeLimit.json"),
-+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
-+        return obj["blocked"] as? Bool ?? false
-+    }
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+         return obj["blocked"] as? Bool ?? false
+     }
 +}
-+
+ 
+-    // MARK: URL extraction (async)
 +// MARK: - Images: saved as files (full ≤1600 px + 320 px thumbnail), never held decoded
-+
+ 
+-    static func extractURL(from context: NSExtensionContext?) async -> String? {
+-        guard let items = context?.inputItems as? [NSExtensionItem] else { return nil }
 +enum ShareMedia {
 +    /// Downsample straight from the file/data with ImageIO so a 48 MP photo never
 +    /// gets decoded in full inside the extension's small memory budget.
@@ -450,13 +475,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +            issue = .unsupported
 +            phase = .ready
 +            return
-         }
--        guard let data = try? JSONSerialization.data(withJSONObject: arr) else { return false }
--        do {
--            try data.write(to: fileURL, options: .atomic)
--            return true
--        } catch {
--            return false
++        }
 +        link = found
 +        hostLabel = Self.label(for: found)
 +        if PlaySaveSavedHistory.contains(found) || ShareQueue.contains(found) {
@@ -468,17 +487,14 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +        }
 +        phase = .ready
 +        // Preview: an image the host app attached, else the link's own preview (online only).
-+        if let src = await Self.imageSource(from: items) ?? (online ? await Self.linkPreviewSource(found) : nil),
-+           let stored = ShareMedia.store(src) {
++        var src = await Self.imageSource(from: items)
++        if src == nil && online { src = await Self.linkPreviewSource(found) }
++        if let src, let stored = ShareMedia.store(src) {
 +            media = (stored.full, stored.thumb)
 +            thumbnail = stored.image
-         }
-     }
- 
--    static func sharedFileURL() -> URL? {
--        FileManager.default
--            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
--            .appendingPathComponent("pendingCategorized.json")
++        }
++    }
++
 +    func save() {
 +        guard canSave, let link else { return }
 +        phase = .saving
@@ -514,31 +530,24 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +            try? await Task.sleep(nanoseconds: hold)
 +            if phase == .saved { close() }
 +        }
-     }
- 
--    // MARK: Free limit (5 saves or shares) — written by the app (build 12+)
++    }
++
 +    // MARK: helpers
- 
--    /// True when the signed-in coach has used the free saves/shares and isn't
--    /// subscribed. The clip is still queued so it lands after they upgrade.
--    static func freeLimitBlocked() -> Bool {
--        guard let url = FileManager.default
--                .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
--                .appendingPathComponent("freeLimit.json"),
--              let data = try? Data(contentsOf: url),
--              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
--        return obj["blocked"] as? Bool ?? false
++
 +    static func label(for link: String) -> String {
 +        let h = PlaySaveLinks.host(link) ?? ""
 +        let names = ["instagram.com": "Instagram", "tiktok.com": "TikTok", "facebook.com": "Facebook",
 +                     "fb.watch": "Facebook", "x.com": "X", "twitter.com": "X", "youtube.com": "YouTube",
 +                     "youtu.be": "YouTube", "threads.net": "Threads", "hudl.com": "Hudl"]
 +        return names.first { h == $0.key || h.hasSuffix("." + $0.key) }?.value ?? h
-     }
- 
--    // MARK: URL extraction (async)
++    }
++
 +    static func isOnline() async -> Bool {
-+        await withCheckedContinuation { cont in
++        #if DEBUG
++        // Simulator QA only: the simulator shares the Mac's network, so force offline with a flag file.
++        if let f = PlaySaveAppGroup.file("qaForceOffline"), FileManager.default.fileExists(atPath: f.path) { return false }
++        #endif
++        return await withCheckedContinuation { cont in
 +            let monitor = NWPathMonitor()
 +            var done = false
 +            let q = DispatchQueue(label: "playsave.share.path")
@@ -557,9 +566,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +            }
 +        }
 +    }
- 
--    static func extractURL(from context: NSExtensionContext?) async -> String? {
--        guard let items = context?.inputItems as? [NSExtensionItem] else { return nil }
++
 +    static func extractURL(from items: [NSExtensionItem]) async -> String? {
          let urlType = UTType.url.identifier
          let textType = UTType.plainText.identifier
@@ -590,7 +597,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
          }
          return nil
      }
-@@ -159,9 +300,8 @@
+@@ -159,9 +306,8 @@
              provider.loadItem(forTypeIdentifier: type, options: nil) { data, _ in
                  if let u = data as? URL { cont.resume(returning: u.absoluteString) }
                  else if let s = data as? String { cont.resume(returning: s) }
@@ -602,7 +609,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
              }
          }
      }
-@@ -169,17 +309,52 @@
+@@ -169,17 +315,52 @@
      private static func firstURL(in text: String) -> String? {
          let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
          let range = NSRange(text.startIndex..., in: text)
@@ -661,7 +668,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
  enum ShareHaptics {
      private static let notify = UINotificationFeedbackGenerator()
      private static let tap = UIImpactFeedbackGenerator(style: .light)
-@@ -190,176 +365,225 @@
+@@ -190,176 +371,228 @@
      static func light()   { tap.impactOccurred() }
  }
  
@@ -730,12 +737,13 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 -            HStack(spacing: 8) {
 -                Image(systemName: "football.fill").foregroundStyle(accent)
 -                Text("PlaySave").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
--            }
++        VStack(spacing: 0) {
++            if !isResult {
++                navBar
++                Divider().overlay(Brand.ink.opacity(0.08))
+             }
 -            ZStack {
 -                icon
-+        VStack(spacing: 0) {
-+            navBar
-+            Divider().overlay(Brand.ink.opacity(0.08))
 +            Group {
 +                switch model.phase {
 +                case .saved, .limit, .failed: resultView
@@ -799,6 +807,8 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
 +    }
 +
++    private var isResult: Bool { [.saved, .limit, .failed].contains(model.phase) }
++
 +    // Cancel | PlaySave | Save — the compose-sheet bar.
 +    private var navBar: some View {
 +        HStack {
@@ -821,7 +831,6 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 +        }
 +        .padding(.horizontal, 16)
 +        .frame(height: 52)
-+        .opacity(model.phase == .saved || model.phase == .limit ? 0.0 : 1)
 +    }
 +
 +    private var composeView: some View {
@@ -1026,9 +1035,9 @@ diff -ruN '--exclude=xcuserdata' mac-orig/PlaySave/ShareViewController.swift mac
 -        done()
      }
  }
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/ContentView.swift mac-work/Playbook/ContentView.swift
---- mac-orig/Playbook/ContentView.swift	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/Playbook/ContentView.swift	2026-12-10 18:07:07.993877076 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/ContentView.swift mac-new/Playbook/ContentView.swift
+--- mac-base/Playbook/ContentView.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook/ContentView.swift	2026-12-10 18:31:32.472042083 -0600
 @@ -106,6 +106,7 @@
          context.coordinator.observeKeyboard()
          PlaySaveDeepLinkBus.shared.attach(context.coordinator)
@@ -1063,9 +1072,9 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/ContentView.swift mac-work/Pl
              case "persistSession":
                  let session = body["session"] as? String
                  let hasSignedIn = body["hasSignedIn"] as? Bool ?? false
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveNativeFeel.swift mac-work/Playbook/PlaySaveNativeFeel.swift
---- mac-orig/Playbook/PlaySaveNativeFeel.swift	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/Playbook/PlaySaveNativeFeel.swift	2026-12-10 18:07:07.993877076 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaySaveNativeFeel.swift mac-new/Playbook/PlaySaveNativeFeel.swift
+--- mac-base/Playbook/PlaySaveNativeFeel.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook/PlaySaveNativeFeel.swift	2026-12-10 18:31:32.476042067 -0600
 @@ -64,7 +64,7 @@
  /// Injected at document start so the web app knows which native features this
  /// build has (older builds have no __pbShell and the web keeps its fallbacks).
@@ -1075,10 +1084,10 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveNativeFeel.swift mac-
  
      /// Where this binary is running, so the web app's analytics can flag internal
      /// traffic (is_internal / environment=test) without guessing (PR #25):
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveShareSetup.swift mac-work/Playbook/PlaySaveShareSetup.swift
---- mac-orig/Playbook/PlaySaveShareSetup.swift	1969-12-31 18:00:00.000000000 -0600
-+++ mac-work/Playbook/PlaySaveShareSetup.swift	2026-12-10 18:06:53.857933399 -0600
-@@ -0,0 +1,361 @@
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaySaveShareSetup.swift mac-new/Playbook/PlaySaveShareSetup.swift
+--- mac-base/Playbook/PlaySaveShareSetup.swift	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/Playbook/PlaySaveShareSetup.swift	2026-12-10 18:32:07.227903604 -0600
+@@ -0,0 +1,376 @@
 +//
 +//  PlaySaveShareSetup.swift
 +//  PLA-29: "Pin PlaySave to your share bar" prompt + Share Setup checklist state.
@@ -1096,6 +1105,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveShareSetup.swift mac-
 +//
 +
 +import SwiftUI
++import Combine
 +import AVKit
 +import UIKit
 +import WebKit
@@ -1108,8 +1118,22 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveShareSetup.swift mac-
 +    weak var webView: WKWebView?
 +    private weak var presented: UIViewController?
 +
++    #if DEBUG
++    /// Simulator QA only: PB_QA_SHARE_TEXT="…" opens a share sheet with plain text.
++    func qaShareTextIfRequested() {
++        guard let text = ProcessInfo.processInfo.environment["PB_QA_SHARE_TEXT"],
++              let top = PlaySavePresenter.top(from: webView) else { return }
++        top.present(UIActivityViewController(activityItems: [text], applicationActivities: nil), animated: true)
++    }
++    #endif
++
 +    /// Call on launch and every foreground.
 +    func checkOnForeground() {
++        #if DEBUG
++        if ProcessInfo.processInfo.environment["PB_QA_SHARE_TEXT"] != nil {
++            Task { try? await Task.sleep(nanoseconds: 3_000_000_000); qaShareTextIfRequested() }
++        }
++        #endif
 +        state = ShareSetupState.load()
 +        injectState()
 +        guard state.promptPending, state.pinnedAt == nil, presented == nil else { return }
@@ -1440,9 +1464,9 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveShareSetup.swift mac-
 +        }
 +    }
 +}
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveShared.swift mac-work/Playbook/PlaySaveShared.swift
---- mac-orig/Playbook/PlaySaveShared.swift	1969-12-31 18:00:00.000000000 -0600
-+++ mac-work/Playbook/PlaySaveShared.swift	2026-12-10 18:04:35.626484160 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaySaveShared.swift mac-new/Playbook/PlaySaveShared.swift
+--- mac-base/Playbook/PlaySaveShared.swift	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/Playbook/PlaySaveShared.swift	2026-12-10 18:47:37.436197329 -0600
 @@ -0,0 +1,206 @@
 +//
 +//  PlaySaveShared.swift
@@ -1577,7 +1601,7 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveShared.swift mac-work
 +        }
 +        var s = c.string ?? link
 +        while s.hasSuffix("/") { s.removeLast() }
-+        return s.lowercased()
++        return s   // host already lowercased; paths stay case-sensitive (IG/TikTok IDs)
 +    }
 +}
 +
@@ -1650,9 +1674,9 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaySaveShared.swift mac-work
 +        return get(account: "mirrored") == "1" ? false : nil
 +    }
 +}
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/Playbook.entitlements mac-work/Playbook/Playbook.entitlements
---- mac-orig/Playbook/Playbook.entitlements	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/Playbook/Playbook.entitlements	2026-12-10 18:07:20.137828690 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/Playbook.entitlements mac-new/Playbook/Playbook.entitlements
+--- mac-base/Playbook/Playbook.entitlements	2026-12-10 18:31:32.460042131 -0600
++++ mac-new/Playbook/Playbook.entitlements	2026-12-10 18:31:32.476042067 -0600
 @@ -12,5 +12,10 @@
  	<array>
  		<string>group.com.wymas.Playbook</string>
@@ -1664,9 +1688,9 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/Playbook.entitlements mac-wor
 +	</array>
  </dict>
  </plist>
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaybookApp.swift mac-work/Playbook/PlaybookApp.swift
---- mac-orig/Playbook/PlaybookApp.swift	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/Playbook/PlaybookApp.swift	2026-12-10 18:07:07.993877076 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaybookApp.swift mac-new/Playbook/PlaybookApp.swift
+--- mac-base/Playbook/PlaybookApp.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook/PlaybookApp.swift	2026-12-10 18:31:32.476042067 -0600
 @@ -19,12 +19,20 @@
                  .onOpenURL { url in
                      if url.scheme == "playsave" {
@@ -1689,25 +1713,41 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/PlaybookApp.swift mac-work/Pl
                  }
          }
      }
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/SessionKeychain.swift mac-work/Playbook/SessionKeychain.swift
---- mac-orig/Playbook/SessionKeychain.swift	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/Playbook/SessionKeychain.swift	2026-12-10 18:07:07.993877076 -0600
-@@ -28,6 +28,14 @@
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/SessionKeychain.swift mac-new/Playbook/SessionKeychain.swift
+--- mac-base/Playbook/SessionKeychain.swift	2026-12-10 18:31:32.460042131 -0600
++++ mac-new/Playbook/SessionKeychain.swift	2026-12-10 18:45:59.752586535 -0600
+@@ -28,14 +28,37 @@
          } else {
              delete(account: signedInAccount)
          }
 +        mirrorToShared()
-+    }
-+
+     }
+ 
+-    static func sessionJSON() -> String? { get(account: sessionAccount) }
 +    /// PLA-29: copy the session into the shared keychain group so the share
 +    /// extension can tell signed-in from signed-out. Called on save and launch.
 +    static func mirrorToShared() {
++        #if DEBUG
++        // Simulator QA only: pretend a coach is signed in (extension signed-in state).
++        if ProcessInfo.processInfo.environment["PB_QA_SHARED_SESSION"] == "1" {
++            PlaySaveSharedKeychain.set(account: PlaySaveSharedKeychain.sessionAccount, value: "qa")
++            PlaySaveSharedKeychain.set(account: "mirrored", value: "1")
++            return
++        }
++        #endif
 +        PlaySaveSharedKeychain.set(account: PlaySaveSharedKeychain.sessionAccount, value: sessionJSON())
 +        PlaySaveSharedKeychain.set(account: "mirrored", value: "1")
-     }
++    }
++
++    static func sessionJSON() -> String? {
++        #if DEBUG
++        // Simulator QA only: a fake supabase-js session so the web shows signed-in screens.
++        if let qa = ProcessInfo.processInfo.environment["PB_QA_WEB_SESSION"] { return qa }
++        #endif
++        return get(account: sessionAccount)
++    }
  
-     static func sessionJSON() -> String? { get(account: sessionAccount) }
-@@ -36,6 +44,7 @@
+     static func hasSignedIn() -> Bool { get(account: signedInAccount) == "1" }
  
      /// Must be added to the WKUserContentController before the first load.
      static func startupUserScript() -> WKUserScript {
@@ -1715,9 +1755,9 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/SessionKeychain.swift mac-wor
          let sessionLiteral = jsStringLiteral(sessionJSON() ?? "")
          let signedIn = hasSignedIn() ? "true" : "false"
          let source = """
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/ShareInbox.swift mac-work/Playbook/ShareInbox.swift
---- mac-orig/Playbook/ShareInbox.swift	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/Playbook/ShareInbox.swift	2026-12-10 18:07:20.121828754 -0600
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/ShareInbox.swift mac-new/Playbook/ShareInbox.swift
+--- mac-base/Playbook/ShareInbox.swift	2026-12-10 18:31:32.460042131 -0600
++++ mac-new/Playbook/ShareInbox.swift	2026-12-10 18:31:32.480042052 -0600
 @@ -28,13 +28,25 @@
  
      /// Remove items the web app confirmed it added.
@@ -1750,22 +1790,148 @@ diff -ruN '--exclude=xcuserdata' mac-orig/Playbook/ShareInbox.swift mac-work/Pla
      }
  
      private static func readFile() -> [[String: String]] {
-diff -ruN '--exclude=xcuserdata' mac-orig/Playbook.xcodeproj/project.pbxproj mac-work/Playbook.xcodeproj/project.pbxproj
---- mac-orig/Playbook.xcodeproj/project.pbxproj	2026-12-10 18:04:05.182605460 -0600
-+++ mac-work/Playbook.xcodeproj/project.pbxproj	2026-12-10 18:07:20.137828690 -0600
-@@ -390,6 +390,7 @@
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/ShareSetupWalkthrough.json mac-new/Playbook/ShareSetupWalkthrough.json
+--- mac-base/Playbook/ShareSetupWalkthrough.json	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/Playbook/ShareSetupWalkthrough.json	2026-12-10 18:45:34.364687689 -0600
+@@ -0,0 +1,11 @@
++{
++ "steps": [
++  0,
++  3.0,
++  4.4,
++  6.2,
++  8.0,
++  10.0
++ ],
++ "source": "xcrun simctl io recordVideo; iOS 26.5 Simulator (iPhone 17 Pro); Safari share sheet; recorded Dec 10 2026 6:42 PM CT; step segments (source seconds) [(17.4, 21.2), (21.2, 25.6), (25.6, 28.0), (30.3, 32.5), (35.6, 38.2), (39.8, 43.0), (46.3, 50.0)] sped up"
++}
+\ No newline at end of file
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook.xcodeproj/project.pbxproj mac-new/Playbook.xcodeproj/project.pbxproj
+--- mac-base/Playbook.xcodeproj/project.pbxproj	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook.xcodeproj/project.pbxproj	2026-12-10 18:31:32.484042036 -0600
+@@ -385,7 +385,7 @@
+ 				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
+ 				CODE_SIGN_ENTITLEMENTS = PlaySave/PlaySave.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
  				INFOPLIST_FILE = PlaySave/Info.plist;
- 				INFOPLIST_KEY_CFBundleDisplayName = PlaySave;
- 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-+				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
- 				LD_RUNPATH_SEARCH_PATHS = (
+@@ -396,7 +396,7 @@
+ 					"@executable_path/Frameworks",
+ 					"@executable_path/../../Frameworks",
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook.PlaySave;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				SKIP_INSTALL = YES;
+@@ -415,7 +415,7 @@
+ 				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
+ 				CODE_SIGN_ENTITLEMENTS = PlaySave/PlaySave.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				INFOPLIST_FILE = PlaySave/Info.plist;
+@@ -426,7 +426,7 @@
+ 					"@executable_path/Frameworks",
+ 					"@executable_path/../../Frameworks",
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook.PlaySave;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				SKIP_INSTALL = YES;
+@@ -567,7 +567,7 @@
+ 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+ 				CODE_SIGN_ENTITLEMENTS = Playbook/Playbook.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				ENABLE_PREVIEWS = YES;
+ 				GENERATE_INFOPLIST_FILE = YES;
+@@ -583,7 +583,7 @@
  					"$(inherited)",
  					"@executable_path/Frameworks",
-@@ -419,6 +420,7 @@
- 				INFOPLIST_FILE = PlaySave/Info.plist;
- 				INFOPLIST_KEY_CFBundleDisplayName = PlaySave;
- 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-+				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
- 				LD_RUNPATH_SEARCH_PATHS = (
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+@@ -603,7 +603,7 @@
+ 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+ 				CODE_SIGN_ENTITLEMENTS = Playbook/Playbook.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				ENABLE_PREVIEWS = YES;
+ 				GENERATE_INFOPLIST_FILE = YES;
+@@ -619,7 +619,7 @@
  					"$(inherited)",
  					"@executable_path/Frameworks",
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+@@ -637,11 +637,11 @@
+ 			buildSettings = {
+ 				BUNDLE_LOADER = "$(TEST_HOST)";
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookTests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+@@ -659,11 +659,11 @@
+ 			buildSettings = {
+ 				BUNDLE_LOADER = "$(TEST_HOST)";
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookTests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+@@ -680,10 +680,10 @@
+ 			isa = XCBuildConfiguration;
+ 			buildSettings = {
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookUITests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+@@ -700,10 +700,10 @@
+ 			isa = XCBuildConfiguration;
+ 			buildSettings = {
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookUITests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;

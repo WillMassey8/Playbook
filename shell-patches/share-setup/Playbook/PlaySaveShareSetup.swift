@@ -15,6 +15,7 @@
 //
 
 import SwiftUI
+import Combine
 import AVKit
 import UIKit
 import WebKit
@@ -27,8 +28,22 @@ final class ShareSetupCenter: ObservableObject {
     weak var webView: WKWebView?
     private weak var presented: UIViewController?
 
+    #if DEBUG
+    /// Simulator QA only: PB_QA_SHARE_TEXT="…" opens a share sheet with plain text.
+    func qaShareTextIfRequested() {
+        guard let text = ProcessInfo.processInfo.environment["PB_QA_SHARE_TEXT"],
+              let top = PlaySavePresenter.top(from: webView) else { return }
+        top.present(UIActivityViewController(activityItems: [text], applicationActivities: nil), animated: true)
+    }
+    #endif
+
     /// Call on launch and every foreground.
     func checkOnForeground() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["PB_QA_SHARE_TEXT"] != nil {
+            Task { try? await Task.sleep(nanoseconds: 3_000_000_000); qaShareTextIfRequested() }
+        }
+        #endif
         state = ShareSetupState.load()
         injectState()
         guard state.promptPending, state.pinnedAt == nil, presented == nil else { return }

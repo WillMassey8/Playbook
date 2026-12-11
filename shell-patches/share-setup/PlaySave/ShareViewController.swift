@@ -13,6 +13,7 @@
 
 import UIKit
 import SwiftUI
+import Combine
 import Network
 import ImageIO
 import LinkPresentation
@@ -202,8 +203,9 @@ final class ShareSheetModel: ObservableObject {
         }
         phase = .ready
         // Preview: an image the host app attached, else the link's own preview (online only).
-        if let src = await Self.imageSource(from: items) ?? (online ? await Self.linkPreviewSource(found) : nil),
-           let stored = ShareMedia.store(src) {
+        var src = await Self.imageSource(from: items)
+        if src == nil && online { src = await Self.linkPreviewSource(found) }
+        if let src, let stored = ShareMedia.store(src) {
             media = (stored.full, stored.thumb)
             thumbnail = stored.image
         }
@@ -257,7 +259,11 @@ final class ShareSheetModel: ObservableObject {
     }
 
     static func isOnline() async -> Bool {
-        await withCheckedContinuation { cont in
+        #if DEBUG
+        // Simulator QA only: the simulator shares the Mac's network, so force offline with a flag file.
+        if let f = PlaySaveAppGroup.file("qaForceOffline"), FileManager.default.fileExists(atPath: f.path) { return false }
+        #endif
+        return await withCheckedContinuation { cont in
             let monitor = NWPathMonitor()
             var done = false
             let q = DispatchQueue(label: "playsave.share.path")
@@ -406,8 +412,10 @@ struct ShareSheetView: View {
 
     private var card: some View {
         VStack(spacing: 0) {
-            navBar
-            Divider().overlay(Brand.ink.opacity(0.08))
+            if !isResult {
+                navBar
+                Divider().overlay(Brand.ink.opacity(0.08))
+            }
             Group {
                 switch model.phase {
                 case .saved, .limit, .failed: resultView
@@ -425,6 +433,8 @@ struct ShareSheetView: View {
         .padding(.bottom, 10)
         .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
     }
+
+    private var isResult: Bool { [.saved, .limit, .failed].contains(model.phase) }
 
     // Cancel | PlaySave | Save — the compose-sheet bar.
     private var navBar: some View {
@@ -448,7 +458,6 @@ struct ShareSheetView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 52)
-        .opacity(model.phase == .saved || model.phase == .limit ? 0.0 : 1)
     }
 
     private var composeView: some View {

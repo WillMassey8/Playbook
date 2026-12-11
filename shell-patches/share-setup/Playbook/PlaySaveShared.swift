@@ -131,7 +131,7 @@ enum PlaySaveLinks {
         }
         var s = c.string ?? link
         while s.hasSuffix("/") { s.removeLast() }
-        return s.lowercased()
+        return s   // host already lowercased; paths stay case-sensitive (IG/TikTok IDs)
     }
 }
 
