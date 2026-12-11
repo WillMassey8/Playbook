@@ -1192,24 +1192,46 @@ function installGestureUnlock() {
 /** One-shot, self-contained: play() muted so WebKit starts (and keeps) loading, then
  *  pause on the first decoded frame. Independent of React effect lifecycles so a
  *  re-render (or StrictMode's double effect) can never leave a neighbour playing. */
+const primeQueue: Array<() => void> = [];
+let primeBusy = false;
+function primeNext(waited = 0) {
+  if (!primeQueue.length) { primeBusy = false; return; }
+  primeBusy = true;
+  // The clip on screen gets the decoder and the network first.
+  const cur = document.querySelector<HTMLVideoElement>('video[data-pb-want="1"]');
+  if (cur && cur.readyState < 3 && waited < 3000) {
+    window.setTimeout(() => primeNext(waited + 100), 100);
+    return;
+  }
+  primeQueue.shift()!();
+}
+/** One at a time: several decoders starting together stall the main thread. */
 function primeVideo(v: HTMLVideoElement) {
-  if (v.dataset.pbPrimed === "1") return;
-  v.dataset.pbPrimed = "1";
-  let done = false;
-  let cap = 0;
-  const settle = () => {
-    if (done) return;
-    done = true;
-    v.removeEventListener("loadeddata", settle);
-    window.clearTimeout(cap);
-    if (v.dataset.pbWant !== "1" && !v.paused) v.pause();
-  };
-  cap = window.setTimeout(settle, 4000);
-  v.addEventListener("loadeddata", settle);
-  const p = v.play();
-  // Low Power Mode refuses this play(): the shell's __pbKick primes it instead.
-  p?.catch?.(() => { v.dataset.pbPrimed = "0"; settle(); });
-  if (v.readyState >= 2) settle();
+  if (v.dataset.pbPrimed === "1" || v.dataset.pbPrimed === "q") return;
+  v.dataset.pbPrimed = "q";
+  primeQueue.push(() => {
+    if (!v.isConnected) { delete v.dataset.pbPrimed; primeNext(); return; }
+    v.dataset.pbPrimed = "1";
+    let done = false;
+    let cap = 0;
+    const settle = (retry = false) => {
+      if (done) return;
+      done = true;
+      v.removeEventListener("loadeddata", onData);
+      window.clearTimeout(cap);
+      if (v.dataset.pbWant !== "1" && !v.paused) v.pause();
+      if (retry) v.dataset.pbPrimed = "0";
+      primeNext();
+    };
+    const onData = () => settle();
+    cap = window.setTimeout(settle, 4000);
+    v.addEventListener("loadeddata", onData);
+    const p = v.play();
+    // Low Power Mode refuses this play(): the shell's __pbKick primes it instead.
+    p?.catch?.(() => settle(true));
+    if (v.readyState >= 2) settle();
+  });
+  if (!primeBusy) primeNext();
 }
 
 /** Coach-owned uploads and temporary X streams — never stored social files. */
