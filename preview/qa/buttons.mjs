@@ -722,8 +722,12 @@ if (BASE) {
       expect(buys.length === 1 && buys[0].plan === "annual", "purchases: " + JSON.stringify(buys));
       await p.evaluate(() => window.dispatchEvent(new CustomEvent("pb-purchase-result", { detail: { success: true, plan: "annual" } })));
       await p.locator('[data-testid="onboarding"]').waitFor({ state: "detached", timeout: 8000 });
-      await p.waitForTimeout(800);
-      expect(/Pass Plays/.test(await bodyText(p)), "not on the playbook");
+      // PLA-32: "You're in" pop-up, then Let's go → the feed with the first-run tour.
+      await p.getByTestId("welcome-aboard").waitFor({ timeout: 4000 });
+      await p.waitForTimeout(1700);
+      await tap(p, p.getByTestId("welcome-continue"));
+      await p.getByTestId("tour-swipe").waitFor({ timeout: 8000 });
+      expect(await p.locator('button[aria-label="Feed"][aria-current="page"]').count() === 1, "not on the feed");
       const flag = await p.evaluate(() => localStorage.getItem("playbook.onboarding.v2"));
       expect(flag === null, "onboarding flag left behind");
       await shot(p, "onb-home");
@@ -734,12 +738,14 @@ if (BASE) {
   {
     const s = await local({ onboarding: { step: "paywall", name: "Dan", role: "Head coach", sources: ["X"], goals: [], label: "", labelCat: "Quick Game" } });
     const p = s.page;
-    await check("Paywall", "Close (X) → free tier Home", "closing lands on the playbook (free plan)", async () => {
+    await check("Paywall", "Close (X) → free tier Home", "closing lands on the feed with the first-run tour (free plan)", async () => {
       await onb(p, "paywall");
       await tap(p, p.getByTestId("qs-paywall-close"));
       await p.locator('[data-testid="onboarding"]').waitFor({ state: "detached", timeout: 8000 });
-      await p.waitForTimeout(800);
-      expect(/Pass Plays/.test(await bodyText(p)), "not on the playbook");
+      await p.getByTestId("tour-swipe").waitFor({ timeout: 8000 });
+      expect(await p.getByTestId("welcome-aboard").count() === 0, "pop-up without a purchase");
+      await tap(p, p.getByTestId("tour-skip"));
+      await p.waitForTimeout(500);
       await shot(p, "onb-free-home");
     });
     await check("Onboarding", "Returning signed-in coach", "relaunch skips onboarding", async () => {

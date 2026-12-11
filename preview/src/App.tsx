@@ -23,6 +23,9 @@ import {
 } from "./lib/session";
 import LimitPaywallSheet from "./LimitPaywallSheet";
 import ShareSetupGroup from "./ShareSetupGroup";
+import WelcomeAboard from "./firstrun/WelcomeAboard";
+import FirstRunTour from "./firstrun/FirstRunTour";
+import { markTourPending, tourPending } from "./firstrun/flags";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
 import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
@@ -92,7 +95,7 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
     </button>
   );
   return (
-    <div onClick={onClose} style={{ position:"fixed", inset:0, zIndex:400,
+    <div onClick={onClose} data-testid="upgrade-sheet" style={{ position:"fixed", inset:0, zIndex:400,
       background:"rgba(0,0,0,0.55)", display:"flex", flexDirection:"column", justifyContent:"flex-end" }}>
       <div onClick={e => e.stopPropagation()} style={{ background:STEEP.white,
         borderRadius:"24px 24px 0 0", maxHeight:"92vh", overflowY:"auto",
@@ -7306,6 +7309,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     track("onboarding_completed", { plan: how, role: s.role, level: s.level, side: s.side, sources: s.sources.join(","),
       habit: s.habit, goals: s.goals.join(","), named: !!s.name.trim(), labeled_demo: !!s.labelCat || !!s.label.trim() });
     clearQs();
+    markTourPending(); // PLA-32: first-run tour on the feed for a coach who just onboarded
     onFinish({ id: "playbook" });
   };
 
@@ -8904,7 +8908,7 @@ export default function App() {
             ? <QuickStartOnboarding authed={authed}
                 onActivate={() => setObActive(true)}
                 onSampleSaved={addPlay}
-                onFinish={(dest) => { setObActive(false); setNewCoachSignedOut(false); setAuthed(true); setScreen(dest); }} />
+                onFinish={(dest) => { setObActive(false); setNewCoachSignedOut(false); setAuthed(true); setScreen(tourPending() ? { id: "feed" } : dest); }} />
             : !authed
             ? <AuthScreen onDone={() => { setAuthed(true); setScreen({ id:"feed" }); }} />
             : <>
@@ -8952,6 +8956,9 @@ export default function App() {
                   {tabId && !activeIntake && (
                     <TabBar active={tabId} onTab={id => { if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
                   )}
+                  <FirstRunTour
+                    active={screen.id === "feed" && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
+                    onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }} />
                   {deepImportUrl != null && (
                     <ImportLinkSheet
                       initialUrl={deepImportUrl}
@@ -8964,6 +8971,7 @@ export default function App() {
               </>
           }
         </div>
+        <WelcomeAboard onContinue={() => { if (authed) setScreen({ id: "feed" }); }} />
       </PhoneFrame>
       {activeIntake && !showUpgrade && !(showLimit && !effectivePro) && (
         <FilePlaySheet

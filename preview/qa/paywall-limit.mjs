@@ -267,6 +267,11 @@ if (!process.env.PB_ONLY_LIVE) {
     await t.page.evaluate(() => window.dispatchEvent(new CustomEvent("pb-purchase-result", { detail: { success: true, plan: "restore" } })));
     await t.page.waitForTimeout(300);
     expect(!(await paywallShown(t.page)), "limit sheet did not close after a successful Restore");
+    // PLA-32: a paywall Restore gets the "You're in" pop-up; Let's go returns to the feed.
+    await t.page.getByTestId("welcome-aboard").waitFor({ timeout: 3000 });
+    await t.page.waitForTimeout(1600);
+    await t.page.getByTestId("welcome-continue").click();
+    await t.page.getByTestId("welcome-aboard").waitFor({ state: "detached", timeout: 3000 });
     await t.page.evaluate(() => window.dispatchEvent(new CustomEvent("pb-entitlement", { detail: { isPro: true } })));
     await saveViaShareExtension(t.page, U(5));
     expect((await userPlays(t.page)).some(p => p.sourceUrl === U(5)), "save right after Restore was refused");
