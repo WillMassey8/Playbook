@@ -1320,7 +1320,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
     lastEl.current = null;
     if (!old) return;
     gestureVideos.delete(old);
-    try { old.pause(); old.removeAttribute("src"); old.load(); } catch { /* already gone */ }
+    window.setTimeout(() => { if (old.isConnected) return; try { old.pause(); old.removeAttribute("src"); old.load(); } catch { /* already gone */ } }, 0);
     delete old.dataset.pbSrc;
     delete old.dataset.pbPrimed;
   }, [videoRef]);
