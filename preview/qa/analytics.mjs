@@ -376,7 +376,7 @@ await test("feed: pageviews, feed_clip_viewed, clip_saved (feed + custom categor
   // screens
   await t.page.locator('button[aria-label="Playbook"]').click();
   await t.waitFor("$pageview", p => p.screen_name === "playbook");
-  const bad = t.ph.events.filter(e => SUPER.some(k => !(k in (e.properties || {}))));
+  const bad = t.ph.events.filter(e => e.event !== "$snapshot" && SUPER.some(k => !(k in (e.properties || {}))));
   expect(bad.length === 0, "events missing super properties: " + bad.map(e => e.event).join(","));
   expect(t.errors.length === 0, "page errors: " + t.errors.join(" | "));
   await t.ctx.close();

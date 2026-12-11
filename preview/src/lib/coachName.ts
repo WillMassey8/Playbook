@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from "react";
 import { supabase } from "./supabase";
+import { NativeBridge, shellCan } from "./nativeBridge";
 
 const KEY = "playbook.coachName.v1";
 const EVENT = "pb-coach-name";
@@ -38,7 +39,20 @@ export function setCoachName(raw: string): string {
   const n = cleanCoachName(raw);
   try { if (n) localStorage.setItem(KEY, n); else localStorage.removeItem(KEY); } catch { /* private mode */ }
   window.dispatchEvent(new CustomEvent(EVENT));
+  syncCoachNameToShell();
   return n;
+}
+
+/**
+ * Hand the name to the iOS shell so its native screens (share-bar prompt,
+ * share extension) say "Coach {Name}" too. Only shells that advertise the
+ * "shareSetup" capability (1.0.2+) know this message; older shells never get it.
+ */
+export function syncCoachNameToShell(): void {
+  try {
+    if (!NativeBridge.available || !shellCan("shareSetup")) return;
+    NativeBridge.post({ type: "coachName", name: getCoachName() });
+  } catch { /* not bridged */ }
 }
 
 /** Mirror the name to the signed-in account (no-op when signed out). */
@@ -54,9 +68,10 @@ export async function pushCoachNameToAccount(): Promise<void> {
 
 /** New device: pick the name up from the account when this device has none. */
 export function adoptCoachNameFromAccount(meta: Record<string, unknown> | null | undefined): void {
-  if (getCoachName()) return;
+  if (getCoachName()) { syncCoachNameToShell(); return; }
   const n = cleanCoachName(typeof meta?.coach_name === "string" ? meta.coach_name : "");
   if (n) setCoachName(n);
+  else syncCoachNameToShell();
 }
 
 /** { name, label } that re-render when the name changes anywhere. */
