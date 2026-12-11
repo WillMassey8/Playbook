@@ -132,8 +132,16 @@ Deno.serve(async (req) => {
 
     const ownerPref = (await prefsFor([play.user_id]))(play.user_id);
     if (ownerPref.saves) {
+      // "Saved to your Playbook, Coach Will" — name from the account's user_metadata.coach_name
+      // (set by the app); plain "Coach" when the coach skipped it.
+      let coach = "Coach";
+      try {
+        const { data: u } = await admin.auth.admin.getUserById(play.user_id);
+        const n = String(u?.user?.user_metadata?.coach_name ?? "").replace(/^\s*(head\s+)?coach\b[\s.,:;-]*/i, "").trim().slice(0, 24);
+        if (n) coach = `Coach ${n}`;
+      } catch { /* keep the plain greeting */ }
       results.owner = await sendToUsers([play.user_id], {
-        title: "Saved to your Playbook", body: title, data: { play_id: play.id, kind: "saved" },
+        title: `Saved to your Playbook, ${coach}`, body: title, data: { play_id: play.id, kind: "saved" },
       });
     }
 

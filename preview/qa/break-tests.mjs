@@ -203,7 +203,7 @@ await test("share intake overlay goes away after declining the paywall", async (
 
 await test("email sign-in: wrong password says so; rapid taps send one request", async () => {
   const s = await session({ signedIn: false });
-  await s.page.getByText("Sign In", { exact: true }).click(); await s.page.waitForTimeout(500);
+  await s.page.getByText("I already have an account", { exact: true }).click(); await s.page.waitForTimeout(500);
   await s.page.getByText(/sign in with email/i).first().click(); await s.page.waitForTimeout(500);
   await s.page.locator("input").first().fill(QA.split(":")[0]);
   await s.page.locator("input[type=password]").fill("definitely-wrong-1");
@@ -216,23 +216,38 @@ await test("email sign-in: wrong password says so; rapid taps send one request",
   await s.ctx.close();
 });
 
-await test("onboarding: first screen reads 1/7; Get Unlimited sends one purchase", async () => {
+await test("onboarding: progress bar from screen 2; paywall Continue sends one purchase", async () => {
   const s = await session({ signedIn: false });
   const p = s.page;
   await p.getByRole("button", { name: "Get Started" }).click(); await p.waitForTimeout(600);
   const first = await s.body();
-  expect(first.includes("1/7") && !first.includes("1/1"), `first-screen counter wrong: ${first.slice(0, 40)}`);
-  const pick = async t => { await p.getByText(t, { exact: true }).click(); await p.getByRole("button", { name: "Continue" }).click(); await p.waitForTimeout(600); };
-  await pick("I'm a coach"); await pick("High school"); await pick("No — just me");
-  await p.getByText("I know I saved it", { exact: false }).click(); await p.getByRole("button", { name: "Continue" }).click(); await p.waitForTimeout(600);
-  await pick("A few — under 5");
-  await p.getByRole("button", { name: "See your plan" }).waitFor({ timeout: 15000 });
-  await p.getByRole("button", { name: "See your plan" }).click(); await p.waitForTimeout(600);
-  await p.evaluate(() => { const el = [...document.querySelectorAll("[role=button]")].find(e => e.innerText.trim() === "Get Unlimited"); el.click(); setTimeout(() => el.click(), 40); setTimeout(() => el.click(), 80); });
-  await p.waitForTimeout(400);
-  const buys = (await s.fx("bridge")).filter(m => m.type === "purchase");
-  expect(buys.length === 1, `purchase requests: ${buys.length}`);
+  expect(/Keep your plays safe\./.test(first), `screen 2 wrong: ${first.slice(0, 60)}`);
+  expect(!/\d\/\d/.test(first), "old step counter shown");
+  expect(await p.getByRole("progressbar").count() === 1, "no progress bar");
   await s.ctx.close();
+  // Signed in, mid-onboarding at the paywall (as after "Save your first play").
+  const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
+  await ctx.route("**/functions/v1/**", r => r.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
+  await ctx.route("**/rest/v1/**", r => r.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+  await ctx.addInitScript(() => {
+    window.__fx = [];
+    window.webkit = { messageHandlers: { playbook: { postMessage: m => window.__fx.push({ k: "bridge", v: m }) } } };
+    if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1");
+    localStorage.setItem("playbook.onboarding.v2", JSON.stringify({ step: "paywall", role: "Head coach", sources: ["X"], goals: ["Build my playbook"], savedCat: null }));
+    localStorage.setItem("sb-riwjijzjqfdsfocnzria-auth-token", JSON.stringify({ access_token: "qa.local", refresh_token: "qa", token_type: "bearer",
+      expires_in: 86400, expires_at: Math.floor(Date.now() / 1000) + 86400, user: { id: "00000000-0000-0000-0000-0000000000aa", email: "qa@local.test", aud: "authenticated" } }));
+  });
+  const q = await ctx.newPage();
+  await q.goto(BASE);
+  await q.getByTestId("qs-subscribe").waitFor({ timeout: 20000 });
+  const b = (await q.innerText("body")).replace(/\s+/g, " ");
+  expect(/\$49\.99\/year/.test(b) && /Save 81%/.test(b) && /\$4\.99\/week/.test(b), "prices wrong: " + b.slice(0, 160));
+  expect(!/\$0\.96|steal/i.test(b), "forbidden copy");
+  await q.evaluate(() => { const el = document.querySelector('[data-testid="qs-subscribe"]'); el.click(); setTimeout(() => el.click(), 40); setTimeout(() => el.click(), 80); });
+  await q.waitForTimeout(400);
+  const buys = (await q.evaluate(() => window.__fx.filter(x => x.k === "bridge").map(x => x.v))).filter(m => m.type === "purchase");
+  expect(buys.length === 1 && buys[0].plan === "annual", `purchase requests: ${JSON.stringify(buys)}`);
+  await ctx.close();
 });
 
 await test("TikTok clips show the TikTok glyph, not Instagram's", async () => {

@@ -32,7 +32,7 @@ async function signInEmail(page) {
   // Landing or welcome
   const gs = page.getByRole("button", { name: "Get Started" });
   if (await gs.count()) {
-    await page.getByText("Sign In", { exact: true }).click();
+    await page.getByText("I already have an account", { exact: true }).click();
     await page.getByText("Sign in with email", { exact: true }).click();
   } else if (await page.getByText("Welcome back", { exact: false }).count()) {
     await page.getByRole("button", { name: "Sign in with email" }).click();
@@ -41,7 +41,7 @@ async function signInEmail(page) {
   }
   await page.getByPlaceholder("Email address").waitFor({ timeout: 10000 });
   await page.getByPlaceholder("Email address").fill(email);
-  await page.getByPlaceholder("Password (6+ chars)").fill(password);
+  await page.getByPlaceholder(/^Password/).fill(password);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
 }
@@ -72,19 +72,18 @@ async function signedIn() {
 }
 
 // ── First-run / auth ────────────────────────────────────────────────────────
-await test("onboarding first screen is 1/7; back returns to landing", async () => {
+await test("onboarding: Get Started opens 'Keep your plays safe.'; Back returns to Welcome", async () => {
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   const page = await ctx.newPage();
   await page.goto(BASE, { waitUntil: "networkidle", timeout: 30000 });
   await page.getByRole("button", { name: "Get Started" }).click();
   await page.waitForTimeout(500);
   const b = await bodyOf(page);
-  expect(b.includes("1/7") && !b.includes("1/1"), "counter: " + b.slice(0, 80));
-  if (await page.getByText("Back", { exact: true }).count()) {
-    await page.getByText("Back", { exact: true }).click();
-    await page.waitForTimeout(400);
-    expect(await page.getByRole("button", { name: "Get Started" }).count() === 1, "back did not return to landing");
-  }
+  expect(/Keep your plays safe\./.test(b) && /Continue with Apple/.test(b) && /Other options/.test(b), "screen 2: " + b.slice(0, 80));
+  expect(!/\d\/\d/.test(b), "old step counter: " + b.slice(0, 80));
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.waitForTimeout(500);
+  expect(await page.getByRole("button", { name: "Get Started" }).count() === 1, "back did not return to Welcome");
   await ctx.close();
 });
 
@@ -92,9 +91,9 @@ await test("wrong password and empty/huge email inputs", async () => {
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   const page = await ctx.newPage();
   await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
-  await page.getByText("Sign In", { exact: true }).or(page.getByText("Welcome back")).first().waitFor({ timeout: 20000 });
-  if (await page.getByText("Sign In", { exact: true }).count()) {
-    await page.getByText("Sign In", { exact: true }).click();
+  await page.getByText("I already have an account", { exact: true }).or(page.getByText("Welcome back")).first().waitFor({ timeout: 20000 });
+  if (await page.getByText("I already have an account", { exact: true }).count()) {
+    await page.getByText("I already have an account", { exact: true }).click();
   }
   await page.getByText("Sign in with email", { exact: true }).click();
   await page.getByPlaceholder("Email address").waitFor({ timeout: 10000 });
@@ -103,20 +102,20 @@ await test("wrong password and empty/huge email inputs", async () => {
   let b = await bodyOf(page);
   expect(/valid email|at least 6/i.test(b), "empty form accepted: " + b.slice(0, 120));
   await page.getByPlaceholder("Email address").fill("not-an-email");
-  await page.getByPlaceholder("Password (6+ chars)").fill("short");
+  await page.getByPlaceholder(/^Password/).fill("short");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.waitForTimeout(400);
   b = await bodyOf(page);
   expect(/valid email|at least 6/i.test(b), "invalid form accepted");
   await page.getByPlaceholder("Email address").fill("a".repeat(200) + "@x.com");
-  await page.getByPlaceholder("Password (6+ chars)").fill("x".repeat(500));
+  await page.getByPlaceholder(/^Password/).fill("x".repeat(500));
   await page.getByRole("button", { name: "Continue" }).click();
   await page.waitForTimeout(2000);
   b = await bodyOf(page);
   // Should not crash; should not say Account created for a garbage email/password
   expect(!/Account created/i.test(b), "huge input said Account created");
   await page.getByPlaceholder("Email address").fill(email);
-  await page.getByPlaceholder("Password (6+ chars)").fill("WrongPass!nope");
+  await page.getByPlaceholder(/^Password/).fill("WrongPass!nope");
   await page.getByRole("button", { name: "Continue" }).click();
   await page.waitForTimeout(2500);
   b = await bodyOf(page);
@@ -130,7 +129,7 @@ await test("Apple path is offered (native only) and does not crash if missing", 
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.goto(BASE, { waitUntil: "networkidle", timeout: 30000 });
-  await page.getByText("Sign In", { exact: true }).click();
+  await page.getByText("I already have an account", { exact: true }).click();
   await page.waitForTimeout(400);
   const b = await bodyOf(page);
   expect(/Sign in with email|Continue with Apple/i.test(b), "no sign-in options in sheet");
