@@ -1,0 +1,144 @@
+--- /Users/jolietaylor/Desktop/Playbook-backup-before-build19-20261211-1148/Playbook/PlaySaveLaunchSplash.swift	2026-12-11 11:48:06
++++ Playbook/PlaySaveLaunchSplash.swift	2026-12-11 11:54:23
+@@ -27,6 +27,8 @@
+ struct PlaySaveLaunchSplash: View {
+     /// Set to true once the web view's first page load finishes.
+     var isContentReady: Bool
++    /// Called once, the moment the hand-off (iris reveal) starts.
++    var onHandoff: () -> Void = {}
+     /// Called after the splash is fully gone; remove the overlay then.
+     let onComplete: () -> Void
+     /// Hard cap so a slow or offline load never traps the user on the splash.
+@@ -36,6 +38,7 @@
+     @State private var start = Date()
+     @State private var readyAt: Double? = nil
+     @State private var finished = false
++    @State private var handoffFired = false
+     @State private var cache = SplashGeometryCache()
+ 
+     var body: some View {
+@@ -79,10 +82,18 @@
+         guard readyAt != nil else { return }
+         let end = handoffTime + SplashTiming.fade(reduceMotion) + 0.05
+         after(max(0, end - Date().timeIntervalSince(start))) { finish() }
++        after(max(0, handoffTime - Date().timeIntervalSince(start))) { fireHandoff() }
+     }
+ 
++    private func fireHandoff() {
++        guard !handoffFired else { return }
++        handoffFired = true
++        onHandoff()
++    }
++
+     private func finish() {
+         guard !finished else { return }
++        fireHandoff()
+         finished = true
+         onComplete()
+     }
+@@ -123,7 +134,11 @@
+     static let handoff: Double    = 1.50
+     static let haptic: Double     = 1.14
+     static let reducedHandoff: Double = 0.35
+-    static func fade(_ reduced: Bool) -> Double { reduced ? 0.20 : 0.30 }
++    /// Hand-off length: iris reveal 0.34 s (Twitter 0.23 s zoom-through, Google 0.24-0.40 s ease-in-out);
++    /// Reduce Motion: 0.20 s crossfade.
++    static func fade(_ reduced: Bool) -> Double { reduced ? 0.20 : 0.34 }
++    /// Wordmark leaves in 0.10 s as the hole opens (Cal AI: logo gone in 0.067 s while content comes in).
++    static let wordOut: Double = 0.10
+     static func maxHandoffCap(_ maxWait: Double) -> Double { maxWait }
+ }
+ 
+@@ -155,6 +170,15 @@
+     var exact: [[CGPoint]]                                   // exact glyph polygon(s)
+ }
+ 
++extension SplashGeometry {
++    /// Centre of the finished wordmark (the iris opens from here).
++    var wordmarkCenter: CGPoint {
++        var r = CGRect.null
++        for l in letters { r = r.union(SplashRenderer.exactPath(l).boundingRect) }
++        return r.isNull ? center : CGPoint(x: r.midX, y: r.midY)
++    }
++}
++
+ struct SplashGeometry {
+     let size: CGSize
+     let baseline: CGFloat
+@@ -315,43 +339,46 @@
+ 
+     static func draw(_ ctx: inout GraphicsContext, size: CGSize, geo: SplashGeometry, t: Double,
+                      handoffAt: Double, reduceMotion: Bool) {
+-        let alpha = 1 - SplashEase.out3((t - handoffAt) / SplashTiming.fade(reduceMotion))
+-        guard alpha > 0 else { return }
+-        // Fade the splash as ONE layer, so during the hand-off the white wordmark stays
+-        // white (per-shape opacity would let the green show through the letters).
+-        ctx.opacity = alpha
+-        ctx.drawLayer { layer in
+-            drawContent(&layer, size: size, geo: geo, t: t, reduceMotion: reduceMotion)
++        let u = (t - handoffAt) / SplashTiming.fade(reduceMotion)
++        if reduceMotion {
++            let alpha = 1 - SplashEase.out3(u)
++            guard alpha > 0 else { return }
++            ctx.opacity = alpha
++            ctx.drawLayer { layer in
++                drawContent(&layer, size: size, geo: geo, t: t, reduceMotion: true, wordAlpha: 1)
++            }
++            return
+         }
++        guard u < 1 else { return }
++        // Hand-off: the welcome is already underneath; the green opens like an iris from the
++        // wordmark outward (Twitter: app revealed through the logo, 0.23 s) while the wordmark
++        // itself is out within 0.10 s (Cal AI: logo gone in 4 frames as the content fades in).
++        // Ease-in-out so the first frames barely move (Google's 0.10 s anticipation).
++        var layerCtx = ctx
++        var wordAlpha = 1.0
++        if u > 0 {
++            let e = SplashEase.inOut3(u)
++            let c = geo.wordmarkCenter
++            let maxR = hypot(size.width, size.height)
++            let r = maxR * CGFloat(e)
++            layerCtx.clip(to: Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
++                          options: .inverse)
++            wordAlpha = 1 - SplashEase.out3((t - handoffAt) / SplashTiming.wordOut)
++        }
++        layerCtx.drawLayer { layer in
++            drawContent(&layer, size: size, geo: geo, t: t, reduceMotion: false, wordAlpha: wordAlpha)
++        }
+     }
+ 
+     private static func drawContent(_ ctx: inout GraphicsContext, size: CGSize, geo: SplashGeometry,
+-                                    t: Double, reduceMotion: Bool) {
++                                    t: Double, reduceMotion: Bool, wordAlpha: Double) {
+         let rect = CGRect(origin: .zero, size: size)
+ 
+-        // Background: launch colour -> the web landing's turf gradient, yard lines, glow.
+-        let g = reduceMotion ? SplashEase.inOut3(t / 0.25)
+-                             : SplashEase.inOut3((t - SplashTiming.hold) / 0.8)
++        // Background: flat launch green all the way. (Until build 18 this eased into a dark turf
++        // gradient with yard lines that matched the old web landing; the round 4 welcome is chalk, so
++        // that made the hand-off jump. Now the splash is exactly the launch screen until the iris opens.)
+         ctx.fill(Path(rect), with: .color(launchGreen))
+-        var bg = ctx
+-        bg.opacity = g
+-        bg.fill(Path(rect), with: .linearGradient(
+-            Gradient(stops: [
+-                .init(color: Color(red: 0x1A / 255, green: 0x73 / 255, blue: 0x38 / 255), location: 0),
+-                .init(color: Color(red: 0x13 / 255, green: 0x4D / 255, blue: 0x2A / 255), location: 0.45),
+-                .init(color: Color(red: 0x0B / 255, green: 0x24 / 255, blue: 0x14 / 255), location: 1),
+-            ]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+-        var y: CGFloat = 87
+-        while y < size.height {
+-            bg.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 2)), with: .color(.white.opacity(0.07)))
+-            y += 89
+-        }
+-        let glowC = CGPoint(x: size.width / 2, y: 70)
+-        bg.fill(Path(ellipseIn: CGRect(x: glowC.x - 150, y: glowC.y - 150, width: 300, height: 300)),
+-                with: .radialGradient(Gradient(stops: [
+-                    .init(color: orange.opacity(0.28 * 0.8), location: 0),
+-                    .init(color: orange.opacity(0), location: 0.7),
+-                ]), center: glowC, startRadius: 0, endRadius: 150 * sqrt(2)))
++        ctx.opacity = wordAlpha
+ 
+         if reduceMotion {
+             var w = ctx

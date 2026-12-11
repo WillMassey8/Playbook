@@ -80,7 +80,11 @@ for (const [label, shell] of SHELLS) {
     await at("compare"); await pg.getByTestId("qs-continue").click();
     await at("thanks"); await pg.getByTestId("qs-continue").click();
     await at("results"); await pg.getByTestId("qs-continue").click();
-    await at("label"); await pg.getByTestId("qs-continue").click();
+    await at("label");   // build 19: the real save sheet (category -> subcategory) opens by itself
+    await pg.getByTestId("picker").waitFor({ timeout: 8000 });
+    await pg.locator('[data-testid="picker-row"][aria-label$="Open"]').first().click(); await pg.waitForTimeout(600);
+    await pg.locator('[data-testid="picker-row"]:not([aria-label$="Open"])').nth(1).click();
+    await at("celebrate");   // auto-advances to signin
     await at("signin");
     await pg.getByTestId("qs-agree").check();
     await pg.getByTestId("qs-apple").click();

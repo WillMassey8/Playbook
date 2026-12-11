@@ -1,0 +1,157 @@
+--- /Users/jolietaylor/Desktop/Playbook-backup-before-build19-20261211-1148/Playbook/ContentView.swift	2026-12-11 11:48:06
++++ Playbook/ContentView.swift	2026-12-11 12:59:55
+@@ -19,6 +19,7 @@
+     @StateObject private var shell = PlaySaveShellState.shared
+     @State private var webReady = false
+     @State private var showSplash = true
++    @State private var handoffStarted = false
+ 
+     var body: some View {
+         ZStack {
+@@ -27,26 +28,41 @@
+             shell.pageColor.ignoresSafeArea()
+             WebView(url: Self.webAppURL,
+                     store: store, shareInbox: shareInbox,
+-                    onFirstLoad: { webReady = true })
++                    // didFinish only means "page loaded"; the web posts {type:"webReady"} once its
++                    // first screen has painted. The timer is the fallback for a page that never does.
++                    onFirstLoad: {
++                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { webReady = true }
++                    },
++                    onWebReady: { webReady = true })
+                 // Full-bleed. The web app handles safe areas itself via CSS
+                 // env(safe-area-inset-*) (its <meta> uses viewport-fit=cover), so we
+                 // let it draw edge to edge rather than letterboxing it natively.
+-                .ignoresSafeArea()
++                // The keyboard region is NOT ignored (build 19): the web view shrinks above the keyboard, so a pinned
++                // Continue button rides on top of it and WebKit never has to scroll/zoom the page to reveal a field.
++                .ignoresSafeArea(.container)
+             if shell.loadFailed {
+                 PlaySaveOfflineView { shell.retry() }
+                     .transition(.opacity)
+                     .zIndex(0.5)
+             }
+             if showSplash {
+-                PlaySaveLaunchSplash(isContentReady: webReady) { showSplash = false }
++                PlaySaveLaunchSplash(isContentReady: webReady, onHandoff: {
++                    // The iris starts opening: flip the status bar for the chalk page and let the web
++                    // fade its welcome content in (hidden until now, see preview/src/lib/splash.ts).
++                    handoffStarted = true
++                    PlaySaveShellState.shared.webView?.evaluateJavaScript(
++                        "window.__pbSplashRelease && window.__pbSplashRelease();", completionHandler: nil)
++                }) { showSplash = false }
+                     .transition(.opacity)
+                     .zIndex(1)
+             }
+         }
+         .animation(.easeInOut(duration: 0.2), value: shell.loadFailed)
++        // Offline / failed first load: never hold the splash for a page that is not coming.
++        .onChange(of: shell.loadFailed) { failed in if failed { webReady = true } }
+         // Status-bar text follows the screen the web app is showing
+         // (white over the black feed / clip player, dark over the chalk page).
+-        .preferredColorScheme(showSplash || shell.lightStatusBar ? .dark : .light)
++        .preferredColorScheme((showSplash && !handoffStarted) || shell.lightStatusBar ? .dark : .light)
+     }
+ }
+ 
+@@ -55,8 +71,9 @@
+     let store: StoreManager
+     let shareInbox: ShareInbox
+     var onFirstLoad: () -> Void = {}
++    var onWebReady: () -> Void = {}
+ 
+-    func makeCoordinator() -> Coordinator { Coordinator(store: store, onFirstLoad: onFirstLoad) }
++    func makeCoordinator() -> Coordinator { Coordinator(store: store, onFirstLoad: onFirstLoad, onWebReady: onWebReady) }
+ 
+     func makeUIView(context: Context) -> WKWebView {
+         let config = WKWebViewConfiguration()
+@@ -125,6 +142,7 @@
+                              ASAuthorizationControllerPresentationContextProviding {
+         let store: StoreManager
+         let onFirstLoad: () -> Void
++        let onWebReady: () -> Void
+         weak var webView: WKWebView?
+         private var currentCategorizedJSON = "[]"
+         private var injectedCategorizedJSON = ""
+@@ -132,9 +150,10 @@
+         private var didSignalFirstLoad = false
+         private var pendingDeepLink: URL?
+ 
+-        init(store: StoreManager, onFirstLoad: @escaping () -> Void) {
++        init(store: StoreManager, onFirstLoad: @escaping () -> Void, onWebReady: @escaping () -> Void) {
+             self.store = store
+             self.onFirstLoad = onFirstLoad
++            self.onWebReady = onWebReady
+         }
+ 
+         // Re-inject entitlement + categorized clips once the page has (re)loaded.
+@@ -177,17 +196,39 @@
+             webView.reload()
+         }
+ 
+-        // MARK: keyboard — never leave the page shifted up after the keyboard closes
++        // MARK: keyboard — never leave the page shifted up after the keyboard closes, and never shift it while a
++        // field that stays visible above the keyboard is focused (the web posts inputFocus with the field's bottom edge).
+         private var keyboardObserver: NSObjectProtocol?
++        private var keyboardShowObserver: NSObjectProtocol?
++        private var offsetObserver: NSKeyValueObservation?
++        private var keyboardHeight: CGFloat = 0
++        private var lockPage = false
+         func observeKeyboard() {
+             guard keyboardObserver == nil else { return }
+             keyboardObserver = NotificationCenter.default.addObserver(
+                 forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                 Task { @MainActor in
+                     guard let sv = self?.webView?.scrollView else { return }
++                    self?.keyboardHeight = 0
+                     if sv.contentOffset != .zero { sv.setContentOffset(.zero, animated: true) }
+                 }
+             }
++            keyboardShowObserver = NotificationCenter.default.addObserver(
++                forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] n in
++                if let f = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue { self?.keyboardHeight = f.height }
++            }
++            offsetObserver = webView?.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
++                guard let self, self.lockPage, sv.contentOffset != .zero else { return }
++                sv.setContentOffset(.zero, animated: false)
++            }
++        }
++        /// bottom = focused field's bottom edge in CSS px (== points); nil = blurred.
++        func setInputFocus(bottom: Double?) {
++            guard let wv = webView, let bottom else { lockPage = false; return }
++            let full = wv.window?.bounds.height ?? wv.bounds.height
++            let kb = keyboardHeight > 0 ? keyboardHeight : full * 0.42
++            lockPage = CGFloat(bottom) <= full - kb - 12
++            if lockPage, wv.scrollView.contentOffset != .zero { wv.scrollView.setContentOffset(.zero, animated: false) }
+         }
+ 
+         private func signalFirstLoad() {
+@@ -341,6 +382,10 @@
+                 }
+             case "haptic":
+                 PlaySaveHaptics.play(body["style"] as? String ?? "selection")
++            case "inputFocus":
++                setInputFocus(bottom: body["bottom"] as? Double)
++            case "inputBlur":
++                setInputFocus(bottom: nil)
+             case "share":
+                 if let s = body["url"] as? String, let url = URL(string: s) {
+                     PlaySavePresenter.share(url: url, title: body["title"] as? String, from: webView) { done in
+@@ -381,8 +426,17 @@
+                 case "pinned": center.markPinned()
+                 default: center.injectState()
+                 }
++            case "webReady":
++                // The web's first real screen (welcome or app) has painted: the splash may hand off.
++                onWebReady()
+             case "coachName":
+                 ShareSetupCenter.shared.setCoachName(body["name"] as? String, allowClear: true)
++            case "accountCleared":
++                // Sign Out / Delete Account finished (PLA-30): drop the old coach's queued shares,
++                // previews, saved-link history and free-limit state.
++                PlaySaveAccountReset.run()
++                injectedCategorizedJSON = ""
++                currentCategorizedJSON = "[]"
+             case "persistSession":
+                 let session = body["session"] as? String
+                 let hasSignedIn = body["hasSignedIn"] as? Bool ?? false

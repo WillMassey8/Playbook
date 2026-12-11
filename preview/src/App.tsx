@@ -7334,6 +7334,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
 
   // Returning coach (Pro or already has plays) → straight to the app.
   const afterSignIn = async () => {
+    haptic("success"); // signed in / account created: a confirmation tick on the "Save your progress" screen
     setEmail(null); setSheet(false);
     if (haveAccount) { clearQs(); onFinish({ id: "feed" }); return; }
     // "Returning" = this ACCOUNT already has saved plays. The device's StoreKit

@@ -1,0 +1,77 @@
+--- /Users/jolietaylor/Desktop/Playbook-backup-before-build19-20261211-1148/Playbook/PlaySaveNativeFeel.swift	2026-12-11 11:48:06
++++ Playbook/PlaySaveNativeFeel.swift	2026-12-11 12:17:25
+@@ -1,4 +1,5 @@
+ import SwiftUI
++import os
+ import Combine
+ import UIKit
+ import WebKit
+@@ -49,22 +50,61 @@
+ }
+ 
+ enum PlaySaveHaptics {
++    // Retained generators, prepared ahead of the tap (a throw-away generator created at tap time is the classic
++    // "no haptic" bug: the Taptic Engine is not spun up yet and the tick is dropped).
++    private static let selection = UISelectionFeedbackGenerator()
++    private static let soft = UIImpactFeedbackGenerator(style: .soft)
++    private static let light = UIImpactFeedbackGenerator(style: .light)
++    private static let medium = UIImpactFeedbackGenerator(style: .medium)
++    private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
++    private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
++    private static let notify = UINotificationFeedbackGenerator()
++    private static let log = Logger(subsystem: "com.wymas.Playbook", category: "haptic")
++    /// Count of haptics actually fired (diagnostics / simulator QA read it from the unified log).
++    private(set) static var fired = 0
++
++    static func prepareAll() {
++        selection.prepare(); light.prepare(); medium.prepare(); rigid.prepare(); notify.prepare()
++    }
++
+     static func play(_ style: String) {
++        // UIKit feedback generators must be driven from the main thread.
++        if !Thread.isMainThread { DispatchQueue.main.async { play(style) }; return }
++        if style == "prepare" { prepareAll(); return }
++        fired += 1
++        log.notice("haptic \(style, privacy: .public) #\(fired)")
+         switch style {
+-        case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+-        case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
+-        case "error":   UINotificationFeedbackGenerator().notificationOccurred(.error)
+-        case "light":   UIImpactFeedbackGenerator(style: .light).impactOccurred()
+-        case "medium":  UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+-        default:        UISelectionFeedbackGenerator().selectionChanged()
++        case "success":   notify.notificationOccurred(.success); notify.prepare()
++        case "warning":   notify.notificationOccurred(.warning); notify.prepare()
++        case "error":     notify.notificationOccurred(.error); notify.prepare()
++        case "soft":      soft.impactOccurred(); soft.prepare()
++        case "light":     light.impactOccurred(); light.prepare()
++        case "medium":    medium.impactOccurred(); medium.prepare()
++        case "rigid":     rigid.impactOccurred(); rigid.prepare()
++        case "heavy":     heavy.impactOccurred(); heavy.prepare()
++        case "celebrate": celebrate()
++        default:          selection.selectionChanged(); selection.prepare()
+         }
+     }
++
++    /// "Thank you, Coach": a hit as the confetti leaves, a fading run of taps while it falls, then the success tick.
++    private static func celebrate() {
++        rigid.impactOccurred(intensity: 1.0)
++        let steps: [(Double, () -> Void)] = [
++            (0.09, { medium.impactOccurred(intensity: 0.85) }),
++            (0.18, { light.impactOccurred(intensity: 0.75) }),
++            (0.28, { light.impactOccurred(intensity: 0.55) }),
++            (0.38, { soft.impactOccurred(intensity: 0.5) }),
++            (0.50, { notify.notificationOccurred(.success) }),
++        ]
++        for (t, f) in steps { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
++    }
+ }
+ 
+ /// Injected at document start so the web app knows which native features this
+ /// build has (older builds have no __pbShell and the web keeps its fallbacks).
+ enum PlaySaveShellInfo {
+-    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv", "textSize", "autoplayKick", "shareSetup"]
++    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv", "textSize", "autoplayKick", "shareSetup", "splashHandoff", "haptics2", "pageLock"]
+ 
+     /// Where this binary is running, so the web app's analytics can flag internal
+     /// traffic (is_internal / environment=test) without guessing (PR #25):
