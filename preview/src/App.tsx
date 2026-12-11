@@ -22,6 +22,7 @@ import {
   rehydrateAuthStorageFromBackup,
 } from "./lib/session";
 import LimitPaywallSheet from "./LimitPaywallSheet";
+import ShareSetupGroup from "./ShareSetupGroup";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
 import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
@@ -5165,6 +5166,8 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
           </SettingsGroup>
 
           {/* ── Library ───────────────────────────────────────────────────── */}
+          <ShareSetupGroup Group={SettingsGroup} Row={SettingsRow} onHowItWorks={onHowItWorks} />
+
           <SettingsGroup label="Library">
             <SettingsRow onPress={onHowItWorks}
               iconBg="rgba(92,156,255,0.18)" label="How to save clips"
@@ -8435,9 +8438,12 @@ export default function App() {
       if (!sess.session) return;
       const done: string[] = [];
       const fresh: UserPlayItem[] = [];
-      for (const it of items as PendingShareItem[]) {
-        if (!it || typeof it.url !== "string" || ingestedShares.current.has(it.url)) continue;
-        ingestedShares.current.add(it.url);
+      for (const raw of items as PendingShareItem[]) {
+        if (!raw || typeof raw.url !== "string" || ingestedShares.current.has(raw.url)) continue;
+        ingestedShares.current.add(raw.url);
+        // Share extension tag (PLA-29) → that folder (created if new).
+        const tagCat = !raw.categoryId && typeof raw.tag === "string" && raw.tag.trim() ? createCategory(raw.tag, null) : null;
+        const it: PendingShareItem = tagCat ? { ...raw, categoryId: tagCat.id, categoryName: tagCat.name } : raw;
         const categorized = typeof it.categoryId === "string" && it.categoryId && it.categoryId !== "inbox";
         // Save to the coach's account right away (shows in shared feed);
         // categorization below updates the same row.

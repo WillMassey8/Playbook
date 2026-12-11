@@ -20,6 +20,9 @@
  *   { type: "pushStatus" }        → native replies with pb-push-status (+ pb-push-token if registered)
  *   { type: "requestPush" }       → shows the iOS permission prompt, then pb-push-status
  *   { type: "openSettings" }      → opens PlaySave in iOS Settings (to re-enable notifications)
+ *   { type: "shareSetup", action: "open" | "pinned" | "state", firstName? }  (1.0.2+, cap "shareSetup")
+ *     Share-bar setup: "open" shows the native "Pin PlaySave" prompt; native replies with
+ *     window.__pbShareSetup + CustomEvent "pb-share-setup" { pinned, firstShare, shareCount }.
  *   { type: "freeLimit", blocked, used, limit }  (build 12+, cap "freeLimit")
  *     Free limit state (5 saves or shares) for the Share Extension: when blocked it
  *     shows "open PlaySave to upgrade" and still queues the clip for later.
@@ -50,6 +53,12 @@ export type PendingShareItem = {
   url: string;
   categoryId?: string;
   categoryName?: string;
+  /** Optional tag typed in the share extension (1.0.2+) → saved into that folder. */
+  tag?: string;
+  /** App Group file names of a preview image (1.0.2+); native-only, ignored here. */
+  thumb?: string;
+  image?: string;
+  sharedAt?: string;
 };
 
 export type AppleSessionDetail =

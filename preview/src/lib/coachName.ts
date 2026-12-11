@@ -70,3 +70,19 @@ export function useCoachName(): { name: string; label: string } {
   }, []);
   return { name, label: coachLabel(name) };
 }
+
+/**
+ * First name for the native "Coach {first name}" screens (share-bar prompt,
+ * share extension). Prefers the name given in onboarding (device, then
+ * user_metadata.coach_name), then falls back to sign-in profile names.
+ */
+export function coachFirstName(meta: Record<string, unknown> | undefined | null): string | null {
+  const own = getCoachName() || cleanCoachName(typeof meta?.coach_name === "string" ? meta.coach_name : "");
+  if (own) return own.split(/\s+/)[0] || null;
+  if (!meta) return null;
+  const pick = [meta.first_name, meta.given_name, meta.full_name, meta.name]
+    .find((v): v is string => typeof v === "string" && v.trim().length > 0);
+  if (!pick) return null;
+  const first = cleanCoachName(pick).split(/\s+/)[0];
+  return first ? first : null;
+}

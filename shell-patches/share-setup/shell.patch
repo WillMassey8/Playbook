@@ -1,0 +1,1937 @@
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/PlaySave/PlaySave.entitlements mac-new/PlaySave/PlaySave.entitlements
+--- mac-base/PlaySave/PlaySave.entitlements	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/PlaySave/PlaySave.entitlements	2026-12-10 18:31:32.468042100 -0600
+@@ -6,5 +6,9 @@
+ 	<array>
+ 		<string>group.com.wymas.Playbook</string>
+ 	</array>
++	<key>keychain-access-groups</key>
++	<array>
++		<string>$(AppIdentifierPrefix)com.wymas.Playbook.shared</string>
++	</array>
+ </dict>
+ </plist>
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/PlaySave/PlaySaveShared.swift mac-new/PlaySave/PlaySaveShared.swift
+--- mac-base/PlaySave/PlaySaveShared.swift	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/PlaySave/PlaySaveShared.swift	2026-12-10 18:47:37.436197329 -0600
+@@ -0,0 +1,206 @@
++//
++//  PlaySaveShared.swift
++//  Shared by the Playbook app and the PlaySave share extension (PLA-29).
++//  The same file lives in Playbook/ and PlaySave/ (each target has its own
++//  synchronized folder); keep the two copies identical.
++//
++//  App Group (group.com.wymas.Playbook) files:
++//    pendingCategorized.json  queue of shared clips the web app ingests (existing)
++//    freeLimit.json           free-tier state written by the app (existing)
++//    shareSetup.json          share-bar setup progress (new)
++//    savedHistory.json        links already saved from this phone, for duplicates (new)
++//    ShareMedia/              preview images (full + thumbnail files) (new)
++//  Shared keychain (QDC2GGJ44D.com.wymas.Playbook.shared): sign-in session mirror.
++//
++
++import Foundation
++import Security
++
++enum PlaySaveAppGroup {
++    static let id = "group.com.wymas.Playbook"
++
++    static var container: URL? {
++        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id)
++    }
++
++    static func file(_ name: String) -> URL? { container?.appendingPathComponent(name) }
++
++    static var mediaDir: URL? {
++        guard let dir = container?.appendingPathComponent("ShareMedia", isDirectory: true) else { return nil }
++        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++        return dir
++    }
++
++    /// Coordinated read/modify/write so the app and the extension never clobber each other.
++    static func update(_ name: String, _ body: (inout Data?) -> Void) {
++        guard let url = file(name) else { return }
++        var coordError: NSError?
++        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: &coordError) { u in
++            var data = try? Data(contentsOf: u)
++            body(&data)
++            if let data { try? data.write(to: u, options: .atomic) }
++        }
++    }
++
++    static func read(_ name: String) -> Data? {
++        guard let url = file(name) else { return nil }
++        var out: Data?
++        var coordError: NSError?
++        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordError) { u in
++            out = try? Data(contentsOf: u)
++        }
++        return out
++    }
++}
++
++/// Share-bar setup progress. Written by the extension (first share) and the app
++/// (prompt shown, coach confirmed the pin, coach first name).
++struct ShareSetupState: Codable, Equatable {
++    var firstShareAt: Date?
++    var firstShareHost: String?
++    var shareCount: Int = 0
++    /// Set by the extension on the first share from a social app; the app shows
++    /// the "Pin PlaySave" prompt on its next foreground and clears it.
++    var promptPending: Bool = false
++    var promptShownAt: Date?
++    /// The coach told us PlaySave is pinned ("I did it"). Apple gives apps no way
++    /// to read share-sheet Favorites, so this is the only reliable signal.
++    var pinnedAt: Date?
++    var coachFirstName: String?
++
++    private static let fileName = "shareSetup.json"
++
++    static func load() -> ShareSetupState {
++        guard let data = PlaySaveAppGroup.read(fileName),
++              let s = try? JSONDecoder().decode(ShareSetupState.self, from: data) else { return ShareSetupState() }
++        return s
++    }
++
++    @discardableResult
++    static func mutate(_ change: (inout ShareSetupState) -> Void) -> ShareSetupState {
++        var result = ShareSetupState()
++        PlaySaveAppGroup.update(fileName) { data in
++            var s = data.flatMap { try? JSONDecoder().decode(ShareSetupState.self, from: $0) } ?? ShareSetupState()
++            change(&s)
++            result = s
++            data = try? JSONEncoder().encode(s)
++        }
++        return result
++    }
++
++    var coachTitle: String { PlaySaveCoach.title(coachFirstName) }
++}
++
++enum PlaySaveCoach {
++    /// "Coach Will"; strips a leading "coach"; falls back to "Coach".
++    static func title(_ raw: String?) -> String {
++        var n = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        if n.lowercased().hasPrefix("coach ") { n = String(n.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
++        else if n.lowercased() == "coach" { n = "" }
++        let first = n.split(separator: " ").first.map(String.init) ?? ""
++        return first.isEmpty ? "Coach" : "Coach \(first.prefix(1).uppercased())\(first.dropFirst())"
++    }
++}
++
++enum PlaySaveLinks {
++    /// Hosts we treat as "social apps" for the first-share prompt.
++    static let socialHosts = ["instagram.com", "tiktok.com", "facebook.com", "fb.watch", "x.com",
++                              "twitter.com", "youtube.com", "youtu.be", "threads.net", "snapchat.com", "hudl.com"]
++
++    static func host(_ link: String) -> String? {
++        guard var h = URL(string: link)?.host?.lowercased() else { return nil }
++        for p in ["www.", "m.", "mobile.", "vm.", "vt."] where h.hasPrefix(p) { h.removeFirst(p.count) }
++        return h
++    }
++
++    static func isSocial(_ link: String) -> Bool {
++        guard let h = host(link) else { return false }
++        return socialHosts.contains { h == $0 || h.hasSuffix("." + $0) }
++    }
++
++    /// Same post shared twice → same key (drops tracking query/fragment, www., trailing /).
++    /// YouTube keeps ?v=.
++    static func key(_ link: String) -> String {
++        guard var c = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)) else { return link }
++        let h = host(link) ?? (c.host ?? "")
++        c.scheme = "https"; c.host = h; c.fragment = nil; c.user = nil; c.password = nil; c.port = nil
++        if h.hasSuffix("youtube.com"), let v = c.queryItems?.first(where: { $0.name == "v" }) {
++            c.queryItems = [v]
++        } else {
++            c.query = nil
++        }
++        var s = c.string ?? link
++        while s.hasSuffix("/") { s.removeLast() }
++        return s   // host already lowercased; paths stay case-sensitive (IG/TikTok IDs)
++    }
++}
++
++/// Links already saved from this phone (extension saves + clips the app ingested).
++enum PlaySaveSavedHistory {
++    private static let fileName = "savedHistory.json"
++    private static let cap = 1000
++
++    static func contains(_ link: String) -> Bool {
++        let k = PlaySaveLinks.key(link)
++        guard let data = PlaySaveAppGroup.read(fileName),
++              let arr = try? JSONDecoder().decode([String].self, from: data) else { return false }
++        return arr.contains(k)
++    }
++
++    static func add(_ links: [String]) {
++        PlaySaveAppGroup.update(fileName) { data in
++            var arr = data.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
++            for l in links {
++                let k = PlaySaveLinks.key(l)
++                if !arr.contains(k) { arr.append(k) }
++            }
++            if arr.count > cap { arr.removeFirst(arr.count - cap) }
++            data = try? JSONEncoder().encode(arr)
++        }
++    }
++}
++
++/// Shared keychain group so the extension can tell whether the coach is signed in.
++/// Only the app writes the session; the extension only checks it exists (it never
++/// refreshes tokens, which would rotate the refresh token out from under the web app).
++enum PlaySaveSharedKeychain {
++    static let accessGroup = "QDC2GGJ44D.com.wymas.Playbook.shared"
++    static let service = "com.wymas.Playbook.supabase-session"
++    static let sessionAccount = "supabase-session-json"
++
++    static func set(account: String, value: String?) {
++        let query: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: service,
++            kSecAttrAccount as String: account,
++            kSecAttrAccessGroup as String: accessGroup,
++        ]
++        SecItemDelete(query as CFDictionary)
++        guard let value, !value.isEmpty else { return }
++        var add = query
++        add[kSecValueData as String] = Data(value.utf8)
++        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
++        SecItemAdd(add as CFDictionary, nil)
++    }
++
++    static func get(account: String) -> String? {
++        let query: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: service,
++            kSecAttrAccount as String: account,
++            kSecAttrAccessGroup as String: accessGroup,
++            kSecReturnData as String: true,
++            kSecMatchLimit as String: kSecMatchLimitOne,
++        ]
++        var out: AnyObject?
++        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
++              let data = out as? Data else { return nil }
++        return String(data: data, encoding: .utf8)
++    }
++
++    /// nil = unknown (an older app build never mirrored the session here).
++    static func isSignedIn() -> Bool? {
++        if let s = get(account: sessionAccount), !s.isEmpty { return true }
++        return get(account: "mirrored") == "1" ? false : nil
++    }
++}
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/PlaySave/ShareViewController.swift mac-new/PlaySave/ShareViewController.swift
+--- mac-base/PlaySave/ShareViewController.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/PlaySave/ShareViewController.swift	2026-12-10 18:53:35.438772247 -0600
+@@ -1,23 +1,26 @@
+ //
+ //  ShareViewController.swift
+-//  PlaySave
++//  PlaySave (share extension)
+ //
+-//  Frictionless save with clear feedback: grab the shared URL, stash it in the
+-//  App Group, show "Saved to PlaySave ✓" (or an error) briefly, then dismiss.
+-//  No category questions — the app handles categorization later.
++//  PLA-29: small compose-style sheet modelled on Apple's own share template
++//  (SLComposeServiceViewController: small card, Cancel / Post in a navigation
++//  bar, preview of the shared item): preview at the top, optional tag, Cancel
++//  and Save in the bar. Save queues the clip in the App Group (the app ingests
++//  it into the coach's account), shows a short "Saved" and closes.
++//
++//  States: signed out, offline, unsupported, duplicate, free limit reached.
+ //
+ 
+ import UIKit
+ import SwiftUI
++import Combine
++import Network
++import ImageIO
++import LinkPresentation
+ import UniformTypeIdentifiers
+ 
+ class ShareViewController: UIViewController {
+ 
+-    private static let appGroupID = "group.com.wymas.Playbook"
+-
+-    // The system presents share extensions as a white page sheet by default
+-    // (the "big white screen"), which then resizes when content loads (the
+-    // glitch). Present over full screen so only our own card is visible.
+     required init?(coder: NSCoder) {
+         super.init(coder: coder)
+         configurePresentation()
+@@ -28,30 +31,26 @@
+         configurePresentation()
+     }
+ 
++    // Over full screen + our own card: no big white page sheet that resizes.
+     private func configurePresentation() {
+         modalPresentationStyle = .overFullScreen
+         modalTransitionStyle = .crossDissolve
+         isModalInPresentation = true
+     }
+ 
++    private lazy var model = ShareSheetModel(context: extensionContext)
++
+     override func viewDidLoad() {
+         super.viewDidLoad()
+         view.backgroundColor = .clear
+         view.isOpaque = false
+-
+-        let root = ShareStatusView(
+-            extract: { await Self.extractURL(from: self.extensionContext) },
+-            save: { url in Self.save(url: url) },
+-            limitBlocked: { Self.freeLimitBlocked() },
+-            done: { [weak self] in
+-                self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
+-            },
+-            openApp: { [weak self] url in self?.openMainApp(sharedURL: url) }
+-        )
+-        let host = UIHostingController(rootView: root)
++        model.close = { [weak self] in
++            self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
++        }
++        model.openApp = { [weak self] link in self?.openMainApp(sharedURL: link) }
++        let host = UIHostingController(rootView: ShareSheetView(model: model))
+         host.view.backgroundColor = .clear
+         host.view.isOpaque = false
+-        if #available(iOS 16.4, *) { host.safeAreaRegions = .container }
+         addChild(host)
+         host.view.frame = view.bounds
+         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+@@ -59,7 +58,7 @@
+         host.didMove(toParent: self)
+     }
+ 
+-    // MARK: Open the main app (categorize sheet for the pending clip)
++    // MARK: Open the main app (playsave://import?url=…)
+ 
+     private func openMainApp(sharedURL: String?) {
+         var comps = URLComponents()
+@@ -67,89 +66,237 @@
+         comps.host = "import"
+         if let sharedURL { comps.queryItems = [URLQueryItem(name: "url", value: sharedURL)] }
+         guard let deepLink = comps.url else { return }
+-
+-        // Extensions can't call UIApplication.shared directly; walk the
+-        // responder chain to reach the UIApplication instance.
++        // Extensions can't call UIApplication.shared; walk the responder chain.
+         var responder: UIResponder? = self
+         while let r = responder {
+             if let app = r as? UIApplication {
+-                app.open(deepLink, options: [:]) { [weak self] ok in
++                app.open(deepLink, options: [:]) { [weak self] _ in
+                     self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
+                 }
+                 return
+             }
+             responder = r.next
+         }
+-        extensionContext?.open(deepLink) { [weak self] ok in
++        extensionContext?.open(deepLink) { [weak self] _ in
+             self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
+         }
+     }
++}
+ 
+-    // MARK: Save to App Group inbox (de-duplicated). Returns success.
++// MARK: - Queue (App Group)
+ 
+-    @discardableResult
+-    static func save(url: String) -> Bool {
+-        guard !url.isEmpty, let fileURL = sharedFileURL() else { return false }
+-        var arr: [[String: String]] = []
+-        if let data = try? Data(contentsOf: fileURL),
+-           let existing = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] {
+-            arr = existing
+-        }
+-        if !arr.contains(where: { $0["url"] == url }) {
+-            arr.append(["url": url])
+-        }
+-        guard let data = try? JSONSerialization.data(withJSONObject: arr) else { return false }
+-        do {
+-            try data.write(to: fileURL, options: .atomic)
+-            return true
+-        } catch {
+-            return false
+-        }
++enum ShareQueue {
++    static let fileName = "pendingCategorized.json"
++
++    static func pending() -> [[String: String]] {
++        guard let data = PlaySaveAppGroup.read(fileName),
++              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] else { return [] }
++        return arr
+     }
+ 
+-    static func sharedFileURL() -> URL? {
+-        FileManager.default
+-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+-            .appendingPathComponent("pendingCategorized.json")
++    static func contains(_ link: String) -> Bool {
++        let k = PlaySaveLinks.key(link)
++        return pending().contains { PlaySaveLinks.key($0["url"] ?? "") == k }
+     }
+ 
+-    // MARK: Free limit (5 saves or shares) — written by the app (build 12+)
++    @discardableResult
++    static func add(_ item: [String: String]) -> Bool {
++        guard let link = item["url"], !link.isEmpty, PlaySaveAppGroup.container != nil else { return false }
++        var ok = false
++        PlaySaveAppGroup.update(fileName) { data in
++            var arr = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[String: String]] } ?? []
++            if !arr.contains(where: { $0["url"] == link }) { arr.append(item) }
++            if let out = try? JSONSerialization.data(withJSONObject: arr) { data = out; ok = true }
++        }
++        return ok
++    }
+ 
+-    /// True when the signed-in coach has used the free saves/shares and isn't
+-    /// subscribed. The clip is still queued so it lands after they upgrade.
++    /// Free limit (5 saves or shares), mirrored by the app into freeLimit.json.
+     static func freeLimitBlocked() -> Bool {
+-        guard let url = FileManager.default
+-                .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+-                .appendingPathComponent("freeLimit.json"),
+-              let data = try? Data(contentsOf: url),
++        guard let data = PlaySaveAppGroup.read("freeLimit.json"),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+         return obj["blocked"] as? Bool ?? false
+     }
++}
+ 
+-    // MARK: URL extraction (async)
++// MARK: - Images: saved as files (full ≤1600 px + 320 px thumbnail), never held decoded
+ 
+-    static func extractURL(from context: NSExtensionContext?) async -> String? {
+-        guard let items = context?.inputItems as? [NSExtensionItem] else { return nil }
++enum ShareMedia {
++    /// Downsample straight from the file/data with ImageIO so a 48 MP photo never
++    /// gets decoded in full inside the extension's small memory budget.
++    static func downsample(_ source: CGImageSource, maxPixel: Int) -> CGImage? {
++        let opts: [CFString: Any] = [
++            kCGImageSourceCreateThumbnailFromImageAlways: true,
++            kCGImageSourceCreateThumbnailWithTransform: true,
++            kCGImageSourceShouldCacheImmediately: true,
++            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
++        ]
++        return CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
++    }
++
++    static func writeJPEG(_ image: CGImage, to url: URL, quality: CGFloat) -> Bool {
++        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
++        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
++        return CGImageDestinationFinalize(dest)
++    }
++
++    /// Returns (fullFileName, thumbFileName, thumbImage) inside App Group/ShareMedia.
++    static func store(_ source: CGImageSource) -> (full: String, thumb: String, image: UIImage)? {
++        guard let dir = PlaySaveAppGroup.mediaDir,
++              let thumb = downsample(source, maxPixel: 320) else { return nil }
++        let id = UUID().uuidString
++        let fullName = "\(id).jpg", thumbName = "\(id)-thumb.jpg"
++        let full = downsample(source, maxPixel: 1600) ?? thumb
++        guard writeJPEG(full, to: dir.appendingPathComponent(fullName), quality: 0.8),
++              writeJPEG(thumb, to: dir.appendingPathComponent(thumbName), quality: 0.75) else { return nil }
++        return (fullName, thumbName, UIImage(cgImage: thumb))
++    }
++}
++
++// MARK: - Model
++
++@MainActor
++final class ShareSheetModel: ObservableObject {
++    enum Phase: Equatable { case loading, ready, saving, saved, limit, failed }
++    enum Issue: Equatable { case none, signedOut, offline, unsupported, duplicate }
++
++    @Published var phase: Phase = .loading
++    @Published var issue: Issue = .none
++    @Published var link: String?
++    @Published var hostLabel = ""
++    @Published var thumbnail: UIImage?
++    @Published var tag = ""
++    @Published var firstShareTip = false
++    @Published var offline = false
++
++    var close: () -> Void = {}
++    var openApp: (String?) -> Void = { _ in }
++
++    private let context: NSExtensionContext?
++    private var media: (full: String, thumb: String)?
++    let coachTitle = ShareSetupState.load().coachTitle
++
++    init(context: NSExtensionContext?) { self.context = context }
++
++    var canSave: Bool {
++        phase == .ready && link != nil && issue != .unsupported && issue != .duplicate
++    }
++
++    func load() async {
++        let online = await Self.isOnline()
++        offline = !online
++        let items = context?.inputItems as? [NSExtensionItem] ?? []
++        let found = await Self.extractURL(from: items)
++        guard let found, let scheme = URL(string: found)?.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
++            issue = .unsupported
++            phase = .ready
++            return
++        }
++        link = found
++        hostLabel = Self.label(for: found)
++        if PlaySaveSavedHistory.contains(found) || ShareQueue.contains(found) {
++            issue = .duplicate
++        } else if PlaySaveSharedKeychain.isSignedIn() == false {
++            issue = .signedOut
++        } else if !online {
++            issue = .offline
++        }
++        phase = .ready
++        // Preview: an image the host app attached, else the link's own preview (online only).
++        var src = await Self.imageSource(from: items)
++        if src == nil && online { src = await Self.linkPreviewSource(found) }
++        if let src, let stored = ShareMedia.store(src) {
++            media = (stored.full, stored.thumb)
++            thumbnail = stored.image
++        }
++    }
++
++    func save() {
++        guard canSave, let link else { return }
++        phase = .saving
++        var item: [String: String] = ["url": link, "sharedAt": ISO8601DateFormatter().string(from: Date())]
++        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
++        if !cleanTag.isEmpty { item["tag"] = String(cleanTag.prefix(40)) }
++        if let media { item["image"] = media.full; item["thumb"] = media.thumb }
++        guard ShareQueue.add(item) else {
++            phase = .failed
++            ShareHaptics.error()
++            return
++        }
++        PlaySaveSavedHistory.add([link])
++        let social = PlaySaveLinks.isSocial(link)
++        let setup = ShareSetupState.mutate { s in
++            s.shareCount += 1
++            if s.firstShareAt == nil { s.firstShareAt = Date(); s.firstShareHost = PlaySaveLinks.host(link) }
++            // Moment of need: first share from a social app → the app shows the
++            // "Pin PlaySave" prompt on its next foreground.
++            if social && s.pinnedAt == nil && s.promptShownAt == nil { s.promptPending = true }
++        }
++        firstShareTip = setup.shareCount == 1 && setup.pinnedAt == nil
++        if ShareQueue.freeLimitBlocked() {
++            phase = .limit
++            ShareHaptics.warning()
++            return
++        }
++        phase = .saved
++        ShareHaptics.success()
++        // Close quickly; a little longer the first time so the tip can be read.
++        let hold: UInt64 = (firstShareTip || issue == .signedOut) ? 2_400_000_000 : 900_000_000
++        Task {
++            try? await Task.sleep(nanoseconds: hold)
++            if phase == .saved { close() }
++        }
++    }
++
++    // MARK: helpers
++
++    static func label(for link: String) -> String {
++        let h = PlaySaveLinks.host(link) ?? ""
++        let names = ["instagram.com": "Instagram", "tiktok.com": "TikTok", "facebook.com": "Facebook",
++                     "fb.watch": "Facebook", "x.com": "X", "twitter.com": "X", "youtube.com": "YouTube",
++                     "youtu.be": "YouTube", "threads.net": "Threads", "hudl.com": "Hudl"]
++        return names.first { h == $0.key || h.hasSuffix("." + $0.key) }?.value ?? h
++    }
++
++    static func isOnline() async -> Bool {
++        #if DEBUG
++        // Simulator QA only: the simulator shares the Mac's network, so force offline with a flag file.
++        if let f = PlaySaveAppGroup.file("qaForceOffline"), FileManager.default.fileExists(atPath: f.path) { return false }
++        #endif
++        return await withCheckedContinuation { cont in
++            let monitor = NWPathMonitor()
++            var done = false
++            let q = DispatchQueue(label: "playsave.share.path")
++            monitor.pathUpdateHandler = { path in
++                guard !done else { return }
++                done = true
++                monitor.cancel()
++                cont.resume(returning: path.status == .satisfied)
++            }
++            monitor.start(queue: q)
++            q.asyncAfter(deadline: .now() + 1.0) {
++                guard !done else { return }
++                done = true
++                monitor.cancel()
++                cont.resume(returning: true)   // unknown → don't block the coach
++            }
++        }
++    }
++
++    static func extractURL(from items: [NSExtensionItem]) async -> String? {
+         let urlType = UTType.url.identifier
+         let textType = UTType.plainText.identifier
+-
+         for item in items {
+-            for provider in item.attachments ?? [] {
+-                if provider.hasItemConformingToTypeIdentifier(urlType),
+-                   let s = await loadString(provider, urlType) {
+-                    return firstURL(in: s) ?? s
+-                }
++            for provider in item.attachments ?? [] where provider.hasItemConformingToTypeIdentifier(urlType) {
++                if let s = await loadString(provider, urlType) { return firstURL(in: s) ?? s }
+             }
+         }
+-        // Fall back to any text attachment that contains a link.
+         for item in items {
+-            for provider in item.attachments ?? [] {
+-                if provider.hasItemConformingToTypeIdentifier(textType),
+-                   let s = await loadString(provider, textType),
+-                   let link = firstURL(in: s) {
+-                    return link
+-                }
++            for provider in item.attachments ?? [] where provider.hasItemConformingToTypeIdentifier(textType) {
++                if let s = await loadString(provider, textType), let l = firstURL(in: s) { return l }
+             }
++            // Some apps put the link only in the item's text.
++            if let t = item.attributedContentText?.string, let l = firstURL(in: t) { return l }
+         }
+         return nil
+     }
+@@ -159,9 +306,8 @@
+             provider.loadItem(forTypeIdentifier: type, options: nil) { data, _ in
+                 if let u = data as? URL { cont.resume(returning: u.absoluteString) }
+                 else if let s = data as? String { cont.resume(returning: s) }
+-                else if let d = data as? Data, let s = String(data: d, encoding: .utf8) {
+-                    cont.resume(returning: s)
+-                } else { cont.resume(returning: nil) }
++                else if let d = data as? Data, let s = String(data: d, encoding: .utf8) { cont.resume(returning: s) }
++                else { cont.resume(returning: nil) }
+             }
+         }
+     }
+@@ -169,17 +315,52 @@
+     private static func firstURL(in text: String) -> String? {
+         let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+         let range = NSRange(text.startIndex..., in: text)
+-        guard let match = detector?.firstMatch(in: text, options: [], range: range),
+-              let r = Range(match.range, in: text) else { return nil }
++        guard let m = detector?.firstMatch(in: text, options: [], range: range),
++              let r = Range(m.range, in: text) else { return nil }
+         return String(text[r])
+     }
++
++    /// An image the host app attached next to the link (file → no full decode).
++    static func imageSource(from items: [NSExtensionItem]) async -> CGImageSource? {
++        let imageType = UTType.image.identifier
++        for item in items {
++            for provider in item.attachments ?? [] where provider.hasItemConformingToTypeIdentifier(imageType) {
++                let src: CGImageSource? = await withCheckedContinuation { cont in
++                    provider.loadFileRepresentation(forTypeIdentifier: imageType) { url, _ in
++                        // The file is deleted when this block returns: open it now.
++                        if let url, let s = CGImageSourceCreateWithURL(url as CFURL, nil),
++                           let copy = ShareMedia.downsample(s, maxPixel: 1600),
++                           let data = UIImage(cgImage: copy).jpegData(compressionQuality: 0.85) {
++                            cont.resume(returning: CGImageSourceCreateWithData(data as CFData, nil))
++                        } else {
++                            cont.resume(returning: nil)
++                        }
++                    }
++                }
++                if let src { return src }
++            }
++        }
++        return nil
++    }
++
++    /// The link's own preview image (LinkPresentation), capped at 3 s.
++    static func linkPreviewSource(_ link: String) async -> CGImageSource? {
++        guard let url = URL(string: link) else { return nil }
++        let provider = LPMetadataProvider()
++        provider.timeout = 3
++        let meta: LPLinkMetadata? = await withCheckedContinuation { cont in
++            provider.startFetchingMetadata(for: url) { m, _ in cont.resume(returning: m) }
++        }
++        guard let ip = meta?.imageProvider ?? meta?.iconProvider else { return nil }
++        let data: Data? = await withCheckedContinuation { cont in
++            ip.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, _ in cont.resume(returning: d) }
++        }
++        return data.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
++    }
+ }
+ 
+-// MARK: - Haptics (extension)
++// MARK: - Haptics
+ 
+-/// Success / warning / error confirmations and light taps, so the coach feels the save
+-/// even when the phone is face-down on the sideline. (Apple HIG "Playing haptics":
+-/// notification haptics report the outcome of a task.)
+ enum ShareHaptics {
+     private static let notify = UINotificationFeedbackGenerator()
+     private static let tap = UIImpactFeedbackGenerator(style: .light)
+@@ -190,176 +371,228 @@
+     static func light()   { tap.impactOccurred() }
+ }
+ 
+-// MARK: - Status UI
++// MARK: - UI
+ 
+-private enum ShareStatus { case saving, saved, failed, limit }
+-
+-struct ShareStatusView: View {
+-    let extract: () async -> String?
+-    let save: (String) -> Bool
+-    let limitBlocked: () -> Bool
+-    let done: () -> Void
+-    let openApp: (String?) -> Void
++private enum Brand {
++    static let chalk = Color(red: 0xF3 / 255, green: 0xF8 / 255, blue: 0xF1 / 255)
++    static let ink = Color(red: 0x0B / 255, green: 0x24 / 255, blue: 0x14 / 255)
++    static let rust = Color(red: 0xB8 / 255, green: 0x44 / 255, blue: 0x00 / 255)
++    static let field = Color(red: 0x1A / 255, green: 0x73 / 255, blue: 0x38 / 255)
++}
+ 
+-    @State private var status: ShareStatus = .saving
+-    @State private var savedURL: String?
++struct ShareSheetView: View {
++    @ObservedObject var model: ShareSheetModel
+     @State private var shown = false
+-    @State private var autoDismiss: Task<Void, Never>?
+-
+-    private let cardBG = Color(red: 0.09, green: 0.10, blue: 0.13)
+-    private let accent = Color(red: 0.20, green: 0.83, blue: 0.45)
++    @FocusState private var tagFocused: Bool
+ 
+     var body: some View {
+         ZStack(alignment: .bottom) {
+-            Color.black.opacity(shown ? 0.45 : 0)
++            Color.black.opacity(shown ? 0.35 : 0)
+                 .ignoresSafeArea()
+-
++                .onTapGesture { tagFocused = false }
+             card
+-                .offset(y: shown ? 0 : 320)
++                .offset(y: shown ? 0 : 420)
+                 .opacity(shown ? 1 : 0)
+         }
+-        .environment(\.colorScheme, .dark)
+-        .task { await run() }
++        .environment(\.colorScheme, .light)
++        .task {
++            ShareHaptics.prepare()
++            withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) { shown = true }
++            await model.load()
++        }
++        .onChange(of: model.phase) { p in
++            if p == .failed {
++                Task {
++                    try? await Task.sleep(nanoseconds: 1_800_000_000)
++                    dismiss(thenOpen: false)
++                }
++            }
++        }
+     }
+ 
+     private var card: some View {
+-        VStack(spacing: 14) {
+-            Capsule().fill(Color.white.opacity(0.18)).frame(width: 36, height: 5)
+-            HStack(spacing: 8) {
+-                Image(systemName: "football.fill").foregroundStyle(accent)
+-                Text("PlaySave").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
++        VStack(spacing: 0) {
++            if !isResult {
++                navBar
++                Divider().overlay(Brand.ink.opacity(0.08))
+             }
+-            ZStack {
+-                icon
++            Group {
++                switch model.phase {
++                case .saved, .limit, .failed: resultView
++                default: composeView
++                }
+             }
+-            .frame(width: 56, height: 56)
+-            Text(message)
+-                .font(.title3.weight(.bold))
+-                .foregroundStyle(.white)
+-                .multilineTextAlignment(.center)
+-                .id(message)
+-                .transition(.opacity)
+-            Text(subtitle)
+-                .font(.footnote)
+-                .foregroundStyle(.white.opacity(0.55))
+-                .multilineTextAlignment(.center)
+-            buttons
++            .padding(16)
++            .animation(.easeInOut(duration: 0.2), value: model.phase)
+         }
+-        .frame(maxWidth: .infinity)
+-        .frame(height: 340)   // fixed height: no layout jump between states
+-        .padding(.horizontal, 24)
+         .background(
+-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+-                .fill(cardBG)
+-                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+-                    .stroke(Color.white.opacity(0.08), lineWidth: 1))
++            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Brand.chalk)
+         )
+-        .padding(.horizontal, 12)
+-        .padding(.bottom, 12)
+-        .shadow(color: .black.opacity(0.4), radius: 24, y: 10)
+-    }
+-
+-    private var buttons: some View {
+-        VStack(spacing: 10) {
+-            Button { ShareHaptics.light(); dismiss(thenOpen: true) } label: {
+-                Text(status == .limit ? "Open PlaySave to Upgrade" : "Open PlaySave")
+-                    .font(.headline)
+-                    .foregroundStyle(.black)
+-                    .frame(maxWidth: .infinity, minHeight: 50)
+-                    .background(accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+-            }
+-            Button { ShareHaptics.light(); dismiss(thenOpen: false) } label: {
+-                Text("Done")
+-                    .font(.headline)
+-                    .foregroundStyle(.white)
+-                    .frame(maxWidth: .infinity, minHeight: 50)
+-                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+-            }
+-        }
+-        .padding(.top, 6)
+-        // Always occupy space so the card never changes height.
+-        .opacity(status == .saved || status == .limit ? 1 : 0)
+-        .allowsHitTesting(status == .saved || status == .limit)
++        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Brand.ink.opacity(0.06), lineWidth: 1))
++        .padding(.horizontal, 10)
++        .padding(.bottom, 10)
++        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
++    }
++
++    private var isResult: Bool { [.saved, .limit, .failed].contains(model.phase) }
++
++    // Cancel | PlaySave | Save — the compose-sheet bar.
++    private var navBar: some View {
++        HStack {
++            Button("Cancel") { ShareHaptics.light(); dismiss(thenOpen: false) }
++                .font(.body)
++                .foregroundStyle(Brand.ink.opacity(0.75))
++                .accessibilityIdentifier("share.cancel")
++            Spacer()
++            Text("PlaySave").font(.headline).foregroundStyle(Brand.ink)
++            Spacer()
++            Button {
++                ShareHaptics.light(); tagFocused = false; model.save()
++            } label: {
++                if model.phase == .saving { ProgressView().tint(Brand.field) }
++                else { Text("Save").font(.body.weight(.semibold)) }
++            }
++            .foregroundStyle(model.canSave ? Brand.field : Brand.ink.opacity(0.25))
++            .disabled(!model.canSave)
++            .accessibilityIdentifier("share.save")
++        }
++        .padding(.horizontal, 16)
++        .frame(height: 52)
++    }
++
++    private var composeView: some View {
++        VStack(alignment: .leading, spacing: 12) {
++            preview
++            if model.issue == .unsupported {
++                notice(icon: "link.badge.plus", tint: Brand.rust,
++                       title: "PlaySave saves links to plays",
++                       body: "In Instagram or TikTok, tap Share on the post, then PlaySave.")
++            } else if model.issue == .duplicate {
++                notice(icon: "checkmark.circle.fill", tint: Brand.field,
++                       title: "Already in your playbook",
++                       body: "You saved this play before.")
++                wideButton("Open PlaySave", filled: true) { dismiss(thenOpen: true) }
++            } else {
++                tagField
++                if model.issue == .signedOut {
++                    notice(icon: "person.crop.circle.badge.exclamationmark", tint: Brand.rust,
++                           title: "You're signed out",
++                           body: "Save it now. It'll be waiting when you sign in to PlaySave.")
++                } else if model.issue == .offline {
++                    notice(icon: "wifi.slash", tint: Brand.rust,
++                           title: "No internet",
++                           body: "Save it now. It'll go to your playbook when you're back online.")
++                }
++            }
++        }
+     }
+ 
+-    private func dismiss(thenOpen: Bool) {
+-        autoDismiss?.cancel()
+-        withAnimation(.easeIn(duration: 0.25)) { shown = false }
+-        Task {
+-            try? await Task.sleep(nanoseconds: 260_000_000)
+-            if thenOpen { openApp(savedURL) } else { done() }
++    private var preview: some View {
++        HStack(spacing: 12) {
++            ZStack {
++                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Brand.ink)
++                if let img = model.thumbnail {
++                    Image(uiImage: img).resizable().scaledToFill()
++                } else if model.phase == .loading {
++                    ProgressView().tint(.white)
++                } else {
++                    Image(systemName: "football.fill").font(.system(size: 22)).foregroundStyle(Brand.chalk)
++                }
++            }
++            .frame(width: 64, height: 64)
++            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
++            VStack(alignment: .leading, spacing: 3) {
++                Text(model.link == nil ? (model.phase == .loading ? "Getting the play…" : "No link found")
++                                       : (model.hostLabel.isEmpty ? "Play" : "\(model.hostLabel) play"))
++                    .font(.subheadline.weight(.semibold))
++                    .foregroundStyle(Brand.ink)
++                if let link = model.link {
++                    Text(link).font(.caption).foregroundStyle(Brand.ink.opacity(0.55)).lineLimit(2)
++                }
++            }
++            Spacer(minLength: 0)
+         }
++        .accessibilityElement(children: .combine)
++        .accessibilityIdentifier("share.preview")
+     }
+ 
+-    @ViewBuilder
+-    private var icon: some View {
+-        switch status {
+-        case .saving:
+-            ProgressView().tint(.white).scaleEffect(1.4)
+-        case .saved:
+-            Image(systemName: "checkmark.circle.fill")
+-                .font(.system(size: 52))
+-                .foregroundStyle(accent)
+-                .transition(.scale.combined(with: .opacity))
+-        case .failed:
+-            Image(systemName: "exclamationmark.triangle.fill")
+-                .font(.system(size: 44))
+-                .foregroundStyle(.orange)
+-                .transition(.scale.combined(with: .opacity))
+-        case .limit:
+-            Image(systemName: "lock.circle.fill")
+-                .font(.system(size: 52))
+-                .foregroundStyle(.orange)
+-                .transition(.scale.combined(with: .opacity))
++    private var tagField: some View {
++        TextField("Add a tag (optional)", text: $model.tag)
++            .focused($tagFocused)
++            .submitLabel(.done)
++            .onSubmit { tagFocused = false }
++            .textInputAutocapitalization(.words)
++            .font(.body)
++            .foregroundStyle(Brand.ink)
++            .padding(.horizontal, 14)
++            .frame(height: 46)
++            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white))
++            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Brand.ink.opacity(0.10), lineWidth: 1))
++            .accessibilityIdentifier("share.tag")
++    }
++
++    private func notice(icon: String, tint: Color, title: String, body: String) -> some View {
++        HStack(alignment: .top, spacing: 10) {
++            Image(systemName: icon).font(.system(size: 18)).foregroundStyle(tint).frame(width: 22)
++            VStack(alignment: .leading, spacing: 2) {
++                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Brand.ink)
++                Text(body).font(.footnote).foregroundStyle(Brand.ink.opacity(0.65))
++                    .fixedSize(horizontal: false, vertical: true)
++            }
++            Spacer(minLength: 0)
+         }
++        .padding(12)
++        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.08)))
++        .accessibilityElement(children: .combine)
++        .accessibilityIdentifier("share.notice")
+     }
+ 
+-    private var message: String {
+-        switch status {
+-        case .saving: return "Saving…"
+-        case .saved:  return "Saved to PlaySave"
+-        case .failed: return "Couldn't save — try again"
+-        case .limit:  return "Free saves used up"
++    @ViewBuilder
++    private var resultView: some View {
++        VStack(spacing: 10) {
++            switch model.phase {
++            case .limit:
++                Image(systemName: "lock.circle.fill").font(.system(size: 44)).foregroundStyle(Brand.rust)
++                Text("Free saves used up").font(.title3.weight(.bold)).foregroundStyle(Brand.ink)
++                Text("You've used your 5 free saves or shares. Open PlaySave to upgrade. This play will be waiting.")
++                    .font(.footnote).foregroundStyle(Brand.ink.opacity(0.65)).multilineTextAlignment(.center)
++                wideButton("Open PlaySave to Upgrade", filled: true) { dismiss(thenOpen: true) }
++                wideButton("Done", filled: false) { dismiss(thenOpen: false) }
++            case .failed:
++                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 40)).foregroundStyle(Brand.rust)
++                Text("Couldn't save. Try again.").font(.title3.weight(.bold)).foregroundStyle(Brand.ink)
++            default:
++                Image(systemName: "checkmark.circle.fill").font(.system(size: 48)).foregroundStyle(Brand.field)
++                    .transition(.scale.combined(with: .opacity))
++                Text("Saved, \(model.coachTitle)").font(.title3.weight(.bold)).foregroundStyle(Brand.ink)
++                    .accessibilityIdentifier("share.saved")
++                if model.issue == .signedOut {
++                    Text("Sign in to PlaySave to see it.").font(.footnote).foregroundStyle(Brand.ink.opacity(0.65))
++                } else if model.firstShareTip {
++                    Text("Next time, find PlaySave up front. Open PlaySave and we'll show you how to pin it.")
++                        .font(.footnote).foregroundStyle(Brand.ink.opacity(0.65)).multilineTextAlignment(.center)
++                }
++            }
+         }
++        .frame(maxWidth: .infinity)
++        .padding(.vertical, 8)
+     }
+ 
+-    private var subtitle: String {
+-        switch status {
+-        case .saving: return "Grabbing your clip"
+-        case .saved:  return "Sort it into a folder anytime in PlaySave"
+-        case .failed: return "Make sure you shared a link."
+-        case .limit:  return "You've used your 5 free saves or shares. Open PlaySave to upgrade — this clip will be waiting."
++    private func wideButton(_ title: String, filled: Bool, action: @escaping () -> Void) -> some View {
++        Button { ShareHaptics.light(); action() } label: {
++            Text(title).font(.headline)
++                .foregroundStyle(filled ? Color.white : Brand.ink)
++                .frame(maxWidth: .infinity, minHeight: 48)
++                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
++                    .fill(filled ? Brand.field : Brand.ink.opacity(0.06)))
+         }
+     }
+ 
+-    private func run() async {
+-        ShareHaptics.prepare()
+-        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { shown = true }
+-        let url = await extract()
+-        let ok = url.map { save($0) } ?? false
+-        savedURL = url
+-        try? await Task.sleep(nanoseconds: 350_000_000)
+-        let blocked = ok && limitBlocked()
+-        withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+-            status = blocked ? .limit : (ok ? .saved : .failed)
+-        }
+-        if blocked { ShareHaptics.warning() }
+-        else if ok { ShareHaptics.success() }
+-        else { ShareHaptics.error() }
+-        if ok && !blocked {
+-            // Saved: hold the confirmation long enough to read, then close on its own
+-            // (like Pocket's "Saved!" screen). Tapping Open PlaySave / Done acts at once.
+-            autoDismiss = Task {
+-                try? await Task.sleep(nanoseconds: 1_900_000_000)
+-                if !Task.isCancelled { dismiss(thenOpen: false) }
+-            }
+-            return
++    private func dismiss(thenOpen: Bool) {
++        withAnimation(.easeIn(duration: 0.22)) { shown = false }
++        Task {
++            try? await Task.sleep(nanoseconds: 240_000_000)
++            if thenOpen { model.openApp(model.link) } else { model.close() }
+         }
+-        // Free limit: keep the message up until the coach taps (they need to read it).
+-        guard !ok else { return }
+-        try? await Task.sleep(nanoseconds: 1_700_000_000)
+-        withAnimation(.easeIn(duration: 0.28)) { shown = false }
+-        try? await Task.sleep(nanoseconds: 300_000_000)
+-        done()
+     }
+ }
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/ContentView.swift mac-new/Playbook/ContentView.swift
+--- mac-base/Playbook/ContentView.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook/ContentView.swift	2026-12-10 18:31:32.472042083 -0600
+@@ -106,6 +106,7 @@
+         context.coordinator.observeKeyboard()
+         PlaySaveDeepLinkBus.shared.attach(context.coordinator)
+         PushManager.shared.webView = webView
++        ShareSetupCenter.shared.webView = webView
+ 
+         webView.load(URLRequest(url: url))
+         return webView
+@@ -144,6 +145,7 @@
+             injectedCategorizedJSON = ""      // page reset — force re-injection
+             flushCategorized()
+             signalFirstLoad()
++            ShareSetupCenter.shared.injectState()
+             if let pending = pendingDeepLink {
+                 pendingDeepLink = nil
+                 injectDeepLink(pending)
+@@ -370,6 +372,17 @@
+                    let data = try? JSONSerialization.data(withJSONObject: state) {
+                     try? data.write(to: dir.appendingPathComponent("freeLimit.json"), options: .atomic)
+                 }
++            case "shareSetup":
++                // PLA-29 Share Setup checklist: { action: "open" | "pinned" | "state", firstName? }
++                let center = ShareSetupCenter.shared
++                center.setCoachName(body["firstName"] as? String)
++                switch body["action"] as? String {
++                case "open": center.present(source: "checklist")
++                case "pinned": center.markPinned()
++                default: center.injectState()
++                }
++            case "coachName":
++                ShareSetupCenter.shared.setCoachName(body["name"] as? String)
+             case "persistSession":
+                 let session = body["session"] as? String
+                 let hasSignedIn = body["hasSignedIn"] as? Bool ?? false
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaySaveNativeFeel.swift mac-new/Playbook/PlaySaveNativeFeel.swift
+--- mac-base/Playbook/PlaySaveNativeFeel.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook/PlaySaveNativeFeel.swift	2026-12-10 18:31:32.476042067 -0600
+@@ -64,7 +64,7 @@
+ /// Injected at document start so the web app knows which native features this
+ /// build has (older builds have no __pbShell and the web keeps its fallbacks).
+ enum PlaySaveShellInfo {
+-    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv", "textSize", "autoplayKick"]
++    static let caps = ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv", "textSize", "autoplayKick", "shareSetup"]
+ 
+     /// Where this binary is running, so the web app's analytics can flag internal
+     /// traffic (is_internal / environment=test) without guessing (PR #25):
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaySaveShareSetup.swift mac-new/Playbook/PlaySaveShareSetup.swift
+--- mac-base/Playbook/PlaySaveShareSetup.swift	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/Playbook/PlaySaveShareSetup.swift	2026-12-10 18:32:07.227903604 -0600
+@@ -0,0 +1,376 @@
++//
++//  PlaySaveShareSetup.swift
++//  PLA-29: "Pin PlaySave to your share bar" prompt + Share Setup checklist state.
++//
++//  Pattern (reverse-engineered, see PLA-29 evidence):
++//   • Keyboard-extension apps (Grammarly, Gboard) show the steps inside their own
++//     app first, then send you to the system screen with one button.
++//   • Pocket's help article: Share › swipe the app row to the right › More › Edit ›
++//     green + › drag to the top › Done. Same 6 steps here.
++//  iOS has no URL for share-sheet Favorites, so "Take me there" opens a real
++//  share sheet from PlaySave (More › Edit lives at the end of its app row).
++//
++//  Trigger: the share extension sets promptPending on the coach's first share
++//  from a social app; this shows the prompt on the app's next foreground.
++//
++
++import SwiftUI
++import Combine
++import AVKit
++import UIKit
++import WebKit
++
++@MainActor
++final class ShareSetupCenter: ObservableObject {
++    static let shared = ShareSetupCenter()
++
++    @Published private(set) var state = ShareSetupState.load()
++    weak var webView: WKWebView?
++    private weak var presented: UIViewController?
++
++    #if DEBUG
++    /// Simulator QA only: PB_QA_SHARE_TEXT="…" opens a share sheet with plain text.
++    func qaShareTextIfRequested() {
++        guard let text = ProcessInfo.processInfo.environment["PB_QA_SHARE_TEXT"],
++              let top = PlaySavePresenter.top(from: webView) else { return }
++        top.present(UIActivityViewController(activityItems: [text], applicationActivities: nil), animated: true)
++    }
++    #endif
++
++    /// Call on launch and every foreground.
++    func checkOnForeground() {
++        #if DEBUG
++        if ProcessInfo.processInfo.environment["PB_QA_SHARE_TEXT"] != nil {
++            Task { try? await Task.sleep(nanoseconds: 3_000_000_000); qaShareTextIfRequested() }
++        }
++        #endif
++        state = ShareSetupState.load()
++        injectState()
++        guard state.promptPending, state.pinnedAt == nil, presented == nil else { return }
++        // Let the splash finish and any playsave://import land first.
++        Task {
++            try? await Task.sleep(nanoseconds: 1_200_000_000)
++            guard ShareSetupState.load().promptPending else { return }
++            present(source: "first_share")
++        }
++    }
++
++    func setCoachName(_ name: String?) {
++        let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard let clean, !clean.isEmpty, clean != state.coachFirstName else { return }
++        state = ShareSetupState.mutate { $0.coachFirstName = clean }
++    }
++
++    func present(source: String) {
++        guard presented == nil, let top = PlaySavePresenter.top(from: webView) else { return }
++        state = ShareSetupState.mutate { s in
++            s.promptPending = false
++            if s.promptShownAt == nil { s.promptShownAt = Date() }
++        }
++        injectState()
++        let host = UIHostingController(rootView: ShareSetupPromptView(
++            coachTitle: state.coachTitle,
++            alreadyPinned: state.pinnedAt != nil,
++            onTakeMeThere: { [weak self] done in self?.openRealShareSheet(done: done) },
++            onPinned: { [weak self] in self?.markPinned() },
++            onClose: { [weak self] in self?.presented?.dismiss(animated: true) }
++        ))
++        host.view.backgroundColor = UIColor(PlaySaveTheme.fog)
++        host.modalPresentationStyle = .pageSheet
++        if let sheet = host.sheetPresentationController {
++            sheet.detents = [.large()]
++            sheet.prefersGrabberVisible = true
++            sheet.preferredCornerRadius = 28
++        }
++        host.view.accessibilityIdentifier = "shareSetup.prompt.\(source)"
++        presented = host
++        top.present(host, animated: true)
++    }
++
++    func markPinned() {
++        state = ShareSetupState.mutate { s in
++            s.pinnedAt = s.pinnedAt ?? Date()
++            s.promptPending = false
++        }
++        injectState()
++    }
++
++    /// The real iOS share sheet, opened from PlaySave, so the coach can do
++    /// More › Edit › + right away. (Sharing PlaySave's own page: harmless if sent.)
++    private func openRealShareSheet(done: @escaping () -> Void) {
++        guard let top = PlaySavePresenter.top(from: webView) else { done(); return }
++        let url = URL(string: "https://playbook-pink.vercel.app")!
++        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
++        if let pop = vc.popoverPresentationController {
++            pop.sourceView = top.view
++            pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY - 80, width: 1, height: 1)
++        }
++        vc.completionWithItemsHandler = { _, _, _, _ in done() }
++        top.present(vc, animated: true)
++    }
++
++    /// window.__pbShareSetup + "pb-share-setup" for the web checklist.
++    func injectState() {
++        guard let webView else { return }
++        let s = state
++        let obj: [String: Any] = [
++            "pinned": s.pinnedAt != nil,
++            "firstShare": s.firstShareAt != nil,
++            "shareCount": s.shareCount,
++            "promptShown": s.promptShownAt != nil,
++        ]
++        guard let data = try? JSONSerialization.data(withJSONObject: obj),
++              let json = String(data: data, encoding: .utf8) else { return }
++        webView.evaluateJavaScript(
++            "window.__pbShareSetup = \(json); window.dispatchEvent(new CustomEvent('pb-share-setup', { detail: \(json) }));",
++            completionHandler: nil)
++    }
++}
++
++// MARK: - Walkthrough video (real simulator recording, bundled)
++
++/// Start time (seconds) of each of the 6 steps in ShareSetupWalkthrough.mp4,
++/// measured from the recording (ShareSetupWalkthrough.json).
++struct WalkthroughTimings: Decodable {
++    let steps: [Double]
++    static func load() -> [Double] {
++        guard let url = Bundle.main.url(forResource: "ShareSetupWalkthrough", withExtension: "json"),
++              let data = try? Data(contentsOf: url),
++              let t = try? JSONDecoder().decode(WalkthroughTimings.self, from: data),
++              t.steps.count == 6 else { return [0, 2, 4, 6, 8, 10] }
++        return t.steps
++    }
++}
++
++final class LoopingPlayerModel: ObservableObject {
++    let player: AVQueuePlayer?
++    private var looper: AVPlayerLooper?
++    private var observer: Any?
++    @Published var step = 0
++
++    init() {
++        guard let url = Bundle.main.url(forResource: "ShareSetupWalkthrough", withExtension: "mp4") else {
++            player = nil; return
++        }
++        let item = AVPlayerItem(url: url)
++        let p = AVQueuePlayer()
++        p.isMuted = true
++        p.preventsDisplaySleepDuringVideoPlayback = false
++        looper = AVPlayerLooper(player: p, templateItem: item)
++        player = p
++        let times = WalkthroughTimings.load()
++        observer = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
++            let s = t.seconds
++            let idx = (times.lastIndex { s + 0.05 >= $0 }) ?? 0
++            if self?.step != idx { self?.step = idx }
++        }
++        // Never interrupt the coach's music.
++        try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
++    }
++
++    func play() { player?.play() }
++    func pause() { player?.pause() }
++    deinit { if let observer { player?.removeTimeObserver(observer) } }
++}
++
++struct LoopingVideo: UIViewRepresentable {
++    let player: AVPlayer
++    func makeUIView(context: Context) -> PlayerView {
++        let v = PlayerView()
++        v.playerLayer.player = player
++        v.playerLayer.videoGravity = .resizeAspectFill
++        v.isUserInteractionEnabled = false
++        return v
++    }
++    func updateUIView(_ uiView: PlayerView, context: Context) {}
++    final class PlayerView: UIView {
++        override class var layerClass: AnyClass { AVPlayerLayer.self }
++        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
++    }
++}
++
++// MARK: - Prompt
++
++struct ShareSetupPromptView: View {
++    let coachTitle: String
++    let alreadyPinned: Bool
++    let onTakeMeThere: (@escaping () -> Void) -> Void
++    let onPinned: () -> Void
++    let onClose: () -> Void
++
++    private enum Phase { case intro, confirm, done }
++    @State private var phase: Phase = .intro
++    @StateObject private var video = LoopingPlayerModel()
++
++    static let steps = [
++        "Open any share sheet",
++        "Swipe the app row all the way right",
++        "Tap More",
++        "Tap Edit",
++        "Tap the green + next to PlaySave",
++        "Drag it to the top",
++    ]
++
++    private let ink = PlaySaveTheme.ink
++    private let rust = PlaySaveTheme.rust
++    private let field = Color(uiColor: PlaySaveTheme.field)
++
++    var body: some View {
++        VStack(spacing: 0) {
++            HStack {
++                Spacer()
++                Button(action: onClose) {
++                    Image(systemName: "xmark").font(.system(size: 15, weight: .semibold))
++                        .foregroundStyle(ink.opacity(0.55))
++                        .frame(width: 32, height: 32)
++                        .background(Circle().fill(ink.opacity(0.06)))
++                }
++                .accessibilityLabel("Close")
++                .accessibilityIdentifier("shareSetup.close")
++            }
++            .padding(.horizontal, 20).padding(.top, 16)
++
++            switch phase {
++            case .intro: intro
++            case .confirm: confirm
++            case .done: doneView
++            }
++        }
++        .background(PlaySaveTheme.fog.ignoresSafeArea())
++        .onAppear { video.play() }
++        .onDisappear { video.pause() }
++    }
++
++    private var header: some View {
++        VStack(spacing: 6) {
++            Text("Pin PlaySave to your share bar")
++                .font(.system(size: 26, weight: .bold))
++                .foregroundStyle(ink)
++                .multilineTextAlignment(.center)
++            Text("\(coachTitle), save plays from Instagram and TikTok in one tap.")
++                .font(.system(size: 16))
++                .foregroundStyle(ink.opacity(0.65))
++                .multilineTextAlignment(.center)
++        }
++        .padding(.horizontal, 24)
++    }
++
++    private var intro: some View {
++        VStack(spacing: 18) {
++            header
++            HStack(alignment: .center, spacing: 16) {
++                phone
++                stepList
++            }
++            .padding(.horizontal, 20)
++            Spacer(minLength: 0)
++            VStack(spacing: 10) {
++                primary("Take me there") {
++                    video.pause()
++                    onTakeMeThere { phase = .confirm }
++                }
++                .accessibilityIdentifier("shareSetup.takeMeThere")
++                Button("I already did it") { onPinned(); finish() }
++                    .font(.system(size: 16, weight: .semibold))
++                    .foregroundStyle(ink.opacity(0.7))
++                    .frame(minHeight: 44)
++                    .accessibilityIdentifier("shareSetup.alreadyDid")
++            }
++            .padding(.horizontal, 20).padding(.bottom, 12)
++        }
++    }
++
++    private var phone: some View {
++        ZStack {
++            RoundedRectangle(cornerRadius: 26, style: .continuous).fill(ink)
++            if let p = video.player {
++                LoopingVideo(player: p)
++                    .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
++                    .padding(5)
++            } else {
++                Image(systemName: "square.and.arrow.up").font(.system(size: 34)).foregroundStyle(.white)
++            }
++        }
++        .frame(width: 150, height: 326)
++        .shadow(color: ink.opacity(0.18), radius: 14, y: 6)
++        .accessibilityHidden(true)
++    }
++
++    private var stepList: some View {
++        VStack(alignment: .leading, spacing: 10) {
++            ForEach(Array(Self.steps.enumerated()), id: \.offset) { i, s in
++                let on = video.player == nil || i == video.step
++                HStack(alignment: .top, spacing: 10) {
++                    Text("\(i + 1)")
++                        .font(.system(size: 13, weight: .bold))
++                        .foregroundStyle(on ? .white : ink.opacity(0.5))
++                        .frame(width: 24, height: 24)
++                        .background(Circle().fill(on ? rust : ink.opacity(0.08)))
++                    Text(s)
++                        .font(.system(size: 15, weight: on ? .semibold : .regular))
++                        .foregroundStyle(ink.opacity(on ? 1 : 0.55))
++                        .fixedSize(horizontal: false, vertical: true)
++                }
++                .animation(.easeInOut(duration: 0.2), value: video.step)
++            }
++        }
++        .frame(maxWidth: .infinity, alignment: .leading)
++    }
++
++    private var confirm: some View {
++        VStack(spacing: 18) {
++            Spacer()
++            Image(systemName: "square.and.arrow.up.circle.fill")
++                .font(.system(size: 64)).foregroundStyle(field)
++            Text("Is PlaySave up front now?")
++                .font(.system(size: 26, weight: .bold)).foregroundStyle(ink)
++                .multilineTextAlignment(.center)
++            Text("It should be first in the row of apps when you share.")
++                .font(.system(size: 16)).foregroundStyle(ink.opacity(0.65))
++                .multilineTextAlignment(.center).padding(.horizontal, 24)
++            Spacer()
++            VStack(spacing: 10) {
++                primary("Yes, it's pinned") { onPinned(); finish() }
++                    .accessibilityIdentifier("shareSetup.yesPinned")
++                Button("Show me again") { phase = .intro; video.play() }
++                    .font(.system(size: 16, weight: .semibold))
++                    .foregroundStyle(ink.opacity(0.7))
++                    .frame(minHeight: 44)
++            }
++            .padding(.horizontal, 20).padding(.bottom, 12)
++        }
++    }
++
++    private var doneView: some View {
++        VStack(spacing: 14) {
++            Spacer()
++            Image(systemName: "checkmark.circle.fill").font(.system(size: 72)).foregroundStyle(field)
++            Text("You're set, \(coachTitle)").font(.system(size: 26, weight: .bold)).foregroundStyle(ink)
++            Text("Tap Share on any play, then PlaySave.").font(.system(size: 16)).foregroundStyle(ink.opacity(0.65))
++            Spacer()
++        }
++        .accessibilityIdentifier("shareSetup.done")
++    }
++
++    private func finish() {
++        UINotificationFeedbackGenerator().notificationOccurred(.success)
++        withAnimation(.easeInOut(duration: 0.25)) { phase = .done }
++        Task {
++            try? await Task.sleep(nanoseconds: 1_400_000_000)
++            onClose()
++        }
++    }
++
++    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
++        Button {
++            UIImpactFeedbackGenerator(style: .light).impactOccurred()
++            action()
++        } label: {
++            Text(title)
++                .font(.system(size: 17, weight: .semibold))
++                .foregroundStyle(.white)
++                .frame(maxWidth: .infinity, minHeight: 54)
++                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(field))
++        }
++    }
++}
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaySaveShared.swift mac-new/Playbook/PlaySaveShared.swift
+--- mac-base/Playbook/PlaySaveShared.swift	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/Playbook/PlaySaveShared.swift	2026-12-10 18:47:37.436197329 -0600
+@@ -0,0 +1,206 @@
++//
++//  PlaySaveShared.swift
++//  Shared by the Playbook app and the PlaySave share extension (PLA-29).
++//  The same file lives in Playbook/ and PlaySave/ (each target has its own
++//  synchronized folder); keep the two copies identical.
++//
++//  App Group (group.com.wymas.Playbook) files:
++//    pendingCategorized.json  queue of shared clips the web app ingests (existing)
++//    freeLimit.json           free-tier state written by the app (existing)
++//    shareSetup.json          share-bar setup progress (new)
++//    savedHistory.json        links already saved from this phone, for duplicates (new)
++//    ShareMedia/              preview images (full + thumbnail files) (new)
++//  Shared keychain (QDC2GGJ44D.com.wymas.Playbook.shared): sign-in session mirror.
++//
++
++import Foundation
++import Security
++
++enum PlaySaveAppGroup {
++    static let id = "group.com.wymas.Playbook"
++
++    static var container: URL? {
++        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id)
++    }
++
++    static func file(_ name: String) -> URL? { container?.appendingPathComponent(name) }
++
++    static var mediaDir: URL? {
++        guard let dir = container?.appendingPathComponent("ShareMedia", isDirectory: true) else { return nil }
++        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++        return dir
++    }
++
++    /// Coordinated read/modify/write so the app and the extension never clobber each other.
++    static func update(_ name: String, _ body: (inout Data?) -> Void) {
++        guard let url = file(name) else { return }
++        var coordError: NSError?
++        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: &coordError) { u in
++            var data = try? Data(contentsOf: u)
++            body(&data)
++            if let data { try? data.write(to: u, options: .atomic) }
++        }
++    }
++
++    static func read(_ name: String) -> Data? {
++        guard let url = file(name) else { return nil }
++        var out: Data?
++        var coordError: NSError?
++        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: url, options: [], error: &coordError) { u in
++            out = try? Data(contentsOf: u)
++        }
++        return out
++    }
++}
++
++/// Share-bar setup progress. Written by the extension (first share) and the app
++/// (prompt shown, coach confirmed the pin, coach first name).
++struct ShareSetupState: Codable, Equatable {
++    var firstShareAt: Date?
++    var firstShareHost: String?
++    var shareCount: Int = 0
++    /// Set by the extension on the first share from a social app; the app shows
++    /// the "Pin PlaySave" prompt on its next foreground and clears it.
++    var promptPending: Bool = false
++    var promptShownAt: Date?
++    /// The coach told us PlaySave is pinned ("I did it"). Apple gives apps no way
++    /// to read share-sheet Favorites, so this is the only reliable signal.
++    var pinnedAt: Date?
++    var coachFirstName: String?
++
++    private static let fileName = "shareSetup.json"
++
++    static func load() -> ShareSetupState {
++        guard let data = PlaySaveAppGroup.read(fileName),
++              let s = try? JSONDecoder().decode(ShareSetupState.self, from: data) else { return ShareSetupState() }
++        return s
++    }
++
++    @discardableResult
++    static func mutate(_ change: (inout ShareSetupState) -> Void) -> ShareSetupState {
++        var result = ShareSetupState()
++        PlaySaveAppGroup.update(fileName) { data in
++            var s = data.flatMap { try? JSONDecoder().decode(ShareSetupState.self, from: $0) } ?? ShareSetupState()
++            change(&s)
++            result = s
++            data = try? JSONEncoder().encode(s)
++        }
++        return result
++    }
++
++    var coachTitle: String { PlaySaveCoach.title(coachFirstName) }
++}
++
++enum PlaySaveCoach {
++    /// "Coach Will"; strips a leading "coach"; falls back to "Coach".
++    static func title(_ raw: String?) -> String {
++        var n = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        if n.lowercased().hasPrefix("coach ") { n = String(n.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
++        else if n.lowercased() == "coach" { n = "" }
++        let first = n.split(separator: " ").first.map(String.init) ?? ""
++        return first.isEmpty ? "Coach" : "Coach \(first.prefix(1).uppercased())\(first.dropFirst())"
++    }
++}
++
++enum PlaySaveLinks {
++    /// Hosts we treat as "social apps" for the first-share prompt.
++    static let socialHosts = ["instagram.com", "tiktok.com", "facebook.com", "fb.watch", "x.com",
++                              "twitter.com", "youtube.com", "youtu.be", "threads.net", "snapchat.com", "hudl.com"]
++
++    static func host(_ link: String) -> String? {
++        guard var h = URL(string: link)?.host?.lowercased() else { return nil }
++        for p in ["www.", "m.", "mobile.", "vm.", "vt."] where h.hasPrefix(p) { h.removeFirst(p.count) }
++        return h
++    }
++
++    static func isSocial(_ link: String) -> Bool {
++        guard let h = host(link) else { return false }
++        return socialHosts.contains { h == $0 || h.hasSuffix("." + $0) }
++    }
++
++    /// Same post shared twice → same key (drops tracking query/fragment, www., trailing /).
++    /// YouTube keeps ?v=.
++    static func key(_ link: String) -> String {
++        guard var c = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)) else { return link }
++        let h = host(link) ?? (c.host ?? "")
++        c.scheme = "https"; c.host = h; c.fragment = nil; c.user = nil; c.password = nil; c.port = nil
++        if h.hasSuffix("youtube.com"), let v = c.queryItems?.first(where: { $0.name == "v" }) {
++            c.queryItems = [v]
++        } else {
++            c.query = nil
++        }
++        var s = c.string ?? link
++        while s.hasSuffix("/") { s.removeLast() }
++        return s   // host already lowercased; paths stay case-sensitive (IG/TikTok IDs)
++    }
++}
++
++/// Links already saved from this phone (extension saves + clips the app ingested).
++enum PlaySaveSavedHistory {
++    private static let fileName = "savedHistory.json"
++    private static let cap = 1000
++
++    static func contains(_ link: String) -> Bool {
++        let k = PlaySaveLinks.key(link)
++        guard let data = PlaySaveAppGroup.read(fileName),
++              let arr = try? JSONDecoder().decode([String].self, from: data) else { return false }
++        return arr.contains(k)
++    }
++
++    static func add(_ links: [String]) {
++        PlaySaveAppGroup.update(fileName) { data in
++            var arr = data.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
++            for l in links {
++                let k = PlaySaveLinks.key(l)
++                if !arr.contains(k) { arr.append(k) }
++            }
++            if arr.count > cap { arr.removeFirst(arr.count - cap) }
++            data = try? JSONEncoder().encode(arr)
++        }
++    }
++}
++
++/// Shared keychain group so the extension can tell whether the coach is signed in.
++/// Only the app writes the session; the extension only checks it exists (it never
++/// refreshes tokens, which would rotate the refresh token out from under the web app).
++enum PlaySaveSharedKeychain {
++    static let accessGroup = "QDC2GGJ44D.com.wymas.Playbook.shared"
++    static let service = "com.wymas.Playbook.supabase-session"
++    static let sessionAccount = "supabase-session-json"
++
++    static func set(account: String, value: String?) {
++        let query: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: service,
++            kSecAttrAccount as String: account,
++            kSecAttrAccessGroup as String: accessGroup,
++        ]
++        SecItemDelete(query as CFDictionary)
++        guard let value, !value.isEmpty else { return }
++        var add = query
++        add[kSecValueData as String] = Data(value.utf8)
++        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
++        SecItemAdd(add as CFDictionary, nil)
++    }
++
++    static func get(account: String) -> String? {
++        let query: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: service,
++            kSecAttrAccount as String: account,
++            kSecAttrAccessGroup as String: accessGroup,
++            kSecReturnData as String: true,
++            kSecMatchLimit as String: kSecMatchLimitOne,
++        ]
++        var out: AnyObject?
++        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
++              let data = out as? Data else { return nil }
++        return String(data: data, encoding: .utf8)
++    }
++
++    /// nil = unknown (an older app build never mirrored the session here).
++    static func isSignedIn() -> Bool? {
++        if let s = get(account: sessionAccount), !s.isEmpty { return true }
++        return get(account: "mirrored") == "1" ? false : nil
++    }
++}
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/Playbook.entitlements mac-new/Playbook/Playbook.entitlements
+--- mac-base/Playbook/Playbook.entitlements	2026-12-10 18:31:32.460042131 -0600
++++ mac-new/Playbook/Playbook.entitlements	2026-12-10 18:31:32.476042067 -0600
+@@ -12,5 +12,10 @@
+ 	<array>
+ 		<string>group.com.wymas.Playbook</string>
+ 	</array>
++	<key>keychain-access-groups</key>
++	<array>
++		<string>$(AppIdentifierPrefix)com.wymas.Playbook</string>
++		<string>$(AppIdentifierPrefix)com.wymas.Playbook.shared</string>
++	</array>
+ </dict>
+ </plist>
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/PlaybookApp.swift mac-new/Playbook/PlaybookApp.swift
+--- mac-base/Playbook/PlaybookApp.swift	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook/PlaybookApp.swift	2026-12-10 18:31:32.476042067 -0600
+@@ -19,12 +19,20 @@
+                 .onOpenURL { url in
+                     if url.scheme == "playsave" {
+                         ShareInbox.shared.refresh()
++                        if url.host == "share-setup" {
++                            ShareSetupCenter.shared.present(source: "deeplink")
++                            return
++                        }
+                     }
+                     PlaySaveDeepLinkBus.shared.forward(url)
+                 }
+                 // Also re-check whenever the app comes to the foreground.
+                 .onChange(of: scenePhase) { phase in
+-                    if phase == .active { ShareInbox.shared.refresh() }
++                    if phase == .active {
++                        ShareInbox.shared.refresh()
++                        // PLA-29: first share from a social app → "Pin PlaySave" prompt.
++                        ShareSetupCenter.shared.checkOnForeground()
++                    }
+                 }
+         }
+     }
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/SessionKeychain.swift mac-new/Playbook/SessionKeychain.swift
+--- mac-base/Playbook/SessionKeychain.swift	2026-12-10 18:31:32.460042131 -0600
++++ mac-new/Playbook/SessionKeychain.swift	2026-12-10 18:45:59.752586535 -0600
+@@ -28,14 +28,37 @@
+         } else {
+             delete(account: signedInAccount)
+         }
++        mirrorToShared()
+     }
+ 
+-    static func sessionJSON() -> String? { get(account: sessionAccount) }
++    /// PLA-29: copy the session into the shared keychain group so the share
++    /// extension can tell signed-in from signed-out. Called on save and launch.
++    static func mirrorToShared() {
++        #if DEBUG
++        // Simulator QA only: pretend a coach is signed in (extension signed-in state).
++        if ProcessInfo.processInfo.environment["PB_QA_SHARED_SESSION"] == "1" {
++            PlaySaveSharedKeychain.set(account: PlaySaveSharedKeychain.sessionAccount, value: "qa")
++            PlaySaveSharedKeychain.set(account: "mirrored", value: "1")
++            return
++        }
++        #endif
++        PlaySaveSharedKeychain.set(account: PlaySaveSharedKeychain.sessionAccount, value: sessionJSON())
++        PlaySaveSharedKeychain.set(account: "mirrored", value: "1")
++    }
++
++    static func sessionJSON() -> String? {
++        #if DEBUG
++        // Simulator QA only: a fake supabase-js session so the web shows signed-in screens.
++        if let qa = ProcessInfo.processInfo.environment["PB_QA_WEB_SESSION"] { return qa }
++        #endif
++        return get(account: sessionAccount)
++    }
+ 
+     static func hasSignedIn() -> Bool { get(account: signedInAccount) == "1" }
+ 
+     /// Must be added to the WKUserContentController before the first load.
+     static func startupUserScript() -> WKUserScript {
++        mirrorToShared()
+         let sessionLiteral = jsStringLiteral(sessionJSON() ?? "")
+         let signedIn = hasSignedIn() ? "true" : "false"
+         let source = """
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/ShareInbox.swift mac-new/Playbook/ShareInbox.swift
+--- mac-base/Playbook/ShareInbox.swift	2026-12-10 18:31:32.460042131 -0600
++++ mac-new/Playbook/ShareInbox.swift	2026-12-10 18:31:32.480042052 -0600
+@@ -28,13 +28,25 @@
+ 
+     /// Remove items the web app confirmed it added.
+     func markIngested(_ urls: [String]) {
+-        guard let url = Self.fileURL() else { return }
+-        var arr = Self.readFile()
+-        arr.removeAll { urls.contains($0["url"] ?? "") }
+-        if let data = try? JSONSerialization.data(withJSONObject: arr) {
+-            try? data.write(to: url, options: .atomic)
++        // PLA-29: remember saved links (duplicate check in the extension) and
++        // delete preview image files that are no longer needed. Coordinated
++        // write: the share extension may be adding to the same file.
++        PlaySaveSavedHistory.add(urls)
++        var remaining: [[String: String]] = []
++        PlaySaveAppGroup.update("pendingCategorized.json") { data in
++            var arr = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[String: String]] } ?? []
++            for item in arr where urls.contains(item["url"] ?? "") {
++                for key in ["image", "thumb"] {
++                    if let name = item[key], let dir = PlaySaveAppGroup.mediaDir {
++                        try? FileManager.default.removeItem(at: dir.appendingPathComponent((name as NSString).lastPathComponent))
++                    }
++                }
++            }
++            arr.removeAll { urls.contains($0["url"] ?? "") }
++            remaining = arr
++            data = try? JSONSerialization.data(withJSONObject: arr)
+         }
+-        pending = arr
++        pending = remaining
+     }
+ 
+     private static func readFile() -> [[String: String]] {
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook/ShareSetupWalkthrough.json mac-new/Playbook/ShareSetupWalkthrough.json
+--- mac-base/Playbook/ShareSetupWalkthrough.json	1969-12-31 18:00:00.000000000 -0600
++++ mac-new/Playbook/ShareSetupWalkthrough.json	2026-12-10 18:45:34.364687689 -0600
+@@ -0,0 +1,11 @@
++{
++ "steps": [
++  0,
++  3.0,
++  4.4,
++  6.2,
++  8.0,
++  10.0
++ ],
++ "source": "xcrun simctl io recordVideo; iOS 26.5 Simulator (iPhone 17 Pro); Safari share sheet; recorded Dec 10 2026 6:42 PM CT; step segments (source seconds) [(17.4, 21.2), (21.2, 25.6), (25.6, 28.0), (30.3, 32.5), (35.6, 38.2), (39.8, 43.0), (46.3, 50.0)] sped up"
++}
+\ No newline at end of file
+diff -ruN '--exclude=xcuserdata' '--exclude=PlaybookUITests' '--exclude=*.mp4' mac-base/Playbook.xcodeproj/project.pbxproj mac-new/Playbook.xcodeproj/project.pbxproj
+--- mac-base/Playbook.xcodeproj/project.pbxproj	2026-12-10 18:31:32.464042116 -0600
++++ mac-new/Playbook.xcodeproj/project.pbxproj	2026-12-10 18:31:32.484042036 -0600
+@@ -385,7 +385,7 @@
+ 				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
+ 				CODE_SIGN_ENTITLEMENTS = PlaySave/PlaySave.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				INFOPLIST_FILE = PlaySave/Info.plist;
+@@ -396,7 +396,7 @@
+ 					"@executable_path/Frameworks",
+ 					"@executable_path/../../Frameworks",
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook.PlaySave;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				SKIP_INSTALL = YES;
+@@ -415,7 +415,7 @@
+ 				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
+ 				CODE_SIGN_ENTITLEMENTS = PlaySave/PlaySave.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				INFOPLIST_FILE = PlaySave/Info.plist;
+@@ -426,7 +426,7 @@
+ 					"@executable_path/Frameworks",
+ 					"@executable_path/../../Frameworks",
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook.PlaySave;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				SKIP_INSTALL = YES;
+@@ -567,7 +567,7 @@
+ 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+ 				CODE_SIGN_ENTITLEMENTS = Playbook/Playbook.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				ENABLE_PREVIEWS = YES;
+ 				GENERATE_INFOPLIST_FILE = YES;
+@@ -583,7 +583,7 @@
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+@@ -603,7 +603,7 @@
+ 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+ 				CODE_SIGN_ENTITLEMENTS = Playbook/Playbook.entitlements;
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				ENABLE_PREVIEWS = YES;
+ 				GENERATE_INFOPLIST_FILE = YES;
+@@ -619,7 +619,7 @@
+ 					"$(inherited)",
+ 					"@executable_path/Frameworks",
+ 				);
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.Playbook;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+@@ -637,11 +637,11 @@
+ 			buildSettings = {
+ 				BUNDLE_LOADER = "$(TEST_HOST)";
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookTests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+@@ -659,11 +659,11 @@
+ 			buildSettings = {
+ 				BUNDLE_LOADER = "$(TEST_HOST)";
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookTests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+@@ -680,10 +680,10 @@
+ 			isa = XCBuildConfiguration;
+ 			buildSettings = {
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookUITests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+@@ -700,10 +700,10 @@
+ 			isa = XCBuildConfiguration;
+ 			buildSettings = {
+ 				CODE_SIGN_STYLE = Automatic;
+-				CURRENT_PROJECT_VERSION = 16;
++				CURRENT_PROJECT_VERSION = 17;
+ 				DEVELOPMENT_TEAM = QDC2GGJ44D;
+ 				GENERATE_INFOPLIST_FILE = YES;
+-				MARKETING_VERSION = 1.0.1;
++				MARKETING_VERSION = 1.0.2;
+ 				PRODUCT_BUNDLE_IDENTIFIER = com.wymas.PlaybookUITests;
+ 				PRODUCT_NAME = "$(TARGET_NAME)";
+ 				STRING_CATALOG_GENERATE_SYMBOLS = NO;

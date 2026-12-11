@@ -1,0 +1,11 @@
+{
+ "steps": [
+  0,
+  3.0,
+  4.4,
+  6.2,
+  8.0,
+  10.0
+ ],
+ "source": "xcrun simctl io recordVideo; iOS 26.5 Simulator (iPhone 17 Pro); Safari share sheet; recorded Dec 10 2026 6:42 PM CT; step segments (source seconds) [(17.4, 21.2), (21.2, 25.6), (25.6, 28.0), (30.3, 32.5), (35.6, 38.2), (39.8, 43.0), (46.3, 50.0)] sped up"
+}
