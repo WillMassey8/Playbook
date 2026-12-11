@@ -40,7 +40,8 @@ for (const S of SHELLS) {
     const errors = [];
     pg.on("pageerror", e => errors.push(String(e.message)));
     await pg.goto(BASE, { waitUntil: "domcontentloaded" });
-    const at = (step) => pg.locator(`[data-testid="onboarding"][data-step="${step}"]`).waitFor({ timeout: 15000 });
+    let shotN = 0;
+    const at = async (step) => { await pg.locator(`[data-testid="onboarding"][data-step="${step}"]`).waitFor({ timeout: 15000 }); if (SHOTS && S.shell?.build === "18") { await pg.waitForTimeout(900); await pg.screenshot({ path: `${SHOTS}/onb-${String(++shotN).padStart(2, "0")}-${step}.png` }); } };
     await at("welcome");
     await pg.getByTestId("qs-get-started").click();
     await at("name");

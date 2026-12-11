@@ -1,0 +1,33 @@
+--- Playbook-backup-before-build18-20261211-0108/Playbook/PlaySaveShareSetup.swift	2026-12-11 01:08:20
++++ Playbook/Playbook/PlaySaveShareSetup.swift	2026-12-11 01:08:30
+@@ -55,9 +55,16 @@
+         }
+     }
+ 
+-    func setCoachName(_ name: String?) {
+-        let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+-        guard let clean, !clean.isEmpty, clean != state.coachFirstName else { return }
++    /// `allowClear`: the web's explicit {type:"coachName"} message (onboarding / Profile)
++    /// may clear the name; the checklist's optional firstName never does.
++    func setCoachName(_ name: String?, allowClear: Bool = false) {
++        let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        if clean.isEmpty {
++            guard allowClear, state.coachFirstName != nil else { return }
++            state = ShareSetupState.mutate { $0.coachFirstName = nil }
++            return
++        }
++        guard clean != state.coachFirstName else { return }
+         state = ShareSetupState.mutate { $0.coachFirstName = clean }
+     }
+ 
+--- Playbook-backup-before-build18-20261211-0108/Playbook/ContentView.swift	2026-12-11 01:08:20
++++ Playbook/Playbook/ContentView.swift	2026-12-11 01:08:30
+@@ -382,7 +382,7 @@
+                 default: center.injectState()
+                 }
+             case "coachName":
+-                ShareSetupCenter.shared.setCoachName(body["name"] as? String)
++                ShareSetupCenter.shared.setCoachName(body["name"] as? String, allowClear: true)
+             case "persistSession":
+                 let session = body["session"] as? String
+                 let hasSignedIn = body["hasSignedIn"] as? Bool ?? false
