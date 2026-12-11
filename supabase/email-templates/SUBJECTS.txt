@@ -1,0 +1,6 @@
+Supabase Dashboard → Authentication → Emails → Templates (paste each .html into the matching template's body, and set the subject)
+
+Confirm sign up   (confirm_signup.html)   Subject: Confirm your PlaySave email
+Reset password    (reset_password.html)   Subject: Reset your PlaySave password
+Change email      (change_email.html)     Subject: Confirm your new PlaySave email
+Magic link        (magic_link.html)       Subject: Your PlaySave sign-in link   (unused by the app today)

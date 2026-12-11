@@ -26,6 +26,8 @@ import ShareSetupGroup from "./ShareSetupGroup";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
 import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
+import { AuthLanding } from "./AuthLanding";
+import { friendlyEmailAuthError, INITIAL_AUTH_LINK } from "./lib/emailAuth";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 
 /** Hosted on the same Vercel origin the WebView loads — required for App Store Connect. */
@@ -6200,7 +6202,7 @@ function ShareCardModal({ play, onClose }: {
 
 
 // ─── Password reset (email link → set a new password) ────────────────────────
-let pendingPasswordRecovery = typeof window !== "undefined" && /type=recovery/.test(window.location.hash);
+let pendingPasswordRecovery = false; // reset links are handled by <AuthLanding/>
 function PasswordResetSheet() {
   const [open, setOpen] = useState(pendingPasswordRecovery);
   const [pw, setPw] = useState("");
@@ -7651,11 +7653,7 @@ function friendlyAuthError(msg: string): string | null {
     return "Sign in with Apple didn't finish. Try again, or sign in with email.";
   if (/provider is not enabled|unsupported provider/i.test(msg))
     return "Sign in with Apple isn't available right now. Please try again shortly.";
-  if (/email not confirmed/i.test(msg))
-    return "Confirm your email first (check your inbox), then sign in.";
-  if (/invalid login credentials/i.test(msg))
-    return "That email and password don't match. Try again.";
-  return msg;
+  return friendlyEmailAuthError(msg);
 }
 
 async function signInWithAppleFlow(onDone: () => void, setErr: (m: string | null) => void) {
@@ -7682,7 +7680,12 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
   onDone:()=>void; initialPhase?: "welcome" | "email"; onExitEmail?: () => void;
 }) {
   const { label: coachL } = useCoachName();
-  const [phase, setPhase]     = useState<"welcome"|"email">(initialPhase);
+  const [phase, setPhase]     = useState<"welcome"|"email"|"check">(initialPhase);
+  // Set when a new account is waiting for its confirmation email. The password
+  // stays in memory only, so "I've confirmed" can sign in without retyping.
+  const [pending, setPending] = useState<{ email: string; pass: string } | null>(null);
+  const [resendIn, setResendIn] = useState(0);
+  const [info, setInfo] = useState<string | null>(null);
   useEffect(() => { trackScreen(`auth_${phase}`); }, [phase]);
   const [sheet, setSheet]     = useState<"none"|"open">("none");
   const [email, setEmail]     = useState("");
@@ -7721,26 +7724,33 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
     setLoading(true);
     setAuthErr(null);
     // Try to sign in; if the account doesn't exist yet, create it.
-    const signIn = await supabase.auth.signInWithPassword({ email, password: pass });
+    const addr = email.trim();
+    const signIn = await supabase.auth.signInWithPassword({ email: addr, password: pass });
     if (!signIn.error && signIn.data.session) {
       setLoading(false);
       onDone();
       return;
     }
     if (signIn.error && /email not confirmed/i.test(signIn.error.message)) {
+      // Right password, email not confirmed yet: send them to the "Check your email" screen.
       setLoading(false);
-      setAuthErr(friendlyAuthError(signIn.error.message));
+      openCheck(addr, pass, false);
       return;
     }
+    // The coach's first name rides along so the confirmation email can say "Hi Coach Dan".
+    const first = getCoachName().split(/\s+/)[0] ?? "";
     const signUp = await supabase.auth.signUp({
-      email, password: pass,
-      options: { emailRedirectTo: "https://playbook-pink.vercel.app" },
+      email: addr, password: pass,
+      options: { emailRedirectTo: "https://playbook-pink.vercel.app", ...(first ? { data: { coach_name: getCoachName(), coach_first_name: first } } : {}) },
     });
     setLoading(false);
     if (signUp.error) {
-      // If sign-up fails because the user exists, the original sign-in error
-      // (wrong password) is the useful message.
-      setAuthErr(friendlyAuthError(signIn.error?.message ?? signUp.error.message));
+      // Sign-up failed. If it's the email limit or a network problem, say that
+      // (not "wrong password"); if the account already exists, the sign-in
+      // error (wrong password) is the useful message.
+      const su = signUp.error.message;
+      const useSignUp = /rate limit|too many|for security purposes|failed to fetch|load failed|network|database error|unexpected|5\d\d/i.test(su) || !signIn.error;
+      setAuthErr(friendlyAuthError(useSignUp ? su : signIn.error!.message));
       return;
     }
     // Supabase answers sign-up for an existing email with an obfuscated user
@@ -7753,10 +7763,60 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
     if (signUp.data.session) {
       onDone();
     } else {
-      // Email confirmation is on — no session until the link is clicked.
+      // Email confirmation is on — no session until the link is tapped.
       track("sign_up_completed", { method: "email", confirmation_pending: true });
-      setAuthErr("Account created. Check your email for a confirmation link, then come back and sign in.");
+      openCheck(addr, pass);
     }
+  }
+
+  function openCheck(addr: string, pw: string, justSent = true) {
+    setPending({ email: addr, pass: pw });
+    setAuthErr(null); setInfo(null); setResendIn(justSent ? 30 : 0);
+    setPhase("check");
+    haptic("success");
+  }
+
+  // Counts down the "Resend" button.
+  useEffect(() => {
+    if (phase !== "check" || resendIn <= 0) return;
+    const t = window.setTimeout(() => setResendIn(n => Math.max(0, n - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [phase, resendIn]);
+
+  const checkingRef = useRef(false);
+  /** Try to sign in with the credentials just entered. `quiet` = automatic retry when the coach returns from Mail. */
+  async function tryConfirmedSignIn(quiet: boolean) {
+    if (!pending || checkingRef.current) return;
+    checkingRef.current = true;
+    if (!quiet) { setLoading(true); setAuthErr(null); setInfo(null); }
+    const r = await supabase.auth.signInWithPassword({ email: pending.email, password: pending.pass });
+    checkingRef.current = false;
+    if (!quiet) setLoading(false);
+    if (!r.error && r.data.session) { haptic("success"); onDone(); return; }
+    if (quiet) return;
+    haptic("warning");
+    if (r.error && /email not confirmed/i.test(r.error.message))
+      setAuthErr("Not confirmed yet. Open the email we sent, tap the link, then tap here again.");
+    else setAuthErr(friendlyAuthError(r.error?.message ?? ""));
+  }
+  // Coming back from Mail / Safari: check automatically.
+  useEffect(() => {
+    if (phase !== "check") return;
+    const onVis = () => { if (document.visibilityState === "visible") void tryConfirmedSignIn(true); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", onVis);
+    return () => { document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", onVis); };
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function resendConfirmation() {
+    if (!pending || resendIn > 0 || loading) return;
+    setLoading(true); setAuthErr(null); setInfo(null);
+    const { error } = await supabase.auth.resend({ type: "signup", email: pending.email, options: { emailRedirectTo: "https://playbook-pink.vercel.app" } });
+    setLoading(false);
+    if (error) { setAuthErr(friendlyAuthError(error.message)); return; }
+    haptic("light");
+    setResendIn(30);
+    setInfo(`Sent again to ${pending.email}.`);
   }
 
   async function sendPasswordReset() {
@@ -7765,11 +7825,61 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
       setAuthErr("Type your email address above, then tap Forgot password.");
       return;
     }
-    setLoading(true);
+    setLoading(true); setInfo(null); setAuthErr(null);
     const { error } = await supabase.auth.resetPasswordForEmail(addr, { redirectTo: "https://playbook-pink.vercel.app" });
     setLoading(false);
-    setAuthErr(error ? friendlyAuthError(error.message)
-      : `If ${addr} has a PlaySave account, we just emailed it a link to set a new password.`);
+    if (error) { haptic("warning"); setAuthErr(friendlyAuthError(error.message)); return; }
+    haptic("success");
+    setInfo(`If ${addr} has a PlaySave account, we just emailed it a link to set a new password. Check your spam folder if you don't see it.`);
+  }
+
+  // ── Check your email (new account waiting for its confirmation link) ──────
+  if (phase === "check" && pending) {
+    const quiet: React.CSSProperties = { background:"none", border:"none", cursor:"pointer", minHeight:44, padding:"0 8px",
+      color:STEEP.ink, fontSize:15, fontWeight:500, textDecoration:"underline", textUnderlineOffset:3, fontFamily:STEEP.sans };
+    return (
+      <div data-testid="check-email" style={{ height:"100%", display:"flex", flexDirection:"column", background: STEEP.fog }}>
+        <button onClick={() => { setAuthErr(null); setInfo(null); setPhase("email"); }}
+          style={{ background:"none", border:"none", cursor:"pointer",
+            padding:"calc(18px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 8px", display:"flex", alignItems:"center",
+            gap:6, color:STEEP.graphite, fontSize:13, alignSelf:"flex-start" }}>
+          <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
+            <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+          </svg>
+          Back
+        </button>
+        <div style={{ flex:1, display:"flex", flexDirection:"column", justifyContent:"center", padding:"0 28px 40px" }}>
+          <div style={{ marginBottom:28 }}>
+            <div style={{ fontSize:26, fontWeight:400, color:STEEP.ink, fontFamily:STEEP.serif, letterSpacing:"-0.025em", marginBottom:10 }}>
+              Check your email
+            </div>
+            <div style={{ fontSize:15, color:STEEP.graphite, letterSpacing:"-0.009em", lineHeight:1.45 }}>
+              We sent a link to <b style={{ color:STEEP.ink, fontWeight:600, wordBreak:"break-all" }}>{pending.email}</b>.
+              Tap it, then come back here. Don't see it? Check your spam folder.
+            </div>
+          </div>
+          {authErr && (
+            <div role="alert" style={{ fontSize:13, color:"#c0392b", lineHeight:1.4, marginBottom:14 }}>{authErr}</div>
+          )}
+          {info && (
+            <div role="status" style={{ fontSize:13, color:STEEP.field, lineHeight:1.4, marginBottom:14 }}>{info}</div>
+          )}
+          <GlowButton accent label={loading ? "…" : "I've confirmed my email"} disabled={loading}
+            onPress={() => { void tryConfirmedSignIn(false); }} />
+          <div style={{ display:"flex", flexDirection:"column", alignItems:"center", marginTop:10 }}>
+            <button type="button" data-testid="resend-confirmation" disabled={resendIn > 0 || loading}
+              onClick={() => { void resendConfirmation(); }}
+              style={{ ...quiet, opacity: resendIn > 0 ? 0.5 : 1, cursor: resendIn > 0 ? "default" : "pointer" }}>
+              {resendIn > 0 ? `Resend email (${resendIn}s)` : "Resend email"}
+            </button>
+            <button type="button" style={{ ...quiet, color:STEEP.graphite, fontWeight:400 }}
+              onClick={() => { setPending(null); setPass(""); setAuthErr(null); setInfo(null); setPhase("email"); }}>
+              Use a different email
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   // ── Email form ────────────────────────────────
@@ -7835,9 +7945,15 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
             </button>
           </div>
           {authErr && (
-            <div style={{ fontSize:13, color:"#c0392b", lineHeight:1.4,
+            <div role="alert" style={{ fontSize:13, color:"#c0392b", lineHeight:1.4,
               marginBottom:14, letterSpacing:"-0.009em" }}>
               {authErr}
+            </div>
+          )}
+          {info && (
+            <div role="status" data-testid="auth-info" style={{ fontSize:13, color:STEEP.field, lineHeight:1.4,
+              marginBottom:14, letterSpacing:"-0.009em" }}>
+              {info}
             </div>
           )}
           <GlowButton accent
@@ -8047,6 +8163,7 @@ export default function App() {
   const skipAuth = import.meta.env.DEV && new URLSearchParams(window.location.search).get("skip") === "1";
   const [authed, setAuthed]       = useState(skipAuth);
   const [authReady, setAuthReady] = useState(skipAuth);
+  const [authLink, setAuthLink] = useState(INITIAL_AUTH_LINK); // confirm-email / reset-password link return
 
   // Real Supabase session gates the app. Do not render the landing page until
   // getSession() (and any silent refresh) has settled — otherwise a returning
@@ -8898,7 +9015,9 @@ export default function App() {
           fontFamily: STEEP.sans, WebkitFontSmoothing:"antialiased",
           color: isDark ? "#fff" : STEEP.ink,
         }}>
-          {!authReady
+          {authLink
+            ? <AuthLanding link={authLink} onDone={() => setAuthLink(null)} />
+            : !authReady
             ? <SessionRestoreScreen />
             : showOnboarding
             ? <QuickStartOnboarding authed={authed}
