@@ -153,9 +153,32 @@ export function shellCan(cap: string): boolean {
   return !!shellInfo()?.caps?.includes(cap);
 }
 
-/** Success / selection / light / warning haptics → UIFeedbackGenerator in the shell; no-op on the web. */
-export function haptic(style: "success" | "selection" | "light" | "warning") {
-  try { if (NativeBridge.available) NativeBridge.post({ type: "haptic", style }); } catch { /* not bridged */ }
+/**
+ * Haptic styles, weakest → strongest. The shell (build 19+, cap "haptics2") plays each with a
+ * retained, prepared UIFeedbackGenerator on the main thread:
+ *   selection = chip / toggle / row, light = secondary button, soft = quiet confirm,
+ *   medium = primary button (Continue), rigid / heavy = big moments,
+ *   success / warning / error = notification haptics, celebrate = success + a short tap burst.
+ * Older shells only know success / warning / light / medium / selection, so the rest degrade.
+ */
+export type HapticStyle = "selection" | "light" | "soft" | "medium" | "rigid" | "heavy" | "success" | "warning" | "error" | "celebrate";
+const OLD_SHELL_STYLE: Record<HapticStyle, string> = {
+  selection: "selection", light: "light", soft: "light", medium: "medium", rigid: "medium", heavy: "medium",
+  success: "success", warning: "warning", error: "warning", celebrate: "success",
+};
+let lastHapticAt = 0;
+/** ms timestamp of the last haptic the app asked for (the global tap layer uses it to avoid doubling up). */
+export function lastHaptic(): number { return lastHapticAt; }
+export function haptic(style: HapticStyle) {
+  lastHapticAt = Date.now();
+  try {
+    if (!NativeBridge.available) return;
+    NativeBridge.post({ type: "haptic", style: shellCan("haptics2") ? style : OLD_SHELL_STYLE[style] });
+  } catch { /* not bridged */ }
+}
+/** Touch-down: wake the Taptic Engine so the tap that follows fires with no latency (shell build 19+). */
+export function hapticPrepare() {
+  try { if (NativeBridge.available && shellCan("haptics2")) NativeBridge.post({ type: "haptic", style: "prepare" }); } catch { /* not bridged */ }
 }
 
 /** Hand a link to the native iOS share sheet. Returns false when there is no

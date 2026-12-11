@@ -53,7 +53,8 @@ a { -webkit-tap-highlight-color: transparent; }
 button:focus:not(:focus-visible), a:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible) { outline: none; }
 /* iOS zooms into any field under 16px when it is focused. */
 @media (pointer: coarse) {
-  input, textarea, select { font-size: max(16px, 1em) !important; }
+  /* A floor, not an override: inline sizes (the 24 px name field…) win; lib/inputGuard.ts lifts anything smaller. */
+  input, textarea, select { font-size: 16px; }
 }
 /* Inner scrollers never chain their bounce to the page behind a sheet. */
 [role="dialog"], [data-testid="screen"] * { overscroll-behavior-y: contain; }
@@ -75,4 +76,12 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible), [role="button"]:f
 [role="dialog"] input::placeholder, [data-testid="newcat"] input::placeholder { color: #55705E; opacity: 0.8; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+
+/* Native splash hand-off (build 19+): welcome content fades in 0.20 s ease-out once the splash starts
+   revealing the page (Cal AI: headline + button reach 90 % in ~0.12-0.2 s as the logo leaves). */
+[data-testid="onboarding"][data-step="welcome"] > :not(style) { transition: opacity .2s cubic-bezier(.22, 1, .36, 1); }
+html[data-pb-splash="hold"] [data-testid="onboarding"][data-step="welcome"] > :not(style) { opacity: 0 !important; transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="onboarding"][data-step="welcome"] > :not(style) { transition: opacity .1s linear; }
 }

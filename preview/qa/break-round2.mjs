@@ -30,12 +30,10 @@ async function stubIngest(ctx) {
 }
 async function signInEmail(page) {
   // Landing or welcome
-  const gs = page.getByRole("button", { name: "Get Started" });
+  const gs = page.getByTestId("qs-get-started");
   if (await gs.count()) {
-    await page.getByText("I already have an account", { exact: true }).click();
+    await page.getByTestId("qs-have-account").click();
     await page.getByText("Sign in with email", { exact: true }).click();
-  } else if (await page.getByText("Welcome back", { exact: false }).count()) {
-    await page.getByRole("button", { name: "Sign in with email" }).click();
   } else if (await page.getByText("Sign in with email", { exact: true }).count()) {
     await page.getByText("Sign in with email", { exact: true }).click();
   }
@@ -91,10 +89,8 @@ await test("wrong password and empty/huge email inputs", async () => {
   const ctx = await browser.newContext({ ...devices["iPhone 15 Pro"] });
   const page = await ctx.newPage();
   await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
-  await page.getByText("I already have an account", { exact: true }).or(page.getByText("Welcome back")).first().waitFor({ timeout: 20000 });
-  if (await page.getByText("I already have an account", { exact: true }).count()) {
-    await page.getByText("I already have an account", { exact: true }).click();
-  }
+  await page.getByTestId("qs-have-account").waitFor({ timeout: 20000 });
+  await page.getByTestId("qs-have-account").click();
   await page.getByText("Sign in with email", { exact: true }).click();
   await page.getByPlaceholder("Email address").waitFor({ timeout: 10000 });
   await page.getByRole("button", { name: "Continue" }).click();
@@ -286,7 +282,7 @@ await test("rotation does not crash; rapid tab switches stay up", async () => {
   await ctx.close();
 });
 
-await test("session: reload stays signed in; sign out goes to Welcome back", async () => {
+await test("session: reload stays signed in; sign out goes to the onboarding welcome (never Welcome back)", async () => {
   const { ctx, page } = await signedIn();
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 20000 });
@@ -295,10 +291,13 @@ await test("session: reload stays signed in; sign out goes to Welcome back", asy
   await page.getByText("Sign Out", { exact: true }).click();
   await page.getByText("Sign out of PlaySave?", { exact: false }).waitFor({ timeout: 5000 });
   await page.getByRole("button", { name: "Sign Out" }).last().click();
-  await page.getByText("Welcome back", { exact: false }).waitFor({ timeout: 15000 });
+  await page.getByTestId("qs-get-started").waitFor({ timeout: 15000 });
   const b = await bodyOf(page);
-  expect(/Welcome back|Sign in with email/i.test(b), "expected Welcome back, got " + b.slice(0, 120));
-  expect(!/Get Started/.test(b) || !/Already have an account/.test(b), "Get Started after sign out");
+  expect(!/Welcome back/i.test(b), "old Welcome back screen shown after sign out");
+  expect(/Already have an account/.test(b), "no sign-in link on the welcome");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByTestId("qs-get-started").waitFor({ timeout: 15000 });
+  expect(!/Welcome back/i.test(await bodyOf(page)), "Welcome back after relaunch");
   await ctx.close();
 });
 

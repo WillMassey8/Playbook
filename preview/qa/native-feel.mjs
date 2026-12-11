@@ -270,6 +270,8 @@ await test("failed Delete Account shows an inline error, never a browser alert()
 await test("text fields: 16px+ (no focus zoom), no autocorrect/caps on email, URL and search", async () => {
   const s = await session({ signedIn: false });
   const email = s.page.locator('input[type="email"]');
+  const have = s.page.getByTestId("qs-have-account");
+  if (await have.count()) { await have.click(); await s.page.waitForTimeout(600); }
   for (let i = 0; i < 3 && !(await email.count()); i++) {
     const btn = s.page.getByText(/(Sign in|Continue) with email/i).first();
     if (await btn.count()) { await btn.click(); await s.page.waitForTimeout(600); }

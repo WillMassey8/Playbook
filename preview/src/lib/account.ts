@@ -1,8 +1,8 @@
 import { supabase } from "./supabase";
 import { NativeBridge } from "./nativeBridge";
 import { clearCachedSession, withExplicitSignOut } from "./session";
-import { setCoachName } from "./coachName";
 import { trackSignedOut, trackAccountDeleted } from "./analytics";
+import { setCoachName } from "./coachName";
 
 const USER_PLAYS_KEY = "playbook.userPlays.v1";
 

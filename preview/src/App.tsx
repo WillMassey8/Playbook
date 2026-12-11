@@ -14,7 +14,6 @@ import {
   syncAuthTokenToNative,
 } from "./lib/account";
 import {
-  hasSignedInBefore,
   isExplicitSignOut,
   markHasSignedIn,
   parseStoredSession,
@@ -25,6 +24,7 @@ import LimitPaywallSheet from "./LimitPaywallSheet";
 import ShareSetupGroup from "./ShareSetupGroup";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
+import { signalWebReady, installSplashRelease } from "./lib/splash";
 import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 
@@ -2782,7 +2782,7 @@ function SearchField({ value, onChange, placeholder, autoFocus }: {
         style={{ width: "100%", boxSizing: "border-box", padding: "12px 40px 12px 40px",
           borderRadius: 14, border: `1px solid ${T.divider}`,
           background: isDark ? "rgba(255,255,255,0.06)" : STEEP.white,
-          color: T.text, fontSize: 15, fontFamily: STEEP.sans, outline: "none",
+          color: T.text, fontSize: 16, fontFamily: STEEP.sans, outline: "none",
           letterSpacing: "-0.009em" }}
       />
       {value && (
@@ -4608,7 +4608,7 @@ function CoachNameGroup() {
           onChange={e => setDraft(e.target.value)} onBlur={save}
           onKeyDown={e => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
           style={{ flex:1, minWidth:0, height:36, border:"none", outline:"none", background:"transparent", textAlign:"right",
-            fontSize:15, color:T.textSec, fontFamily:STEEP.sans }} />
+            fontSize: 16, color:T.textSec, fontFamily:STEEP.sans }} />
       </div>
       <div style={{ padding:"0 16px 10px", fontSize:12, color:T.textFaint }}>PlaySave will call you {label}.</div>
     </SettingsGroup>
@@ -5422,7 +5422,7 @@ function DeleteConfirmInput({ onConfirmed, onCancel, busy }:
         style={{ background: isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)",
           border:`1px solid ${ready ? "rgba(255,77,77,0.5)" : T.glassBT}`,
           borderRadius:10, padding:"10px 14px", color:T.text,
-          fontSize:14, outline:"none", textAlign:"center",
+          fontSize: 16, outline:"none", textAlign:"center",
           letterSpacing:"0.06em" }}
       />
       <button onClick={() => { void onConfirmed(); }} disabled={!ready}
@@ -6233,7 +6233,7 @@ function PasswordResetSheet() {
           <input aria-label="New password" type={show ? "text" : "password"} value={pw} autoComplete="new-password"
             onChange={e => setPw(e.target.value)} placeholder="New password (at least 6 characters)"
             style={{ width:"100%", boxSizing:"border-box", background:STEEP.fog, border:`1px solid ${STEEP.dove}`, borderRadius:16,
-              padding:"15px 76px 15px 16px", fontSize:15, color:STEEP.ink, outline:"none" }} />
+              padding:"15px 76px 15px 16px", fontSize: 16, color:STEEP.ink, outline:"none" }} />
           <button type="button" onClick={() => setShow(v => !v)} aria-label={show ? "Hide password" : "Show password"}
             style={{ position:"absolute", right:6, top:"50%", transform:"translateY(-50%)", minHeight:44, minWidth:60,
               background:"none", border:"none", color:STEEP.ink, fontSize:14, fontWeight:600, cursor:"pointer" }}>{show ? "Hide" : "Show"}</button>
@@ -6301,18 +6301,19 @@ const QS_ROLES = ["Head coach", "Offensive coordinator", "Defensive coordinator"
 const QS_LEVELS = ["Youth", "Middle school", "High school", "College", "Pro or semi-pro"];
 const QS_SIDES = ["Offense", "Defense", "Special teams", "All of it"];
 const QS_SOURCES = ["Instagram", "TikTok", "X", "YouTube", "Facebook", "Hudl or other"];
-const QS_HABITS = ["Screenshots", "Camera roll", "Bookmarks", "I don't"];
+const QS_HABITS = ["Screen recordings", "Group chat", "Notebook or whiteboard", "Bookmarks", "No system yet"];
 const QS_SUBS: Record<string, string> = {
   "Offense": "Schemes, concepts and routes", "Defense": "Fronts, coverages and blitzes",
   "Special teams": "Kicking, punting and returns", "All of it": "Every phase of the game",
-  "Screenshots": "They pile up in my photos", "Camera roll": "Screen recordings and videos",
-  "Bookmarks": "Saved posts and links", "I don't": "Good plays get lost",
+  "Screen recordings": "They pile up in my camera roll", "Group chat": "I send clips to my staff chat",
+  "Notebook or whiteboard": "I write plays down by hand", "Bookmarks": "Saved posts and links",
+  "No system yet": "I scroll back to find them",
 };
-const QS_GOALS = ["Build my playbook", "Prep for game week", "Share with my staff", "Study new schemes", "Teach my players"];
+const QS_GOALS = ["Save plays I find", "Organize my playbook", "Prep for game week", "Share with my staff", "Teach my players"];
 // The demo clip on "Label your first play": the app's own seeded feed clip
 // (an X post the app already ships as /sample-play.mp4 — not IG/FB).
 const QS_DEMO_CLIP = { src: "/sample-play.mp4", title: "Screen Pass – Bubble Concept", folder: "Screen Game" };
-const QS_LABEL_FOLDERS = ["Screen Game", "Quick Game", "Play Action", "Inside Zone", "RPOs", "Trick Plays"];
+const QS_DEMO_URL = "https://x.com/i/status/1980441997854011558"; // the seeded X post that ships as /sample-play.mp4
 
 function readQs(): QsState | null {
   try {
@@ -6365,6 +6366,7 @@ const QS_CSS = `
   100% { transform: translate(calc(var(--dx) * 1.15), calc(var(--dy) + 160px)) rotate(calc(var(--r) * 1.6)) scale(1); opacity: 0 }
 }
 @keyframes qsSpin { to { transform: rotate(360deg) } }
+@keyframes qsLine { from { stroke-dashoffset: 1 } to { stroke-dashoffset: 0 } }
 @keyframes qsRipple { from { transform: scale(.8); opacity: .8 } to { transform: scale(2.3); opacity: 0 } }
 [data-testid="onboarding"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 [data-testid="onboarding"] input { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
@@ -6403,7 +6405,7 @@ function QsPrimary({ label, onPress, disabled = false, testId, light = false }: 
 }) {
   return (
     <button type="button" className="qs-press qs-cta" data-testid={testId} disabled={disabled}
-      onClick={() => { if (disabled) return; haptic("light"); onPress(); }}
+      onClick={() => { if (disabled) return; haptic("medium"); onPress(); }}
       style={{ width: "100%", height: `clamp(52px, ${qsH(57.5)}, 60px)`, borderRadius: 999, border: "none", fontFamily: QS.sans,
         background: disabled ? QS.disabled : light ? "#fff" : QS.cta, color: light ? QS.ink : "#fff",
         fontSize: qsF(17, 16), fontWeight: 600, letterSpacing: "-0.01em", cursor: disabled ? "default" : "pointer",
@@ -6415,7 +6417,7 @@ function QsPrimary({ label, onPress, disabled = false, testId, light = false }: 
 
 function QsQuiet({ label, onPress, testId }: { label: React.ReactNode; onPress: () => void; testId?: string }) {
   return (
-    <button type="button" className="qs-press" data-testid={testId} onClick={() => { haptic("selection"); onPress(); }}
+    <button type="button" className="qs-press" data-testid={testId} onClick={() => { haptic("light"); onPress(); }}
       style={{ width: "100%", minHeight: 44, marginTop: 2, background: "none", border: "none",
         color: QS.ink, fontSize: qsF(15, 14), fontWeight: 500, fontFamily: QS.sans, cursor: "pointer" }}>
       {label}
@@ -6434,7 +6436,7 @@ const QS_APPLE_GLYPH = (
 function QsAuthButton({ kind, onPress, testId }: { kind: "apple" | "email"; onPress: () => void; testId: string }) {
   const apple = kind === "apple";
   return (
-    <button type="button" className="qs-press" data-testid={testId} onClick={() => { haptic("light"); onPress(); }}
+    <button type="button" className="qs-press" data-testid={testId} onClick={() => { haptic("medium"); onPress(); }}
       style={{ width: "100%", height: `clamp(52px, ${qsH(62)}, 64px)`, borderRadius: 999, cursor: "pointer",
         border: apple ? "none" : `1px solid ${QS.line}`, background: apple ? "#000" : QS.card, color: apple ? "#fff" : QS.ink,
         display: "flex", alignItems: "center", justifyContent: "center", gap: 10,
@@ -6566,14 +6568,15 @@ const QS_ICONS: Record<string, React.ReactNode> = {
   "Defense": qi(<path d="M12 3 5 6v5c0 5 3.5 8.5 7 10 3.5-1.5 7-5 7-10V6z"/>),
   "Special teams": qi(<><path d="M12 2v20M5 7h14"/></>),
   "All of it": qi(<><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>),
-  "Screenshots": qi(<><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 6h4"/></>),
-  "Camera roll": qi(<><rect x="3" y="5" width="18" height="15" rx="2.5"/><circle cx="12" cy="12.5" r="3.5"/><path d="M8 5l1.5-2h5L16 5"/></>),
+  "Screen recordings": qi(<><rect x="6" y="2" width="12" height="20" rx="2.5"/><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r=".6" fill="currentColor"/></>),
+  "Group chat": qi(<><path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1-4A8 8 0 1 1 20 12z"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01"/></>),
+  "Notebook or whiteboard": qi(<><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 3v18M12 8h4M12 12h4"/></>),
   "Bookmarks": qi(<path d="M6 3h12v18l-6-4-6 4z"/>),
-  "I don't": qi(<><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></>),
-  "Build my playbook": qi(<><path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M4 17a3 3 0 0 1 3-3h12"/></>),
+  "No system yet": qi(<><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 1 1 3.6 2.4c-.7.4-1.1.9-1.1 1.6M12 16.6h.01"/></>),
+  "Save plays I find": qi(<><path d="M12 20.5s-8-4.6-8-10.2A4.3 4.3 0 0 1 12 8a4.3 4.3 0 0 1 8 2.3c0 5.6-8 10.2-8 10.2z"/></>),
+  "Organize my playbook": qi(<><path d="M4 4h12a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M4 17a3 3 0 0 1 3-3h12"/></>),
   "Prep for game week": qi(<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></>),
   "Share with my staff": qi(<><circle cx="8" cy="9" r="3"/><circle cx="17" cy="10" r="2.5"/><path d="M2 20c0-3.5 2.7-5.5 6-5.5s6 2 6 5.5M15 15c3 0 6 1.5 6 4.5"/></>),
-  "Study new schemes": qi(<><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></>),
   "Teach my players": qi(<><path d="M3 5h18v11H3z"/><path d="M8 21h8M12 16v5"/></>),
 };
 // Simplified brand marks for the source cards (Cal AI ref 06 uses brand logos).
@@ -6650,9 +6653,22 @@ const QS_PHONE_W = 250, QS_PHONE_H = 512;
 /** [ms from loop start, phase] — the loop is QS_PHONE_LOOP ms long. */
 const QS_PHONE_TL: [number, number][] = [[0, 0], [600, 1], [900, 2], [1650, 3], [1900, 4], [2500, 5], [3300, 6], [3550, 7], [5000, 8], [5700, 9], [6400, 10]];
 const QS_PHONE_LOOP = 9000;
+/**
+ * Where the touch indicator rests per phase, in screen points (the screen div is 236 x 498 inside the
+ * 250 x 512 phone). Phases 2-4 sit on the Share icon, 5-7 on the PlaySave tile. These are only the
+ * first-paint fallback: QsPhoneDemo measures the real icons (offset chain, so it is exact at any
+ * size) and replaces them. Share icon centre = feed row (12, 280) + svg (64, 1) + half of 22 = (87, 292);
+ * PlaySave tile = sheet (bottom 0, h 232) + handle/header/padding → icon box 44 tall, 3rd of 4 in the row = (144, 372.5).
+ */
 const QS_FINGER: Record<number, [number, number]> = {
-  0: [196, 452], 1: [196, 436], 2: [85, 321], 3: [85, 321], 4: [85, 321], 5: [148, 350], 6: [148, 350], 7: [148, 350],
+  0: [196, 452], 1: [196, 436], 2: [87, 292], 3: [87, 292], 4: [87, 292], 5: [144, 372.5], 6: [144, 372.5], 7: [144, 372.5],
 };
+/** Centre of `el` in `root` coordinates, from layout offsets (ignores transforms like the sheet's slide-in). */
+function qsCenterIn(el: HTMLElement, root: HTMLElement): [number, number] {
+  let x = 0, y = 0, n: HTMLElement | null = el;
+  while (n && n !== root) { x += n.offsetLeft; y += n.offsetTop; n = n.offsetParent as HTMLElement | null; }
+  return [x + el.offsetWidth / 2, y + el.offsetHeight / 2];
+}
 
 function QsPhoneDemo() {
   const reduced = useReducedMotion();
@@ -6693,13 +6709,25 @@ function QsPhoneDemo() {
   const app = ph >= 8 && ph <= 10;
   const out = ph === 11;
   const fingerOn = ph >= 1 && ph <= 6;
-  const [fx, fy] = QS_FINGER[Math.min(ph, 7)] ?? QS_FINGER[7];
+  const screenRef = useRef<HTMLDivElement | null>(null);
+  const [tap, setTap] = useState<{ share: [number, number]; save: [number, number] }>({ share: QS_FINGER[2], save: QS_FINGER[5] });
+  useLayoutEffect(() => {
+    const root = screenRef.current;
+    if (!root) return;
+    const sh = root.querySelector<HTMLElement>('[data-testid="qs-phone-share"]');
+    const sv = root.querySelector<HTMLElement>('[data-testid="qs-phone-save-icon"]');
+    // The share glyph is an <svg> (no offset*): measure its wrapper's box via the parent row + its own left/top.
+    const shC: [number, number] | null = sh ? (() => { const r = sh.parentElement as HTMLElement; const [rx, ry] = qsCenterIn(r, root); const left = parseFloat(sh.style.left) || 0, top = parseFloat(sh.style.top) || 0, w = parseFloat(sh.getAttribute("width") || "22"), h = parseFloat(sh.getAttribute("height") || "22"); return [rx - r.offsetWidth / 2 + left + w / 2, ry - r.offsetHeight / 2 + top + h / 2]; })() : null;
+    const svC = sv ? qsCenterIn(sv, root) : null;
+    setTap(t => ({ share: shC ?? t.share, save: svC ?? t.save }));
+  }, []);
+  const [fx, fy] = ph <= 1 || ph >= 8 ? (QS_FINGER[Math.min(ph, 7)] ?? QS_FINGER[7]) : ph <= 4 ? tap.share : tap.save;
   const pressing = ph === 3 || ph === 6;
   const spring = "var(--qs-snappy)", bounce = "var(--qs-bouncy)";
   const ico = { fill: "none", stroke: "#111", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
   const appIcon = (bg: string, glyph: React.ReactNode, label: string, hot = false) => (
     <div style={{ width: 52, textAlign: "center" }}>
-      <div style={{ width: 44, height: 44, margin: "0 auto", borderRadius: 11, background: bg, display: "flex", alignItems: "center", justifyContent: "center",
+      <div data-testid={hot ? "qs-phone-save-icon" : undefined} style={{ width: 44, height: 44, margin: "0 auto", borderRadius: 11, background: bg, display: "flex", alignItems: "center", justifyContent: "center",
         transform: hot && ph === 6 ? "scale(.92)" : "none", transition: `transform .15s ${spring}` }}>{glyph}</div>
       <div style={{ marginTop: 4, fontSize: 9, color: "#222", fontWeight: 500 }}>{label}</div>
     </div>
@@ -6718,7 +6746,7 @@ function QsPhoneDemo() {
           <div style={{ position: "absolute", inset: 0, borderRadius: 42, background: "linear-gradient(160deg,#2b302d,#0a0c0b 60%)",
             boxShadow: "inset 0 0 0 1.5px #454b47, 0 24px 48px rgba(11,36,20,.30), 0 6px 14px rgba(11,36,20,.18)" }} />
           {/* screen */}
-          <div style={{ position: "absolute", left: 7, top: 7, right: 7, bottom: 7, borderRadius: 35, overflow: "hidden", background: "#fff", isolation: "isolate" }}>
+          <div ref={screenRef} data-testid="qs-phone-screen" style={{ position: "absolute", left: 7, top: 7, right: 7, bottom: 7, borderRadius: 35, overflow: "hidden", background: "#fff", isolation: "isolate" }}>
             {/* FEED */}
             <div style={{ position: "absolute", inset: 0, opacity: feed && !out ? 1 : 0, transition: "opacity .3s ease", background: "#fff" }}>
               <div style={{ position: "absolute", left: 14, right: 12, top: 46, height: 30, display: "flex", alignItems: "center", gap: 8 }}>
@@ -6827,29 +6855,79 @@ function QsPhoneDemo() {
   );
 }
 
-/** Screen 9 — Cal AI ref 16: two bars, "Without" short and gray, "With" tall and dark. No numbers. */
-function QsCompare() {
-  const col = (label: string, tall: boolean, foot: React.ReactNode, delay: number) => (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center" }}>
-      <div style={{ width: "100%", height: "clamp(150px, 26vh, 240px)", borderRadius: 14, background: QS.card,
-        boxShadow: "0 2px 10px rgba(11,36,20,0.06)", display: "flex", flexDirection: "column", alignItems: "center",
-        padding: "14px 8px 8px", boxSizing: "border-box" }}>
-        <div style={{ fontSize: 14, fontWeight: 600, color: QS.ink, textAlign: "center", lineHeight: 1.25 }}>{label}</div>
-        <div style={{ flex: 1 }} />
-        <div style={{ width: "100%", height: tall ? "78%" : "28%", borderRadius: 10, background: tall ? QS.ink : QS.chip,
-          display: "flex", alignItems: "center", justifyContent: "center", color: tall ? "#fff" : QS.sub,
-          transformOrigin: "bottom", animation: `qsRise .7s var(--qs-snappy) both`, animationDelay: `${delay}ms` }}>{foot}</div>
+/**
+ * Screen 9 — Cal AI "Cal AI creates long-term results" (ScreensDesign still, 2160 x 4670, plus the
+ * Exposing-Cal-AI walkthrough recording). Layout copied from it: light card with a regular-weight
+ * chart title at the top-left, two dotted guide lines, a black curve that starts on a hollow ring at
+ * the left and finishes on a hollow ring at the right over a soft grey area, a coloured competitor
+ * curve that goes the wrong way, a black baseline, a legend (brand mark + name + dark pill) at the
+ * bottom-left, "Month 1 / Month 6" axis labels and one line of caption under the card.
+ * Ours mirrors it for "better coach": PlaySave rises (organised plays add up), "Without" rises then
+ * falls back (plays lost in screenshots). Purely qualitative: no numbers, no percentages.
+ * Motion: Cal AI's "great potential" chart draws left to right over ~2 s in the recording; same here
+ * (ink 1.6 s, orange 1.4 s, ease-out), then the end ring pops and the labels fade in.
+ */
+const QS_GROWTH_INK = "M8,132 C84,132 112,122 150,92 C196,58 232,30 292,30";
+const QS_GROWTH_OUT = "M8,132 C40,132 64,92 104,88 C150,84 190,140 292,146";
+function QsGrowth() {
+  useEffect(() => { const t = window.setTimeout(() => haptic("soft"), 1750); return () => window.clearTimeout(t); }, []);
+  const ease = "cubic-bezier(.3,.6,.2,1)";
+  return (
+    <div className="qs-in" data-testid="qs-growth" style={{ margin: "auto 24px", padding: "18px 18px 16px", borderRadius: 22, background: QS.card,
+      boxShadow: "0 4px 20px rgba(11,36,20,0.07)", animationDelay: "80ms" }}>
+      <div style={{ fontSize: 20, fontWeight: 400, color: QS.ink, letterSpacing: "-0.01em" }}>Your coaching</div>
+      <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 6, fontSize: 14, fontWeight: 700, color: QS.ink, animation: `qsFade .5s ease-out .5s both` }}>
+        {QS_FOLDER_SVG(QS.ink, 18)}PlaySave
+        <span style={{ padding: "2px 9px", borderRadius: 999, background: QS.ink, color: "#fff", fontSize: 11, fontWeight: 500 }}>Playbook</span>
       </div>
+      <svg viewBox="0 0 300 170" width="100%" role="img" aria-label="Line chart: with PlaySave your coaching keeps climbing; without it the early gains fade" style={{ display: "block", marginTop: 6, overflow: "visible" }}>
+        <defs>
+          <linearGradient id="qsGrowthArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="rgba(11,36,20,0.10)" /><stop offset="1" stopColor="rgba(11,36,20,0.02)" />
+          </linearGradient>
+        </defs>
+        <line x1="8" x2="292" y1="44" y2="44" stroke="rgba(11,36,20,0.22)" strokeWidth="1" strokeDasharray="2 4" />
+        <line x1="8" x2="292" y1="96" y2="96" stroke="rgba(11,36,20,0.22)" strokeWidth="1" strokeDasharray="2 4" />
+        <path d={`${QS_GROWTH_INK} L292,150 L8,150 Z`} fill="url(#qsGrowthArea)" style={{ animation: `qsFade .7s ease-out 1.1s both` }} />
+        <path d={QS_GROWTH_OUT} pathLength={1} fill="none" stroke={QS.accent} strokeWidth="3" strokeLinecap="round"
+          style={{ strokeDasharray: 1, animation: `qsLine 1.4s ${ease} .3s both` }} />
+        <path d={QS_GROWTH_INK} pathLength={1} fill="none" stroke={QS.ink} strokeWidth="3" strokeLinecap="round"
+          style={{ strokeDasharray: 1, animation: `qsLine 1.6s ${ease} .25s both` }} />
+        <line x1="8" x2="292" y1="150" y2="150" stroke={QS.ink} strokeWidth="1.6" />
+        <circle cx="8" cy="132" r="6" fill="#fff" stroke={QS.ink} strokeWidth="2.5" />
+        <circle cx="292" cy="30" r="6" fill="#fff" stroke={QS.ink} strokeWidth="2.5" style={{ transformBox: "fill-box", transformOrigin: "center", animation: `qsPop .45s var(--qs-bouncy) 1.75s both` }} />
+        <text x="292" y="116" textAnchor="end" fontSize="12.5" fill={QS.accent} fontWeight="500" style={{ animation: `qsFade .5s ease-out 1.5s both` }}>Without PlaySave</text>
+      </svg>
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 6, fontSize: 15, color: QS.ink }}>
+        <span>Today</span><span>Game day</span>
+      </div>
+      <div style={{ marginTop: 14, fontSize: 14, lineHeight: 1.3, color: QS.sub, textAlign: "center" }}>Save once. Find it on game day.</div>
     </div>
   );
+}
+
+/**
+ * Confetti burst, the same piece model as the celebrate screen (Duolingo lesson-complete confetti:
+ * ~30 pieces, two shapes, five palette colours, fan out 110-200 pt and fall with gravity over ~1.3 s,
+ * stagger 0-72 ms). Pieces originate at the centre of the nearest `position: relative` box.
+ */
+function QsBurst({ count = 30, delay = 250, reduced = false }: { count?: number; delay?: number; reduced?: boolean }) {
+  if (reduced) return null;
+  const colors = [QS.accent, QS.field, QS.ink, QS.accent2, "#FFFFFF"];
   return (
-    <div className="qs-in" style={{ margin: "auto 24px", padding: "clamp(14px, 2.6vh, 24px)", borderRadius: 20, background: "rgba(11,36,20,0.04)", animationDelay: "80ms" }}>
-      <div style={{ display: "flex", gap: 14 }}>
-        {col("Without PlaySave", false, <span style={{ fontSize: 12, padding: "0 6px", textAlign: "center", lineHeight: 1.25 }}>Lost in screenshots</span>, 200)}
-        {col("With PlaySave", true, <span style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, fontSize: 12, textAlign: "center", lineHeight: 1.25 }}>{QS_FOLDER_SVG("#fff", 26)}Every play in a folder</span>, 320)}
-      </div>
-      <div style={{ marginTop: 14, fontSize: 14, color: QS.sub, textAlign: "center" }}>Save once. Find it on game day.</div>
-    </div>
+    <span aria-hidden="true" data-testid="qs-burst" style={{ position: "absolute", left: "50%", top: "50%", width: 0, height: 0, pointerEvents: "none", zIndex: 2 }}>
+      {Array.from({ length: count }, (_, i) => {
+        const a = (i / count) * Math.PI * 2 + (i % 3) * 0.2;
+        const r = 110 + ((i * 37) % 90);
+        const w = i % 2 ? 8 : 6, h = i % 2 ? 12 : 6;
+        return (
+          <span key={i} style={{ position: "absolute", left: -w / 2, top: -h / 2, width: w, height: h, borderRadius: w === h ? 3 : 2,
+            background: colors[i % colors.length], boxShadow: colors[i % colors.length] === "#FFFFFF" ? "0 0 0 1px rgba(11,36,20,.15)" : undefined,
+            ["--dx" as string]: `${Math.cos(a) * r}px`, ["--dy" as string]: `${Math.sin(a) * r - 40}px`, ["--r" as string]: `${((i * 53) % 360) - 180}deg`,
+            animation: `qsConfetti 1.3s cubic-bezier(.2,.7,.3,1) ${delay + (i % 5) * 18}ms both` } as React.CSSProperties} />
+        );
+      })}
+    </span>
   );
 }
 
@@ -6985,44 +7063,21 @@ function QsResults({ s }: { s: QsState }) {
 }
 
 /**
- * Screen 13 — label a real play from the app's feed (demo only: nothing is
- * written to the account and no free action is spent). Cal AI ref 02 input.
+ * Screen 13 — file a real play. The folder choice is the app's own save flow: the same FilePlaySheet
+ * (category list → tap a category → its subcategories slide in → tap one) that opens when a coach
+ * shares a clip from Instagram / X / TikTok into PlaySave. It opens over this screen on its own.
+ * Demo only: nothing is written to the account and no free action is spent.
  */
-function QsLabel({ s, setS }: { s: QsState; setS: React.Dispatch<React.SetStateAction<QsState>> }) {
+function QsLabel() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [focus, setFocus] = useState(false);
-  const cat = s.labelCat ?? QS_DEMO_CLIP.folder;
   return (
     <div style={{ padding: "clamp(10px, 2vh, 18px) 24px 16px" }}>
-      <div className="qs-in" style={{ position: "relative", width: "100%", aspectRatio: "16 / 9", maxHeight: "26vh", borderRadius: 16, overflow: "hidden",
+      <div className="qs-in" style={{ position: "relative", width: "100%", aspectRatio: "16 / 9", maxHeight: "30vh", borderRadius: 16, overflow: "hidden",
         background: "#000", boxShadow: "0 8px 24px rgba(11,36,20,0.15)", animationDelay: "60ms" }} data-testid="qs-label-clip">
         <NativeClipVideo src={QS_DEMO_CLIP.src} isActive paused={false} videoRef={videoRef} warm />
       </div>
-      <div className="qs-in" style={{ marginTop: 16, animationDelay: "120ms" }}>
-        <label style={{ display: "block", borderRadius: 12, background: QS.card, padding: "8px 14px 9px", cursor: "text",
-          boxShadow: focus ? `inset 0 0 0 1.5px ${QS.ink}` : `inset 0 0 0 1px ${QS.line}`, transition: "box-shadow .15s" }}>
-          <span style={{ display: "block", fontSize: 12, color: QS.sub }}>Play name</span>
-          <input data-testid="qs-label-name" value={s.label} placeholder="Trips Right Mesh" maxLength={60}
-            onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
-            onChange={e => { const v = e.target.value; setS(p => ({ ...p, label: v })); }}
-            style={{ width: "100%", border: "none", outline: "none", background: "transparent", padding: "2px 0 0", fontSize: 17, color: QS.ink, fontFamily: QS.sans }} />
-        </label>
-      </div>
-      <div className="qs-in" style={{ marginTop: 14, animationDelay: "180ms" }}>
-        <div style={{ fontSize: 14, fontWeight: 600, color: QS.ink, marginBottom: 8 }}>Folder</div>
-        <div role="radiogroup" aria-label="Folder" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          {QS_LABEL_FOLDERS.map(f => {
-            const on = f === cat;
-            return (
-              <button key={f} type="button" role="radio" aria-checked={on} data-testid="qs-label-folder" className="qs-press"
-                onClick={() => { haptic("selection"); setS(p => ({ ...p, labelCat: f })); }}
-                style={{ minHeight: 44, padding: "0 16px", borderRadius: 999, border: "none", cursor: "pointer", fontFamily: QS.sans,
-                  fontSize: 16, fontWeight: 500, background: on ? QS.ink : QS.card, color: on ? "#fff" : QS.ink,
-                  boxShadow: on ? "none" : `inset 0 0 0 1px ${QS.line}`, transition: "background .15s, color .15s" }}>{f}</button>
-            );
-          })}
-        </div>
-      </div>
+      <div className="qs-in" style={{ marginTop: 14, animationDelay: "120ms", fontSize: 17, fontWeight: 600, color: QS.ink }}>{QS_DEMO_CLIP.title}</div>
+      <div className="qs-in" style={{ marginTop: 4, animationDelay: "160ms", fontSize: 15, color: QS.sub }}>Shared from X</div>
     </div>
   );
 }
@@ -7231,6 +7286,8 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   const [authErr, setAuthErr] = useState<string | null>(null);
   const [agree, setAgree] = useState(true);
   const stepIdx = QS_STEPS.indexOf(s.step);
+  const { openPicker } = usePicker();
+  const labelPicked = useRef(false);
   // Cal AI proportions: sizes are ratios of this screen's width/height (see qsW/qsH).
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [vp, setVp] = useState({ w: typeof window === "undefined" ? 414 : window.innerWidth, h: typeof window === "undefined" ? 896 : window.innerHeight });
@@ -7247,6 +7304,9 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   useEffect(() => { const noop = () => {}; document.addEventListener("touchstart", noop, { passive: true }); return () => document.removeEventListener("touchstart", noop); }, []);
 
   useEffect(() => { trackScreen(`onboarding_${s.step}`); if (s.step === "paywall") trackPaywallViewed("onboarding"); }, [s.step]);
+  // "Thank you, Coach": the confetti burst fires 180 ms in; the haptic burst (rigid hit, then a fading run of taps, then
+  // a success notification) is timed to the same moment inside the shell.
+  useEffect(() => { if (s.step !== "thanks") return; const t = window.setTimeout(() => haptic("celebrate"), 180); return () => window.clearTimeout(t); }, [s.step]);
   useEffect(() => { if (s.step !== "welcome") writeQs(s); }, [s]);
 
   const go = (step: QsStep, patch: Partial<QsState> = {}) => setS(prev => ({ ...prev, ...patch, step }));
@@ -7256,6 +7316,21 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     go(prev === "building" ? "thanks" : prev === "celebrate" ? "label" : prev);
   };
   const answer = (question: string, value: string) => track("onboarding_answer", { question, answer: value });
+  // The real save flow (FilePlaySheet, intake mode = the share-sheet intake) over the demo clip.
+  const openLabelPicker = () => {
+    labelPicked.current = false;
+    const demo = { ...makeUncategorizedPlay(QS_DEMO_URL), title: QS_DEMO_CLIP.title };
+    openPicker({ mode: "intake", plays: [demo], title: "File this play", subtitle: QS_DEMO_CLIP.title,
+      onPick: async (_p, cat) => { labelPicked.current = true; setS(p => ({ ...p, labelCat: cat.name })); return { ok: true }; },
+      onClosed: () => { if (!labelPicked.current) return; track("onboarding_demo_labeled", { picker: "file_play_sheet" }); go("celebrate"); } });
+  };
+  const openLabelRef = useRef(openLabelPicker);
+  useEffect(() => { openLabelRef.current = openLabelPicker; });
+  useEffect(() => {
+    if (s.step !== "label") return;
+    const t = window.setTimeout(() => openLabelRef.current(), 650);
+    return () => window.clearTimeout(t);
+  }, [s.step]);
 
   // Returning coach (Pro or already has plays) → straight to the app.
   const afterSignIn = async () => {
@@ -7319,7 +7394,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   const pick = (key: "role" | "level" | "side" | "habit", v: string) => { haptic("selection"); setS(p => ({ ...p, [key]: v })); };
 
   if (email) {
-    return <AuthScreen initialPhase="email" onDone={() => { void afterSignIn(); }} onExitEmail={() => setEmail(null)} />;
+    return <AuthScreen onDone={() => { void afterSignIn(); }} onExitEmail={() => setEmail(null)} />;
   }
 
   const name = cleanCoachName(s.name);
@@ -7371,13 +7446,16 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
         <>
           <QsTitle title="What's your name, Coach?" sub={name ? `We'll call you ${lbl}.` : "Just your first name is fine."} />
           <div className="qs-in" style={{ padding: `${qsH(26, 16)} ${qsW(24, 20)} 0`, animationDelay: "80ms" }}>
-            <label style={{ display: "block", borderRadius: qsW(12, 10), background: QS.card, padding: "10px 16px 11px", minHeight: qsH(62.5, 58), boxSizing: "border-box",
+            <label style={{ display: "block", borderRadius: qsW(14, 12), background: QS.card, padding: "10px 18px 12px", minHeight: qsH(78, 72), boxSizing: "border-box",
               boxShadow: `inset 0 0 0 1.5px ${QS.ink}` }}>
-              <span style={{ display: "block", fontSize: 12, color: QS.sub }}>Name</span>
+              <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: QS.sub }}>Name</span>
+              {/* Cal AI's field text is 16-17 pt semibold (referral-code field, measured 15-16 pt); ours is larger on purpose,
+                  semibold 600 in the system UI face, and never under 16 px so iOS never zooms. */}
               <input data-testid="qs-name" autoFocus value={s.name} maxLength={40} autoComplete="given-name" autoCapitalize="words" autoCorrect="off" enterKeyHint="next"
                 onChange={e => { const v = e.target.value; setS(p => ({ ...p, name: v })); }}
                 onKeyDown={e => { if (e.key === "Enter" && name) { setCoachName(s.name); go("role"); } }}
-                style={{ width: "100%", border: "none", outline: "none", background: "transparent", padding: "2px 0 0", fontSize: 18, color: QS.ink, fontFamily: QS.sans }} />
+                style={{ width: "100%", border: "none", outline: "none", background: "transparent", padding: "3px 0 0", fontSize: 24, fontWeight: 600,
+                  letterSpacing: "-0.02em", lineHeight: 1.2, color: QS.ink, fontFamily: QS.sans, caretColor: QS.accent }} />
             </label>
           </div>
           <div style={{ flex: 1 }} />
@@ -7386,8 +7464,6 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
       footer = (
         <QsFooter>
           <QsPrimary label="Continue" testId="qs-continue" disabled={!name} onPress={() => { setCoachName(s.name); track("onboarding_answer", { question: "name", answer: "given" }); go("role"); }} />
-          <QsQuiet testId="qs-skip-name" label={<span style={{ color: QS.sub, fontWeight: 400 }}>Skip for now</span>}
-            onPress={() => { setCoachName(""); track("onboarding_answer", { question: "name", answer: "skipped" }); go("role", { name: "" }); }} />
         </QsFooter>
       );
       break;
@@ -7409,7 +7485,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     case "goals":
       body = (
         <>
-          <QsTitle title="What do you want PlaySave to do?" sub="Pick up to 3." />
+          <QsTitle title="How can PlaySave help you?" sub="Pick up to 3." />
           <QsList>
             {QS_GOALS.map((v, k) => <QsChoice key={v} multi index={k} label={v} icon={QS_ICONS[v]} selected={s.goals.includes(v)} onPress={() => toggle("goals", v)} />)}
           </QsList>
@@ -7420,8 +7496,8 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     case "compare":
       body = (
         <>
-          <QsTitle title="A simpler way to keep your plays" sub="Save a clip from any app and it's sorted for you." />
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", padding: "16px 0" }}><QsCompare /></div>
+          <QsTitle title="PlaySave makes you a better coach" sub="Plays you save stay organized. Plays left in a camera roll get lost." />
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", padding: "16px 0" }}><QsGrowth /></div>
         </>
       );
       footer = cont(true, () => go("thanks"));
@@ -7429,7 +7505,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     case "thanks":
       body = (
         <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", padding: "0 24px", textAlign: "center" }}>
-          <QsRing>{QS_WHISTLE}</QsRing>
+          <div style={{ position: "relative" }}><QsRing>{QS_WHISTLE}</QsRing><QsBurst reduced={reduced} delay={180} /></div>
           <h1 className="qs-in" style={{ margin: "clamp(18px, 3.5vh, 32px) 0 0", fontSize: qsF(30, 25), lineHeight: 1.25, fontWeight: 700, letterSpacing: "-0.02em", color: QS.ink, animationDelay: "120ms" }}>
             {`Thank you, ${lbl}!`}
           </h1>
@@ -7452,17 +7528,14 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     case "label":
       body = (
         <>
-          <QsTitle title="Label your first play" sub="Name it and pick a folder, like you will in the app." />
-          <QsLabel s={s} setS={setS} />
+          <QsTitle title="Label your first play" sub="Pick a folder for it, the same way you will when you share a clip from Instagram or X." />
+          <QsLabel />
         </>
       );
-      footer = cont(true, () => {
-        track("onboarding_demo_labeled", { folder: s.labelCat ?? QS_DEMO_CLIP.folder, named: !!s.label.trim() });
-        go("celebrate", { labelCat: s.labelCat ?? QS_DEMO_CLIP.folder });
-      }, "Save to playbook");
+      footer = cont(true, openLabelPicker, s.labelCat ? "Choose a different folder" : "Choose a folder");
       break;
     case "celebrate":
-      body = <QsCelebrate coach={lbl} label={s.label.trim() || "Trips Right Mesh"} folder={s.labelCat ?? QS_DEMO_CLIP.folder}
+      body = <QsCelebrate coach={lbl} label={QS_DEMO_CLIP.title} folder={s.labelCat ?? QS_DEMO_CLIP.folder}
         onNext={() => go(authed ? "paywall" : "signin")} />;
       break;
     case "signin":
@@ -7675,14 +7748,14 @@ async function signInWithAppleFlow(onDone: () => void, setErr: (m: string | null
 }
 
 /**
- * Returning coaches ("Welcome back") and the email form. New coaches start in
- * QuickStartOnboarding, which embeds the email phase for "Other options".
+ * The email sign-in / sign-up form. It is only ever opened from the onboarding welcome
+ * ("Already have an account? Sign In") or its "Continue with email" button. (The old
+ * "Welcome back, Coach" landing was removed: signed-out users always see the welcome.)
  */
-function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
-  onDone:()=>void; initialPhase?: "welcome" | "email"; onExitEmail?: () => void;
+function AuthScreen({ onDone, onExitEmail }: {
+  onDone:()=>void; onExitEmail?: () => void;
 }) {
-  const { label: coachL } = useCoachName();
-  const [phase, setPhase]     = useState<"welcome"|"email">(initialPhase);
+  const phase = "email" as const;
   useEffect(() => { trackScreen(`auth_${phase}`); }, [phase]);
   const [sheet, setSheet]     = useState<"none"|"open">("none");
   const [email, setEmail]     = useState("");
@@ -7779,7 +7852,7 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
         height:"100%", display:"flex", flexDirection:"column",
         background: STEEP.fog,
       }}>
-        <button onClick={() => { setAuthErr(null); if (onExitEmail) onExitEmail(); else setPhase("welcome"); }}
+        <button onClick={() => { setAuthErr(null); onExitEmail?.(); }}
           style={{ background:"none", border:"none", cursor:"pointer",
             padding:"calc(18px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 8px", display:"flex", alignItems:"center",
             gap:6, color:STEEP.graphite, fontSize:13, alignSelf:"flex-start" }}>
@@ -7807,7 +7880,7 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
               onChange={e => setEmail(e.target.value)}
               style={{ background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
                 borderRadius:16, padding:"15px 16px",
-                color:STEEP.ink, fontSize:15, outline:"none",
+                color:STEEP.ink, fontSize: 16, outline:"none",
                 letterSpacing:"-0.009em" }} />
             <div style={{ position:"relative" }}>
             <input placeholder="Password (at least 6 characters)" type={showPass ? "text" : "password"} value={pass}
@@ -7817,7 +7890,7 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
               onChange={e => setPass(e.target.value)}
               style={{ background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
                 borderRadius:16, padding:"15px 76px 15px 16px", width:"100%", boxSizing:"border-box",
-                color:STEEP.ink, fontSize:15, outline:"none",
+                color:STEEP.ink, fontSize: 16, outline:"none",
                 letterSpacing:"-0.009em" }} />
             <button type="button" data-testid="toggle-password" onClick={() => setShowPass(v => !v)}
               aria-label={showPass ? "Hide password" : "Show password"}
@@ -7844,46 +7917,6 @@ function AuthScreen({ onDone, initialPhase = "welcome", onExitEmail }: {
             label={loading ? "…" : "Continue"}
             disabled={loading}
             onPress={submitEmail} />
-        </div>
-      </div>
-    );
-  }
-
-  // ── Welcome back (returning coach; skip Get Started onboarding) ──────────
-  if (phase === "welcome") {
-    return (
-      <div style={{
-        height:"100%", display:"flex", flexDirection:"column",
-        background: STEEP.fog,
-      }}>
-        <div style={{ flex:1, display:"flex", flexDirection:"column",
-          justifyContent:"center", padding:"0 28px 40px" }}>
-          <div style={{ marginBottom:32 }}>
-            <div style={{ fontSize:26, fontWeight:400, color:STEEP.ink,
-              fontFamily:STEEP.serif, letterSpacing:"-0.025em", marginBottom:8 }}>
-              Welcome back, {coachL}
-            </div>
-            <div style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em" }}>
-              Sign in to open your playbook.
-            </div>
-          </div>
-          <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
-            {NativeBridge.available && (
-              <button onClick={() => { void signInWithAppleFlow(onDone, setAuthErr); }}
-                style={{ width:"100%", display:"flex", alignItems:"center",
-                  justifyContent:"center", gap:10, background:STEEP.ink,
-                  border:"none", borderRadius:999, padding:"15px", cursor:"pointer" }}>
-                <span style={{ fontSize:16, fontWeight:500, color:"#fff",
-                  letterSpacing:"-0.009em" }}>Continue with Apple</span>
-              </button>
-            )}
-            <GlowButton accent
-              label="Sign in with email"
-              onPress={() => { setAuthErr(null); setPhase("email"); }} />
-            {authErr && (
-              <div style={{ fontSize:12, color:"#c0392b", textAlign:"center" }}>{authErr}</div>
-            )}
-          </div>
         </div>
       </div>
     );
@@ -8026,12 +8059,13 @@ function PhoneFrame({ children }: { children:React.ReactNode }) {
 // Neutral hold screen shown while we restore a cached session. Must not
 // resemble the first-run landing (no "Get Started" / "Sign In").
 function SessionRestoreScreen() {
+  // Dev-only (qaLogin) now: production decides synchronously and never shows this.
   return (
     <div role="status" aria-label="Restoring your session"
       style={{
         height:"100%", display:"flex", flexDirection:"column",
         alignItems:"center", justifyContent:"center",
-        background: STEEP.white, color: STEEP.ink,
+        background: STEEP.fog, color: STEEP.ink,
       }}>
       <div style={{
         fontSize:32, fontWeight:400, fontFamily:STEEP.serif,
@@ -8045,8 +8079,24 @@ function SessionRestoreScreen() {
 export default function App() {
   // ?skip=1 in the URL bypasses the auth screen for quick preview
   const skipAuth = import.meta.env.DEV && new URLSearchParams(window.location.search).get("skip") === "1";
-  const [authed, setAuthed]       = useState(skipAuth);
-  const [authReady, setAuthReady] = useState(skipAuth);
+  // Decide synchronously from the stored session, so the very first React paint is the
+  // real first screen (welcome, or the app) and the native splash can hand off straight to
+  // it. A cached session means signed in; none means the round 4 welcome. The async
+  // getSession() below still refines this (and keeps the "never show a flash of Get Started
+  // to a signed-in coach" rule, because a cached session is already treated as signed in).
+  const bootSignedIn = (() => {
+    if (skipAuth) return true;
+    try { rehydrateAuthStorageFromBackup(); } catch { /* ignore */ }
+    return !!parseStoredSession(readStoredSessionJson());
+  })();
+  const bootWaitingForQa = import.meta.env.DEV && !!new URLSearchParams(window.location.search).get("qaLogin");
+  const [authed, setAuthed]       = useState(bootSignedIn);
+  const [authReady, setAuthReady] = useState(skipAuth || (!bootWaitingForQa));
+  // Native splash hand-off: tell the shell once the first real screen has painted.
+  useEffect(() => {
+    installSplashRelease();
+    if (authReady) signalWebReady([QS_CLIP.poster]);
+  }, [authReady]);
 
   // Real Supabase session gates the app. Do not render the landing page until
   // getSession() (and any silent refresh) has settled — otherwise a returning
@@ -8147,8 +8197,10 @@ export default function App() {
   // Quick start onboarding: new coaches (never signed in on this device) and
   // anyone mid-onboarding (signed in at screen 2, not finished yet).
   const [obActive, setObActive] = useState(() => !skipAuth && onboardingInProgress());
-  const [newCoachSignedOut, setNewCoachSignedOut] = useState(() => !hasSignedInBefore());
-  const showOnboarding = !skipAuth && (obActive || (!authed && newCoachSignedOut));
+  // Signed out for ANY reason (new device, log out, deleted account, expired or cleared
+  // session, wiped keychain) always lands on the onboarding welcome, whose "Already have
+  // an account? Sign In" link is the only way back in. There is no separate "Welcome back" screen.
+  const showOnboarding = !skipAuth && (obActive || !authed);
   // Analytics: $pageview + screen_name per in-app screen (no ids, no clip data).
   useEffect(() => {
     if ((authed || skipAuth) && !showOnboarding) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
@@ -8904,9 +8956,7 @@ export default function App() {
             ? <QuickStartOnboarding authed={authed}
                 onActivate={() => setObActive(true)}
                 onSampleSaved={addPlay}
-                onFinish={(dest) => { setObActive(false); setNewCoachSignedOut(false); setAuthed(true); setScreen(dest); }} />
-            : !authed
-            ? <AuthScreen onDone={() => { setAuthed(true); setScreen({ id:"feed" }); }} />
+                onFinish={(dest) => { setObActive(false); setAuthed(true); setScreen(dest); }} />
             : <>
                 <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
                   <ScreenStack screenKey={screenKey} depth={screenDepth}>
@@ -8929,6 +8979,7 @@ export default function App() {
                           void signOutAccount();
                           USER_PLAYS = []; setUserPlays([]);
                           setLikedIds(new Set());
+                          clearQs(); setObActive(false); setScreen({ id:"feed" });
                           setAuthed(false);
                         }}
                         onDeleteAccount={async () => {
@@ -8938,6 +8989,7 @@ export default function App() {
                           }
                           USER_PLAYS = []; setUserPlays([]);
                           setLikedIds(new Set());
+                          clearQs(); setObActive(false); setScreen({ id:"feed" });
                           setAuthed(false);
                         }}
                       />

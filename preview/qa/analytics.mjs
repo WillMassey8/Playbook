@@ -448,7 +448,7 @@ await test("profile: signed_out and account_deleted capture then reset (new anon
   await t.page.getByRole("button", { name: /^Sign Out$/ }).last().click();
   const so = await t.waitFor("signed_out");
   expect((so.properties.distinct_id ?? so.distinct_id) === uid, "signed_out should be attributed to the user");
-  const pv = await t.waitFor("$pageview", p => /^auth_/.test(p.screen_name));
+  const pv = await t.waitFor("$pageview", p => /^(auth_|onboarding_welcome)/.test(p.screen_name));
   const afterId = pv.properties.distinct_id ?? pv.distinct_id;
   expect(afterId && afterId !== uid, "distinct_id was not reset after sign out");
   expect(pv.properties.environment === "production", "super properties lost after reset");
@@ -473,6 +473,7 @@ await test("profile: account_deleted is captured", async () => {
 await test("email sign-in → signed_in + identify; new account → sign_up_completed", async () => {
   const uid = "00000000-0000-0000-0000-00000000c006";
   const t = await open({ hasSignedIn: true, authMode: "existing", email: "coach.eight@gmail.com", uid: null });
+  await t.page.getByTestId("qs-have-account").click();
   await t.page.getByText("Sign in with email").click();
   await t.page.fill('input[type=email]', "coach.eight@gmail.com");
   await t.page.fill('input[type=password]', "hunter22");
@@ -482,6 +483,7 @@ await test("email sign-in → signed_in + identify; new account → sign_up_comp
   await t.waitFor("$identify");
   await t.ctx.close();
   const n = await open({ hasSignedIn: true, authMode: "new", email: "new.coach@gmail.com", uid: null });
+  await n.page.getByTestId("qs-have-account").click();
   await n.page.getByText("Sign in with email").click();
   await n.page.fill('input[type=email]', "new.coach@gmail.com");
   await n.page.fill('input[type=password]', "hunter22");
@@ -512,11 +514,11 @@ await test("onboarding: screens, paywall_viewed(onboarding), plan_selected, onbo
   await pg.getByRole("checkbox", { name: "X", exact: true }).click();
   await pg.getByTestId("qs-continue").click();
   await at("habit");
-  await pg.getByRole("radio", { name: "Screenshots" }).click();
+  await pg.getByRole("radio", { name: "Screen recordings" }).click();
   await pg.getByTestId("qs-continue").click();
-  await t.waitFor("onboarding_answer", p => p.question === "habit" && p.answer === "Screenshots");
+  await t.waitFor("onboarding_answer", p => p.question === "habit" && p.answer === "Screen recordings");
   await at("goals");
-  await pg.getByRole("checkbox", { name: "Build my playbook" }).click();
+  await pg.getByRole("checkbox", { name: "Organize my playbook" }).click();
   await pg.getByTestId("qs-continue").click();
   await at("compare");
   await pg.getByTestId("qs-continue").click();
@@ -527,7 +529,7 @@ await test("onboarding: screens, paywall_viewed(onboarding), plan_selected, onbo
   await at("results");
   await pg.getByTestId("qs-continue").click();
   await at("label");
-  await pg.getByTestId("qs-continue").click();
+  await pg.getByTestId("picker").waitFor({ timeout: 8000 }); await pg.locator('[data-testid="picker-row"][aria-label$="Open"]').first().click(); await pg.waitForTimeout(500); await pg.locator('[data-testid="picker-row"]:not([aria-label$="Open"])').nth(1).click();
   await at("celebrate"); // auto-advances after ~2.2 s
   await t.waitFor("onboarding_demo_labeled");
   expect(!t.find("clip_saved").length, "demo label fired clip_saved");
@@ -544,7 +546,7 @@ await test("onboarding: screens, paywall_viewed(onboarding), plan_selected, onbo
   await pg.getByRole("radio", { name: /Weekly/ }).click();
   await t.waitFor("plan_selected", p => p.trigger === "onboarding" && p.plan === "weekly");
   await pg.getByTestId("qs-paywall-close").click();
-  await t.waitFor("onboarding_completed", p => p.plan === "free" && p.level === "High school" && p.side === "Offense" && p.habit === "Screenshots");
+  await t.waitFor("onboarding_completed", p => p.plan === "free" && p.level === "High school" && p.side === "Offense" && p.habit === "Screen recordings");
   for (const sname of ["welcome", "name", "role", "level", "side", "sources", "habit", "goals", "compare", "thanks", "building", "results", "label", "celebrate", "signin", "paywall"])
     expect(t.find("$pageview").some(e => e.properties.screen_name === "onboarding_" + sname), "no onboarding_" + sname + " pageview");
   expect(t.find("paywall_viewed").length === 1, "paywall_viewed fired " + t.find("paywall_viewed").length + "x");

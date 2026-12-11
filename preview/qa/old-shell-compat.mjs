@@ -20,6 +20,7 @@ const SHELLS = [
   { label: "1.0 (no __pbShell)", shell: null, known: OLD },
   { label: "1.0.1 build 15", shell: { version: "1.0.1", build: "15", caps: ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv", "textSize", "autoplayKick"] }, known: B15 },
   { label: "1.0.2 build 18", shell: { version: "1.0.2", build: "18", caps: ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv", "textSize", "autoplayKick", "shareSetup"] }, known: [...B15, "shareSetup", "coachName"] },
+  { label: "1.0.2 build 19 (splash hand-off)", shell: { version: "1.0.2", build: "19", caps: ["haptic", "share", "statusBar", "theme", "openURL", "offline", "confirm", "freeLimit", "analyticsEnv", "textSize", "autoplayKick", "shareSetup", "splashHandoff"] }, known: [...B15, "shareSetup", "coachName", "webReady"] },
 ];
 for (const S of SHELLS) {
   await test(`${S.label}: onboarding → paywall → Profile, only known bridge messages`, async () => {
@@ -43,6 +44,7 @@ for (const S of SHELLS) {
     let shotN = 0;
     const at = async (step) => { await pg.locator(`[data-testid="onboarding"][data-step="${step}"]`).waitFor({ timeout: 15000 }); if (SHOTS && S.shell?.build === "18") { await pg.waitForTimeout(900); await pg.screenshot({ path: `${SHOTS}/onb-${String(++shotN).padStart(2, "0")}-${step}.png` }); } };
     await at("welcome");
+    await pg.evaluate(() => window.__pbSplashRelease?.());
     await pg.getByTestId("qs-get-started").click();
     await at("name");
     await pg.getByTestId("qs-name").fill("dan");
@@ -51,12 +53,12 @@ for (const S of SHELLS) {
       await at(step); await pg.getByRole("radio", { name: pick }).click(); await pg.getByTestId("qs-continue").click();
     }
     await at("sources"); await pg.getByRole("checkbox", { name: "X", exact: true }).click(); await pg.getByTestId("qs-continue").click();
-    await at("habit"); await pg.getByRole("radio", { name: "Screenshots" }).click(); await pg.getByTestId("qs-continue").click();
-    await at("goals"); await pg.getByRole("checkbox", { name: "Build my playbook" }).click(); await pg.getByTestId("qs-continue").click();
+    await at("habit"); await pg.getByRole("radio", { name: "Screen recordings" }).click(); await pg.getByTestId("qs-continue").click();
+    await at("goals"); await pg.getByRole("checkbox", { name: "Organize my playbook" }).click(); await pg.getByTestId("qs-continue").click();
     await at("compare"); await pg.getByTestId("qs-continue").click();
     await at("thanks"); await pg.getByTestId("qs-continue").click();
     await at("results"); await pg.getByTestId("qs-continue").click();
-    await at("label"); await pg.getByTestId("qs-continue").click();
+    await at("label"); await pg.getByTestId("picker").waitFor({ timeout: 8000 }); await pg.locator('[data-testid="picker-row"][aria-label$="Open"]').first().click(); await pg.waitForTimeout(500); await pg.locator('[data-testid="picker-row"]:not([aria-label$="Open"])').nth(1).click();
     await at("signin");
     await pg.getByTestId("qs-other-options").click();
     await pg.fill('input[type=email]', "compat@local.test");
@@ -82,6 +84,7 @@ for (const S of SHELLS) {
     const unknown = types.filter(t => !S.known.includes(t));
     console.log(`      posted: ${types.join(", ")}`);
     expect(posts.some(p => p.type === "purchase"), "subscribe did not post purchase");
+    expect(types.includes("webReady") === !!S.shell?.caps?.includes("splashHandoff"), "webReady posted: " + types.includes("webReady"));
     if (S.shell?.caps?.includes("shareSetup")) {
       expect(getStarted === 1, "Get started missing on 1.0.2");
       expect(posts.some(p => p.type === "coachName" && p.name === "Dan"), "coachName not sent to 1.0.2 shell");

@@ -571,17 +571,13 @@ if (BASE) {
       await tap(p, p.getByTestId("qs-back"));
       await onb(p, "welcome");
     });
-    await check("Onboarding", "Name: 'Coach Will' typed, then skip", "leading 'coach' stripped (never 'Coach Coach'); live 'We'll call you Coach Will.'; Skip → plain 'Coach'", async () => {
+    await check("Onboarding", "Name: 'Coach Will' typed", "leading 'coach' stripped (never 'Coach Coach'); live 'We'll call you Coach Will.'; no Skip", async () => {
       await tap(p, p.getByTestId("qs-get-started"));
       await onb(p, "name");
       await p.getByTestId("qs-name").fill("coach will");
       expect(/We'll call you Coach Will\./.test(await bodyText(p)) && !/Coach Coach/.test(await bodyText(p)), "live preview: " + (await bodyText(p)).slice(0, 160));
+      expect(!/skip/i.test(await bodyText(p)), "Skip for now still offered");
       await p.getByTestId("qs-name").fill("");
-      await tap(p, p.getByTestId("qs-skip-name"));
-      await onb(p, "role");
-      expect((await p.evaluate(() => localStorage.getItem("playbook.coachName.v1"))) === null, "skipped name stored");
-      await tap(p, p.getByTestId("qs-back"));
-      await onb(p, "name");
       await tap(p, p.getByTestId("qs-back"));
       await onb(p, "welcome");
     });
@@ -612,7 +608,7 @@ if (BASE) {
       await onb(p, "habit");
     });
     await check("Onboarding", "How you save → Goals → Without/With → Thank you", "habit pick; goals pick; compare; 'Thank you, Coach Dan!'", async () => {
-      await tap(p, p.getByRole("radio", { name: "Screenshots" }));
+      await tap(p, p.getByRole("radio", { name: "Screen recordings" }));
       await tap(p, p.getByTestId("qs-continue"));
       await onb(p, "goals");
       await tap(p, p.getByRole("checkbox", { name: "Share with my staff" }));
@@ -648,15 +644,15 @@ if (BASE) {
       const v = await p.evaluate(() => { const e = document.querySelector('[data-testid="qs-label-clip"] video'); return e ? { muted: e.muted, inline: e.playsInline, loop: e.loop, src: e.currentSrc || e.src } : null; });
       expect(v && v.muted && v.inline && /sample-play\.mp4/.test(v.src), "clip: " + JSON.stringify(v));
       expect(!/Tap to play/i.test(await bodyText(p)), "Tap to play shown");
-      expect((await p.getByTestId("qs-label-name").getAttribute("placeholder")) === "Trips Right Mesh", "placeholder");
-      await p.getByTestId("qs-label-name").fill("Trips Right Mesh");
-      await tap(p, p.getByRole("radio", { name: "Quick Game" }));
+      expect(await p.locator("input").count() === 0, "label step still has a text field");
+      await p.getByTestId("picker").waitFor({ timeout: 8000 });
       await shot(p, "onb-label");
       await clearPosts(p);
-      await tap(p, p.getByTestId("qs-continue"));
+      await p.locator('[data-testid="picker-row"][aria-label$="Open"]').first().click(); await p.waitForTimeout(500);
+      await p.locator('[data-testid="picker-row"]:not([aria-label$="Open"])').nth(1).click();
       await onb(p, "celebrate");
       const b = await bodyText(p);
-      expect(/It's in your playbook!/.test(b) && /Trips Right Mesh/.test(b) && /Quick Game/.test(b), "celebration copy");
+      expect(/It's in your playbook!/.test(b) && /Screen Pass/.test(b), "celebration copy");
       expect((await posts(p, "haptic")).some(m => m.style === "success"), "no success haptic");
       await shot(p, "onb-celebrate");
       const after = await p.evaluate(() => [localStorage.getItem("playbook.userPlays.v1"), localStorage.getItem("playbook.savedCount.v1")]);
@@ -683,7 +679,7 @@ if (BASE) {
   }
   {
     // Signed in after the demo: celebration skips Save your progress.
-    const s = await local({ seed: [], onboarding: { step: "celebrate", name: "Dan", role: "Head coach", level: "High school", side: "Offense", sources: ["X"], habit: "Screenshots", goals: [], label: "Trips Right Mesh", labelCat: "Quick Game" } });
+    const s = await local({ seed: [], onboarding: { step: "celebrate", name: "Dan", role: "Head coach", level: "High school", side: "Offense", sources: ["X"], habit: "Screen recordings", goals: [], label: "Trips Right Mesh", labelCat: "Quick Game" } });
     const p = s.page;
     await check("Onboarding", "Signed-in coach: celebration → paywall", "Continue skips Save your progress", async () => {
       await onb(p, "celebrate");

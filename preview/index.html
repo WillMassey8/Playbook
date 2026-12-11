@@ -26,6 +26,18 @@
       /* Paint the app's own page colour from the first frame (no white/black flash
          between the native splash and the first React render). Desktop keeps the
          dark backdrop around the simulator frame. */
+      /* Native splash hand-off (shell 1.0.2 build 19+): keep the welcome content hidden until the
+         native splash starts revealing the page, then fade it in (see src/lib/splash.ts). Old
+         shells don't advertise the capability, so nothing is held for them. 7 s safety net. */
+      (function () {
+        try {
+          var sh = window.__pbShell;
+          if (sh && sh.caps && sh.caps.indexOf('splashHandoff') >= 0) {
+            document.documentElement.setAttribute('data-pb-splash', 'hold');
+            setTimeout(function () { document.documentElement.removeAttribute('data-pb-splash'); }, 7000);
+          }
+        } catch (e) {}
+      })();
       (function () {
         try {
           var phone = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.playbook)
