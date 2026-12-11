@@ -7653,6 +7653,7 @@ function friendlyAuthError(msg: string): string | null {
     return "Sign in with Apple didn't finish. Try again, or sign in with email.";
   if (/provider is not enabled|unsupported provider/i.test(msg))
     return "Sign in with Apple isn't available right now. Please try again shortly.";
+  if (!msg) return null;
   return friendlyEmailAuthError(msg);
 }
 
