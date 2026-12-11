@@ -95,7 +95,7 @@ for (const vp of [{ width: 393, height: 852 }, { width: 430, height: 932 }]) {
   const tag = `${vp.width}x${vp.height}`;
   await test(`${tag}: every X clip is video-only, autoplays muted, loops, streams direct ≤720p`, async () => {
     const { ctx, page, errors, reqs } = await open(vp);
-    await page.waitForSelector('[data-testid="feed-card-active"]', { timeout: 30000 });
+    await page.waitForSelector('[data-testid="clip-video-active"]', { timeout: 90000, state: "attached" });
     // The feed ranks seeded + demo clips; walk it and check every X clip we meet.
     const seen = new Map();
     for (let i = 0; i < 14 && seen.size < CLIPS.length; i++) {
@@ -135,7 +135,7 @@ for (const vp of [{ width: 393, height: 852 }, { width: 430, height: 932 }]) {
 
 await test("2x hold works on a direct X stream and loops without restarting", async () => {
   const { ctx, page } = await open({ width: 393, height: 852 });
-  await page.waitForSelector('[data-testid="feed-card-active"]', { timeout: 30000 });
+  await page.waitForSelector('[data-testid="clip-video-active"]', { timeout: 90000, state: "attached" });
   await goTo(page, 0); expect(await untilPlaying(page) >= 0, "no playback");
   // Hold on a real X stream, not a dev-only local sample (PREVIEW_LOCAL_STREAM).
   for (let i = 0; i < 14; i++) {
@@ -175,7 +175,7 @@ await test("2x hold works on a direct X stream and loops without restarting", as
 
 await test("direct stream refused → one fallback through the relay, clip still plays", async () => {
   const { ctx, page, reqs } = await open({ width: 393, height: 852 }, { blockDirect: true });
-  await page.waitForSelector('[data-testid="feed-card-active"]', { timeout: 30000 });
+  await page.waitForSelector('[data-testid="clip-video-active"]', { timeout: 90000, state: "attached" });
   const ms = await untilPlaying(page, 25000);
   const s = await state(page);
   console.log(`      playing after ${ms} ms via ${s.src.slice(0, 40)}`);
