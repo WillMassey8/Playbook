@@ -31,6 +31,7 @@ import { signalWebReady, installSplashRelease } from "./lib/splash";
 import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
 import { AuthLanding } from "./AuthLanding";
 import { friendlyEmailAuthError, INITIAL_AUTH_LINK } from "./lib/emailAuth";
+import { cleanClipTitle } from "./lib/clipTitle";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 
 /** Hosted on the same Vercel origin the WebView loads — required for App Store Connect. */
@@ -783,52 +784,72 @@ function syndicationToken(id: string): string {
   return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
 }
 
+/** Best MP4 at 720p or below (a few 720p-tier files are 728 px on the short side). X lists 256k / 832k / 2176k (720p tier) / 10M (1080p) files;
+ *  the 720p tier is sharp on a full-screen phone and a few MB, 1080p is not worth the bytes. */
 function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null {
   const mp4s = variants
     .filter(v => typeof v.url === "string" && (v.content_type === "video/mp4" || !v.content_type))
-    .map(v => ({ url: v.url as string, bitrate: (v.bitrate as number) ?? 0 }))
+    .map(v => {
+      const url = v.url as string;
+      const dims = url.match(/\/(\d{2,5})x(\d{2,5})\//);
+      const shortSide = dims ? Math.min(Number(dims[1]), Number(dims[2])) : 0;
+      return { url, bitrate: (v.bitrate as number) ?? 0, shortSide };
+    })
     .sort((a, b) => b.bitrate - a.bitrate);
   if (mp4s.length === 0) return null;
-  // Mid-tier mobile file: starts quickly and stays under a few MB when relayed.
-  const mobile = mp4s.find(v => v.bitrate >= 400_000 && v.bitrate <= 1_200_000);
-  if (mobile) return mobile.url;
-  const compatible = mp4s.find(v => v.bitrate > 0 && v.bitrate <= 2_500_000);
-  return (compatible ?? mp4s[mp4s.length - 1]).url;
+  const within720 = mp4s.find(v => v.shortSide > 0 ? v.shortSide <= 736 : v.bitrate > 0 && v.bitrate <= 2_500_000);
+  return (within720 ?? mp4s[mp4s.length - 1]).url;
 }
 
-/** Same-origin relay. Nothing is stored — the edge function streams the temporary CDN URL. */
+/** Same-origin relay. Nothing is stored — the edge function streams the temporary CDN URL.
+ *  Only a fallback: the page sends no Referer (see index.html), so the <video> can
+ *  stream straight from video.twimg.com. */
 function proxiedVideoUrl(url: string): string {
   // Vite dev middleware serves /tw-video. Production is the Vercel edge function.
   const path = import.meta.env.DEV ? "/tw-video" : "/api/tw-video";
   return `${path}?v=2&url=${encodeURIComponent(url)}`;
 }
 
-function throughVideoProxy(url: string): string {
-  // video.twimg.com answers 403 when the Referer is this app, so a direct
-  // <video src> paints black in WKWebView and never fires a useful fallback.
-  // Relay it (dev middleware or production /tw-video) with an x.com Referer.
-  if (!/^https:\/\/video\.twimg\.com\//.test(url)) return url;
-  return proxiedVideoUrl(url);
-}
+const isTwimgDirect = (u: string) => /^https:\/\/video\.twimg\.com\//.test(u);
+/** Set once a direct stream is refused in this webview (a Referer-checking CDN, an old
+ *  shell); from then on every clip goes through the relay first. */
+let directBlocked = false;
 
-function directTwimgFromProxy(src: string): string | null {
-  if (!src.startsWith("/tw-video") && !src.startsWith("/api/tw-video")) return null;
-  try {
-    const raw = new URL(src, "https://playbook.local").searchParams.get("url");
-    if (raw && /^https:\/\/video\.twimg\.com\//.test(raw)) return raw;
-  } catch { /* ignore malformed proxy src */ }
-  return null;
+function videoSrcFor(rawUrl: string): string {
+  return directBlocked ? proxiedVideoUrl(rawUrl) : rawUrl;
 }
 
 const streamCache = new Map<string, string | null>();
 const streamInFlight = new Map<string, Promise<string | null>>();
 
+// Resolved X media is remembered on the device so a repeat visit starts without
+// the lookup. X's file paths are stable (no signature), so a long TTL is fine;
+// a clip that fails is dropped (forgetTwitterStream) and looked up again.
+const XMEDIA_KEY = "pb.xmedia.v1.";
+const XMEDIA_TTL_MS = 12 * 3600e3;
+function readXMedia(id: string): { video: string; poster: string | null } | null {
+  try {
+    const raw = localStorage.getItem(XMEDIA_KEY + id);
+    if (!raw) return null;
+    const o = JSON.parse(raw) as { t: number; video: string | null; poster: string | null };
+    if (!o || Date.now() - o.t > XMEDIA_TTL_MS || !o.video) return null;
+    return { video: o.video, poster: o.poster ?? null };
+  } catch { return null; }
+}
+function writeXMedia(id: string, video: string, poster: string | null) {
+  try { localStorage.setItem(XMEDIA_KEY + id, JSON.stringify({ t: Date.now(), video, poster })); } catch { /* full / private mode */ }
+}
+function dropXMedia(id: string) { try { localStorage.removeItem(XMEDIA_KEY + id); } catch { /* ignore */ } }
+
 /** One syndication request per tweet answers BOTH the playable stream and the
  *  poster still (they used to be two separate requests, and every card in a
- *  150-clip feed fired its own poster request at mount). */
+ *  150-clip feed fired its own poster request at mount). The stream is the raw
+ *  MP4 on video.twimg.com (PLA-34), relayed only if direct playback was refused. */
 type TwitterMedia = { stream: string | null; poster: string | null; failed?: boolean };
 const mediaInFlight = new Map<string, Promise<TwitterMedia>>();
 function fetchTwitterMedia(id: string): Promise<TwitterMedia> {
+  const cached = readXMedia(id);
+  if (cached) return Promise.resolve({ stream: videoSrcFor(cached.video), poster: cached.poster });
   const pending = mediaInFlight.get(id);
   if (pending) return pending;
   const lookup = (async (): Promise<TwitterMedia> => {
@@ -848,7 +869,7 @@ function fetchTwitterMedia(id: string): Promise<TwitterMedia> {
         const variants = (media.video_info as { variants?: Array<Record<string, unknown>> })
           ?.variants ?? [];
         const url = pickMp4Variant(variants);
-        if (url) return { stream: throughVideoProxy(url), poster };
+        if (url) { writeXMedia(id, url, poster); return { stream: videoSrcFor(url), poster }; }
       }
       return { stream: null, poster };
     } catch { return { stream: null, poster: null, failed: true }; /* syndication unavailable */ }
@@ -856,6 +877,7 @@ function fetchTwitterMedia(id: string): Promise<TwitterMedia> {
   mediaInFlight.set(id, lookup);
   return lookup;
 }
+
 
 const posterCache = new Map<string, string | null>();
 /** Poster image for an X video (for playbook thumbnails) — not stored. */
@@ -899,7 +921,7 @@ function resolveTwitterStream(sourceUrl: string): Promise<string | null> {
 /** Drop a cached X stream so "Try again" re-resolves a fresh (unexpired) URL. */
 function forgetTwitterStream(sourceUrl: string) {
   const id = extractTweetId(sourceUrl);
-  if (id) { streamCache.delete(id); streamInFlight.delete(id); }
+  if (id) { streamCache.delete(id); streamInFlight.delete(id); dropXMedia(id); }
 }
 
 /** X stream for a card: null while resolving, "" once resolved with no
@@ -967,12 +989,17 @@ function officialEmbedUrl(play: FeedPlay | null | undefined): string | null {
   return null;
 }
 
-function PlayMediaBackdrop({ play }: { play: FeedPlay }) {
+/** `dim` once the clip itself is playing: the still behind a letterboxed clip becomes a
+ *  blurred, darkened fill (TikTok / Reels style) instead of a second, different-looking
+ *  frame above and below the video. */
+function PlayMediaBackdrop({ play, dim = false }: { play: FeedPlay; dim?: boolean }) {
   if (play.thumbnailUrl) {
     return (
       <img src={play.thumbnailUrl} alt=""
         style={{ position:"absolute", inset:0, width:"100%", height:"100%",
-          objectFit:"cover" }} />
+          objectFit:"cover",
+          ...(dim ? { filter:"blur(28px) brightness(0.5)", transform:"scale(1.15)" } : {}),
+          transition:"filter .3s ease" }} />
     );
   }
   return (
@@ -2144,11 +2171,12 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
 
   const handleVideoFailed = () => {
     const current = playbackSrc || baseSrc || "";
-    const raw = directTwimgFromProxy(current);
-    // Relay failed (or timed out). One direct attempt with no-referrer, then skip.
-    if (raw && playbackSrc !== raw) {
+    // Direct X stream refused or broken: one try through the relay, and every
+    // later clip in this session goes through the relay first.
+    if (isTwimgDirect(current)) {
+      directBlocked = true;
       setVideoReady(false);
-      setPlaybackSrc(raw);
+      setPlaybackSrc(proxiedVideoUrl(current));
       return;
     }
     // On screen: say so and offer Try again / Next. Not yet reached: drop it.
@@ -2199,7 +2227,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
       {...hold.holdHandlers}
       onClick={autoplaySrc ? handleTap : undefined}>
 
-      <PlayMediaBackdrop play={{ ...(play as FeedPlay), thumbnailUrl: poster || (play as FeedPlay).thumbnailUrl }} />
+      <PlayMediaBackdrop dim={videoReady} play={{ ...(play as FeedPlay), thumbnailUrl: poster || (play as FeedPlay).thumbnailUrl }} />
 
       {/* Muted looping autoplay — X stream or coach-owned upload */}
       {autoplaySrc && (
@@ -2346,10 +2374,13 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           </span>
         </a>
 
-        {/* Title */}
-        <div style={{ fontSize:16, fontWeight:700, color:"rgba(255,255,255,0.95)",
-          lineHeight:1.35, marginBottom:14, letterSpacing:"-0.01em",
-          textShadow:"0 1px 8px rgba(0,0,0,0.6)" }}>{play.title}</div>
+        {/* Title. Not on X clips: the coach wants the clip and nothing written over it
+            (the play name is still on the save sheet and in the Playbook). */}
+        {play.platform !== "twitter" && (
+          <div style={{ fontSize:16, fontWeight:700, color:"rgba(255,255,255,0.95)",
+            lineHeight:1.35, marginBottom:14, letterSpacing:"-0.01em",
+            textShadow:"0 1px 8px rgba(0,0,0,0.6)" }}>{play.title}</div>
+        )}
 
         {/* Save to Playbook (one picker for every save path). Saved clips show a
             compact check pill — tap to change the category (Spotify's green check). */}
@@ -3349,7 +3380,10 @@ function PickerClipPreview({ play }: { play: FeedPlay }) {
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   useEffect(() => { setFailed(false); setAttempt(0); }, [play.id]);
-  const streamSrc = useTwitterAutoplay(play, true, false, attempt);
+  const rawStream = useTwitterAutoplay(play, true, false, attempt);
+  const [relay, setRelay] = useState<string | null>(null);
+  useEffect(() => { setRelay(null); }, [play.id, attempt]);
+  const streamSrc = relay || rawStream;
   const embedUrl = !streamSrc ? officialEmbedUrl(play) : null;
   const videoRef = useRef<HTMLVideoElement>(null);
   const noVideo = streamSrc === "" && !embedUrl;
@@ -3360,7 +3394,10 @@ function PickerClipPreview({ play }: { play: FeedPlay }) {
         <PlaybookClipPreview play={play} />
         {streamSrc && !failed && (
           <NativeClipVideo key={streamSrc + attempt} src={streamSrc} isActive={true} paused={false}
-            videoRef={videoRef} onFailed={() => setFailed(true)} />
+            videoRef={videoRef} onFailed={() => {
+            if (!relay && rawStream && isTwimgDirect(rawStream)) { directBlocked = true; setRelay(proxiedVideoUrl(rawStream)); }
+            else setFailed(true);
+          }} />
         )}
         {!streamSrc && embedUrl && (
           <OfficialEmbedPlayer embedUrl={embedUrl} isActive={true} onUnavailable={() => setFailed(true)} />
@@ -4332,9 +4369,10 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
   const hasEmbed = Boolean(embedUrl) && !embedFailed;
   const handleVideoFailed = () => {
     const current = playbackSrc || baseSrc || "";
-    const raw = directTwimgFromProxy(current);
-    if (raw && playbackSrc !== raw) {
-      setPlaybackSrc(raw);
+    if (isTwimgDirect(current)) {
+      directBlocked = true;
+      setVideoReady(false);
+      setPlaybackSrc(proxiedVideoUrl(current));
       return;
     }
     setVideoFailed(true);
@@ -4932,7 +4970,10 @@ function ImportClipPreview({ url, platformLabel, shortUrl }:
     addedAt: new Date(),
     gradient: ["#1a2440", "#0d0d0f"] as string[],
   }), [url, platform]);
-  const streamSrc = useTwitterAutoplay(play as unknown as FeedPlay, true);
+  const rawStream = useTwitterAutoplay(play as unknown as FeedPlay, true);
+  const [relay, setRelay] = useState<string | null>(null);
+  useEffect(() => { setRelay(null); }, [url]);
+  const streamSrc = relay || rawStream;
   const embedUrl = !streamSrc ? officialEmbedUrl(play as unknown as FeedPlay) : null;
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -4943,7 +4984,8 @@ function ImportClipPreview({ url, platformLabel, shortUrl }:
         border:`1px solid ${isDark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)"}` }}>
         <PlayMediaBackdrop play={play as unknown as FeedPlay} />
         {streamSrc && (
-          <NativeClipVideo src={streamSrc} isActive={true} paused={false} videoRef={videoRef} />
+          <NativeClipVideo src={streamSrc} isActive={true} paused={false} videoRef={videoRef}
+            onFailed={() => { if (!relay && rawStream && isTwimgDirect(rawStream)) { directBlocked = true; setRelay(proxiedVideoUrl(rawStream)); } }} />
         )}
         {!streamSrc && embedUrl && (
           <OfficialEmbedPlayer embedUrl={embedUrl} isActive={true} />
@@ -8658,7 +8700,7 @@ export default function App() {
           extras.push({
             id: `remote-${row.id}`,
             categoryId: localCatId,
-            title: row.title || "Saved clip",
+            title: cleanClipTitle(row.title) || "Saved clip",
             platform,
             sourceUrl: row.source_url,
             savedAt: remoteName || null,
@@ -8774,7 +8816,7 @@ export default function App() {
     setGlobalFeed(rows.filter(r => r.source_url).map(r => ({
       id: `global-${r.id}`,
       categoryId: (r.category_name && idByName.get(r.category_name.toLowerCase())) || "1",
-      title: r.title && r.title !== "New shared clip" ? r.title : (r.category_name ? `${r.category_name} clip` : "Shared clip"),
+      title: cleanClipTitle(r.title) && r.title !== "New shared clip" ? cleanClipTitle(r.title) : (r.category_name ? `${r.category_name} clip` : "Shared clip"),
       platform: (["twitter","instagram","tiktok","facebook"].includes(r.source_platform ?? "")
         ? r.source_platform : detectPlatform(r.source_url)) as SocialPlatform,
       sourceUrl: r.source_url,

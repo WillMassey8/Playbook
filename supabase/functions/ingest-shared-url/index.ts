@@ -119,8 +119,10 @@ async function fetchTwitterOEmbed(url: string): Promise<Partial<LinkMetadata>> {
     html?: string;
   };
 
-  const title = payload.author_name ? `Post by ${payload.author_name}` : undefined;
-  return { title };
+  // No author in the title: the feed shows the clip only (PLA-34). The app also strips
+  // author credit from titles saved before this change.
+  void payload;
+  return {};
 }
 
 async function fetchTikTokOEmbed(url: string): Promise<Partial<LinkMetadata>> {

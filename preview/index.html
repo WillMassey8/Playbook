@@ -4,6 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="format-detection" content="telephone=no, email=no, address=no, date=no" />
+    <!-- No Referer on any request. video.twimg.com answers 403 to a Referer it does not know,
+         so X clips stream straight from X with none. The OfficialEmbedPlayer iframe sets its
+         own referrerpolicy, which overrides this for IG / FB / TikTok embeds. -->
+    <meta name="referrer" content="no-referrer" />
     <meta name="theme-color" content="#F3F8F1" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="PlaySave" />
