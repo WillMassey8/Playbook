@@ -119,6 +119,18 @@ if (BASE) {
     await shot(p, "profile");
     const row = (label) => p.getByRole("button", { name: new RegExp("^" + label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first();
 
+    await check("Profile", "Your name", "default 'Coach'; typing 'coach dan' saves as 'Coach Dan' (no 'Coach Coach'), used in the header, Playbook greeting and notifications note", async () => {
+      expect((await p.getByTestId("profile-coach-name").innerText()) === "Coach", "default header");
+      await p.getByTestId("coach-name-input").fill("coach dan");
+      await p.getByTestId("coach-name-input").blur();
+      await p.waitForTimeout(300);
+      expect((await p.getByTestId("profile-coach-name").innerText()) === "Coach Dan", "header: " + await p.getByTestId("profile-coach-name").innerText());
+      expect((await p.evaluate(() => localStorage.getItem("playbook.coachName.v1"))) === "Dan", "stored name");
+      await tab(p, "Playbook");
+      expect(/Coach Dan/.test(await p.getByTestId("playbook-greeting").innerText()), "greeting");
+      await tab(p, "Profile");
+      await p.waitForTimeout(300);
+    });
     await check("Profile", "Plan / Upgrade", "opens the paywall: $4.99/wk, $49.99/yr Save 81%, no $0.96", async () => {
       await tap(p, p.getByText("Upgrade", { exact: true }).first());
       await p.getByRole("button", { name: /^Upgrade$/ }).waitFor({ timeout: T });
@@ -548,14 +560,28 @@ if (BASE) {
       await tap(p, p.getByRole("button", { name: /^Back$/ }));
       await onb(p, "welcome");
     });
-    await check("Onboarding", "Get Started → Name → Back", "screen 2 'What should we call you, Coach?' with progress bar; Continue disabled until a name; Back returns to Welcome", async () => {
+    await check("Onboarding", "Get Started → Name → Back", "screen 2 'What's your name, Coach?' with progress bar; Continue disabled until a name; Back returns to Welcome", async () => {
       await clearPosts(p);
       await tap(p, p.getByTestId("qs-get-started"));
       await onb(p, "name");
-      expect(/What should we call you, Coach\?/.test(await bodyText(p)), "headline missing");
+      expect(/What's your name, Coach\?/.test(await bodyText(p)), "headline missing");
       expect(await p.getByTestId("qs-progress").count(), "no progress bar");
       expect(await p.getByTestId("qs-continue").isDisabled(), "Continue enabled with no name");
       await shot(p, "onb-name");
+      await tap(p, p.getByTestId("qs-back"));
+      await onb(p, "welcome");
+    });
+    await check("Onboarding", "Name: 'Coach Will' typed, then skip", "leading 'coach' stripped (never 'Coach Coach'); live 'We'll call you Coach Will.'; Skip → plain 'Coach'", async () => {
+      await tap(p, p.getByTestId("qs-get-started"));
+      await onb(p, "name");
+      await p.getByTestId("qs-name").fill("coach will");
+      expect(/We'll call you Coach Will\./.test(await bodyText(p)) && !/Coach Coach/.test(await bodyText(p)), "live preview: " + (await bodyText(p)).slice(0, 160));
+      await p.getByTestId("qs-name").fill("");
+      await tap(p, p.getByTestId("qs-skip-name"));
+      await onb(p, "role");
+      expect((await p.evaluate(() => localStorage.getItem("playbook.coachName.v1"))) === null, "skipped name stored");
+      await tap(p, p.getByTestId("qs-back"));
+      await onb(p, "name");
       await tap(p, p.getByTestId("qs-back"));
       await onb(p, "welcome");
     });
@@ -585,7 +611,7 @@ if (BASE) {
       await tap(p, p.getByTestId("qs-continue"));
       await onb(p, "habit");
     });
-    await check("Onboarding", "How you save → Goals → Without/With → Thank you", "habit pick; goals pick; compare; 'Thank you, Dan!'", async () => {
+    await check("Onboarding", "How you save → Goals → Without/With → Thank you", "habit pick; goals pick; compare; 'Thank you, Coach Dan!'", async () => {
       await tap(p, p.getByRole("radio", { name: "Screenshots" }));
       await tap(p, p.getByTestId("qs-continue"));
       await onb(p, "goals");
@@ -595,20 +621,20 @@ if (BASE) {
       await shot(p, "onb-compare");
       await tap(p, p.getByTestId("qs-continue"));
       await onb(p, "thanks");
-      expect(/Thank you, Dan!/.test(await bodyText(p)), "name not used");
+      expect(/Thank you, Coach Dan!/.test(await bodyText(p)), "Coach Dan not used");
       await shot(p, "onb-thanks");
     });
     await check("Onboarding", "Loader → Here's your playbook", "~4 s, uses the name, ends 'Your playbook is ready', then results on its own", async () => {
       await tap(p, p.getByTestId("qs-continue"));
       await onb(p, "building");
-      expect(/Dan, we're setting up your playbook/.test(await bodyText(p)), "name not in loader");
+      expect(/Coach Dan, we're setting up your playbook/.test(await bodyText(p)), "Coach Dan not in loader");
       const t0 = Date.now();
       await p.getByText("Your playbook is ready").waitFor({ timeout: 8000 });
       const ms = Date.now() - t0;
       expect(ms > 2500, `build only took ${ms} ms`);
       await shot(p, "onb-building");
       await onb(p, "results");
-      expect(/Dan, here's your playbook/.test(await bodyText(p)) && /Pass Plays/.test(await bodyText(p)), "results missing");
+      expect(/Coach Dan, here's your playbook/.test(await bodyText(p)) && /Pass Plays/.test(await bodyText(p)), "results missing");
       await shot(p, "onb-results");
       return `ready after ${ms} ms`;
     });

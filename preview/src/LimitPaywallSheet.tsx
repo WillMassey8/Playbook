@@ -21,6 +21,7 @@
  * breakdown of the yearly price.
  */
 import { useState, type CSSProperties } from "react";
+import { useCoachName } from "./lib/coachName";
 
 export type LimitPlan = "annual" | "weekly";
 
@@ -82,6 +83,7 @@ export default function LimitPaywallSheet({
   annualPrice = "$49.99", weeklyPrice = "$4.99", initialPlan = "annual", busy = false,
   onSubscribe, onKeepBrowsing, onRestore, onTerms, onPrivacy, onSelectPlan,
 }: LimitPaywallSheetProps) {
+  const { label: coach } = useCoachName();
   const [plan, setPlanState] = useState<LimitPlan>(initialPlan);
   const setPlan = (p: LimitPlan) => { if (p !== plan) onSelectPlan?.(p); setPlanState(p); };
 
@@ -106,7 +108,7 @@ export default function LimitPaywallSheet({
           You’ve hit your free limit
         </h2>
         <p style={{ margin: "8px auto 0", maxWidth: 300, fontSize: 16, lineHeight: 1.45, color: C.ash, textAlign: "center" }}>
-          Keep watching the feed for free. Upgrade to save more plays.
+          {coach}, keep watching the feed for free. Upgrade to save more plays.
         </p>
 
         <div role="radiogroup" aria-label="Choose a plan" style={{ marginTop: 24, display: "flex", flexDirection: "column", gap: 10 }}>
