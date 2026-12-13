@@ -520,13 +520,15 @@ const PLAY_COLORS: Record<string, string> = {
   "run":     "#c8601a",  // warm amber/rust
   "rpo":     "#1a7a6e",  // forest teal
   "trick":   "#7c4dab",  // muted purple
-  "special": "#1a7a6e",
+  "defense": "#c0392b",  // brick red
+  "special": "#b8962e",  // gold
 };
 function catColor(id: string): string {
   if      (["1","2","3","4","5","6"].includes(id))                return PLAY_COLORS.pass;
   else if (["7","8","9","10","11","12","13","14"].includes(id))   return PLAY_COLORS.run;
   else if (["15","16","17","18","19"].includes(id))               return PLAY_COLORS.rpo;
   else if (["20"].includes(id))                                   return PLAY_COLORS.trick;
+  else if (["21","22","23","24","25"].includes(id))               return PLAY_COLORS.defense;
   else if (["26","27","28","29"].includes(id))                    return PLAY_COLORS.special;
   const custom = CATEGORIES.find(c => c.id === id);
   if (custom?.parentId) return catColor(custom.parentId);
@@ -564,6 +566,19 @@ const CATEGORIES: Cat[] = [
 
   // Trick Plays (magenta) — flat, no subcategories
   { id:"20", parentId:null, name:"Trick Plays",      sort:4 },
+
+  // Defense (red) — PLA-36: auto-pulled X clips and coach saves of defensive film
+  { id:"21", parentId:null, name:"Defense",          sort:5 },
+  { id:"22", parentId:"21", name:"Pass Coverage",    sort:1 },  // Cover 2/3/4, man, match, rotations
+  { id:"23", parentId:"21", name:"Pressure & Blitz", sort:2 },  // blitzes, creepers, stunts, sim pressures
+  { id:"24", parentId:"21", name:"Run Defense",      sort:3 },  // run fits, spills, force, pursuit
+  { id:"25", parentId:"21", name:"Fronts & Technique", sort:4 },// odd/tite fronts, DL/LB/DB technique + drills
+
+  // Special Teams (gold)
+  { id:"26", parentId:null, name:"Special Teams",    sort:6 },
+  { id:"27", parentId:"26", name:"Punt & Kick",      sort:1 },  // punt, kickoff, coverage, protection
+  { id:"28", parentId:"26", name:"Returns",          sort:2 },  // punt / kick returns
+  { id:"29", parentId:"26", name:"Field Goals",      sort:3 },  // FG, PAT, blocks
 
 ];
 

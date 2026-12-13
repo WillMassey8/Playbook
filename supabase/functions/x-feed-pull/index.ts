@@ -149,13 +149,20 @@ Deno.serve(async (req) => {
   if (!timingSafeEqual(req.headers.get("x-cron-secret") ?? "", String(secret ?? ""))) return json({ error: "Unauthorized" }, 401);
 
   const body = await req.json().catch(() => ({})) as {
-    dry_run?: boolean; candidates?: boolean; mode?: "auto" | "x_api" | "syndication" | "ingest" | "probe";
+    dry_run?: boolean; candidates?: boolean; mode?: "auto" | "x_api" | "syndication" | "ingest" | "probe" | "handles";
     posts?: Post[]; handles?: string[]; sample?: number;
   };
   const dryRun = body.dry_run !== false; // default to dry run unless explicitly false
   const mode = body.mode ?? "auto";
 
   const { data: settings } = await admin.from("x_feed_settings").select("*").eq("id", 1).single();
+  if (mode === "handles") {
+    // For the box routine (reads X with the x MCP tools): the approved handles + the newest tweet id already seen.
+    const { data: hs } = await admin.from("x_source_accounts").select("handle, last_seen_id, last_pulled_at").eq("approved", true).eq("active", true).order("handle");
+    let newest: string | null = null;
+    for (const h of hs ?? []) if (h.last_seen_id && idGreater(h.last_seen_id, newest)) newest = h.last_seen_id;
+    return json({ ok: true, enabled: Boolean(settings?.enabled), handles: (hs ?? []).map((h) => h.handle), newest_seen_id: newest, last_pulled_at: (hs ?? []).map((h) => h.last_pulled_at).filter(Boolean).sort().pop() ?? null });
+  }
   const enabled = Boolean(settings?.enabled);
   if (!dryRun && !enabled) return json({ ok: true, skipped: "disabled (x_feed_settings.enabled = false)" });
 
@@ -186,6 +193,11 @@ Deno.serve(async (req) => {
     source = "x_api"; fetched = await fetchViaXApi(accounts, bearer, sinceIso);
   } else if (mode === "x_api") {
     return json({ error: "X_BEARER_TOKEN is not set" }, 400);
+  } else if (mode === "auto") {
+    // No X API token and not an ingest push: do nothing (the syndication feed is rate limited and
+    // would only log 429s). The box routine pushes posts with mode "ingest".
+    if (run?.id) await admin.from("x_feed_runs").delete().eq("id", run.id);
+    return json({ ok: true, skipped: "no X_BEARER_TOKEN; clips arrive via mode=ingest" });
   } else {
     source = "syndication"; fetched = await fetchViaSyndication(accounts);
   }

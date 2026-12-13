@@ -49,10 +49,35 @@ export function isFootballPlayClip(text: string): boolean {
 const DEF_TERMS = /\b(cover [0-6]|cover-[0-6]|coverage|rotation|rotates?|blitz|pressure|creeper|sim pressure|fire zone|stunt|twist|safety|safeties|corner ?back|cb|db|lb|linebacker|edge rusher|edge|dl|d-line|defensive|defense|dc|front|run fit|fits|tackl\w*|press|bail|covering|pass rush|rusher|sack)\b/gi;
 const OFF_TERMS = /\b(rpo|zone run|inside zone|outside zone|split zone|counter|power|duo|sweep|toss|option|screen|play[- ]action|boot|naked|mesh|smash|flood|dagger|verts|slant|hitch|stick|fade|wheel|concept|qb|quarterback|oc|offense|offensive|run game|pass game|route|motion|formation|bunch|trips|empty|pistol|wildcat|o-line|ol|oline|pull|kick[- ]out|block\w*|receiver|wr|te|rb)\b/gi;
 
+
+// ── Special teams / defense (PLA-36 round 2) ────────────────────────────────
+const ST_RE = /\b(special teams|punt(s|er|ers|ing)?|kickoffs?|kick[- ]?offs?|kick returns?|punt returns?|returners?|field goals?|extra points?|onside|long snappers?|gunners|kickers?)\b|\b(FGs?|PATs?)\b/;
+const TRICK_FAKE_RE = /\b(trick play|flea flicker|flea-flicker|fake punt|fake field goal|fake fg|fake kick|onside|fumblerooski|philly special|statue of liberty|double pass|hook and lateral)\b/i;
+const DEF_SUBS: Array<{ name: string; re: RegExp }> = [
+  { name: "Pressure & Blitz", re: /\b(blitz(es|ing)?|pressures?|creepers?|stunts?|twists?|sim(ulated)? pressures?|fire zone|pass rush(er|ers)?|rush(ing)? (lane|plan|move)s?|sacks?|zero blitz)\b/i },
+  { name: "Run Defense", re: /\b(run fits?|run defense|stop(ping)? the run|spill|force player|gap integrity|pursuit|box defender|run[- ]stopp(er|ing))\b/i },
+  { name: "Pass Coverage", re: /\b(cover[- ]?[0-6]|cover ?[0-9] ?match|coverage|quarters|quarter-quarter-half|tampa 2|palms|poach|robber|man (coverage|to man|press)|man[- ]match|press (man|technique|coverage)|bail|zone coverage|rotat(e|es|ion|ions)|disguise|safeties?|corner ?backs?|cbs?|dbs?|deep (half|third)|double move|pattern match|match coverage|2[- ]man)\b/i },
+  { name: "Fronts & Technique", re: /\b(odd (front|flex|spacing)|tite front|3-3|4-2-5|3-4|4-3|stack|front|alignment|technique|stance|get[- ]?off|hand (placement|fighting)|footwork|drills?|leverage|d[- ]?line|dl|linebackers?|lbs?|edge|nose|tackle box|block shed|read keys?|key reading|tackling)\b/i },
+];
+const DEF_TOP: Category = { name: "Defense", parent: null };
+const ST_SUBS: Array<{ name: string; re: RegExp }> = [
+  { name: "Field Goals", re: /\b(field goals?|extra points?|kickers?)\b|\b(FGs?|PATs?)\b/ },
+  { name: "Returns", re: /\b(returns?|returner|return (man|team|scheme)|punt return|kick(off)? return|wedge)\b/i },
+  { name: "Punt & Kick", re: /\b(punt(s|er|ing)?|kickoffs?|kick[- ]?offs?|gunner|long snapper?|coverage lanes?|punt (team|protection|coverage|block)|directional|onside)\b/i },
+];
+
 export function categorize(text: string): Category | null {
   const t = normalizeText(text);
+  if (TRICK_FAKE_RE.test(t)) return { name: "Trick Plays", parent: null };
+  if (ST_RE.test(t)) {
+    for (const s of ST_SUBS) if (s.re.test(t)) return { name: s.name, parent: "Special Teams" };
+    return { name: "Special Teams", parent: null };
+  }
   const def = (t.match(DEF_TERMS) || []).length, off = (t.match(OFF_TERMS) || []).length;
-  if (def > off) return null; // defensive / technique clip: no offensive category fits, show as General
+  if (def > off) {
+    for (const s of DEF_SUBS) if (s.re.test(t)) return { name: s.name, parent: "Defense" };
+    return DEF_TOP;
+  }
   const rpo = RPO_RE.test(t);
   for (const r of SUB_RULES) {
     if (!r.re.test(t)) continue;
