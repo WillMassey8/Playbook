@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { NativeBridge } from "./nativeBridge";
+import { NativeBridge, appleRevokeAuth, shellCan } from "./nativeBridge";
 import { clearCachedSession, withExplicitSignOut } from "./session";
 import { trackSignedOut, trackAccountDeleted } from "./analytics";
 import { setCoachName } from "./coachName";
@@ -63,8 +63,33 @@ export async function deleteAccount(): Promise<{ ok: boolean; error?: string }> 
     return { ok: false, error: "Not signed in" };
   }
 
+  // Sign in with Apple accounts: Apple's token must be revoked on delete (Guideline 5.1.1(v)).
+  // delete-account revokes the refresh token saved at sign-in; when there is none (signed in on
+  // an older build) a build 20+ shell asks Apple for a fresh authorization code first.
+  let authorizationCode: string | undefined;
+  const providers = (sessionData.session.user.app_metadata?.providers as string[] | undefined) ?? [];
+  const isApple = providers.includes("apple") || sessionData.session.user.app_metadata?.provider === "apple";
+  if (isApple && NativeBridge.available && shellCan("appleRevoke")) {
+    let hasToken = false;
+    try {
+      const { data: st } = await supabase.functions.invoke("apple-token", {
+        method: "POST",
+        body: { action: "status" },
+      });
+      hasToken = !!(st && typeof st === "object" && (st as { hasToken?: boolean }).hasToken);
+    } catch { /* fall through to asking Apple */ }
+    if (!hasToken) {
+      const auth = await appleRevokeAuth();
+      if (auth && !auth.ok && auth.cancelled) {
+        return { ok: false, error: "Confirm with Apple to delete your account." };
+      }
+      if (auth && auth.ok) authorizationCode = auth.authorizationCode;
+    }
+  }
+
   const { data, error } = await supabase.functions.invoke("delete-account", {
     method: "POST",
+    body: authorizationCode ? { authorizationCode } : {},
   });
 
   if (error) {

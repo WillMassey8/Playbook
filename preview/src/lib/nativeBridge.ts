@@ -32,8 +32,15 @@
  *
  * Native → web
  *   CustomEvent "pb-apple-session"
- *     detail: { idToken: string, nonce: string } | { token: string, nonce: string }
+ *     detail: { idToken: string, nonce: string, authorizationCode?: string } | { token: string, nonce: string }
  *             | { error: string }
+ *     authorizationCode (build 20+): one-time code; the web hands it to the apple-token edge
+ *     function so delete-account can revoke the Apple token later (Guideline 5.1.1(v)).
+ *
+ *   { type: "appleRevokeAuth" }  (build 20+, cap "appleRevoke")
+ *     Re-runs Sign in with Apple just to get a fresh authorizationCode for account deletion.
+ *     Native replies with CustomEvent "pb-apple-revoke-auth"
+ *       detail: { authorizationCode: string } | { error: string, cancelled: boolean }
  *     Web then calls:
  *       supabase.auth.signInWithIdToken({ provider: "apple", token: idToken, nonce })
  *
@@ -65,7 +72,7 @@ export type PendingShareItem = {
 };
 
 export type AppleSessionDetail =
-  | { idToken: string; nonce: string; error?: undefined }
+  | { idToken: string; nonce: string; authorizationCode?: string; error?: undefined }
   | { token: string; nonce: string; error?: undefined }
   | { error: string; idToken?: undefined; token?: undefined; nonce?: undefined };
 
@@ -141,6 +148,38 @@ export const NativeBridge = {
     this.post({ type: "openURL", url });
   },
 };
+
+export type AppleRevokeAuth =
+  | { ok: true; authorizationCode: string }
+  | { ok: false; cancelled: boolean; error: string };
+
+/**
+ * Build 20+ (cap "appleRevoke"): ask the shell for a fresh Sign in with Apple authorization
+ * code so delete-account can revoke the coach's Apple token. Resolves null on older shells.
+ */
+export function appleRevokeAuth(timeoutMs = 120_000): Promise<AppleRevokeAuth | null> {
+  if (typeof window === "undefined" || !NativeBridge.available || !shellCan("appleRevoke")) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: AppleRevokeAuth | null) => {
+      if (done) return;
+      done = true;
+      window.removeEventListener("pb-apple-revoke-auth", onEvt as EventListener);
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const onEvt = (e: CustomEvent<{ authorizationCode?: string; error?: string; cancelled?: boolean }>) => {
+      const d = e.detail ?? {};
+      if (d.authorizationCode) finish({ ok: true, authorizationCode: d.authorizationCode });
+      else finish({ ok: false, cancelled: !!d.cancelled, error: d.error ?? "Apple sign-in failed" });
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    window.addEventListener("pb-apple-revoke-auth", onEvt as EventListener);
+    NativeBridge.post({ type: "appleRevokeAuth" });
+  });
+}
 
 /** What the native shell build supports (window.__pbShell is injected at
  *  document start by build 11+; older builds have no capabilities list). */
@@ -255,5 +294,12 @@ export async function applyAppleSession(
     nonce,
   });
   if (error) return { ok: false, error: error.message };
+  // Build 20+: keep Apple's refresh token server-side so Delete Account can revoke it.
+  const code = "authorizationCode" in detail ? detail.authorizationCode : undefined;
+  if (code) {
+    void supabase.functions
+      .invoke("apple-token", { method: "POST", body: { authorizationCode: code } })
+      .catch(() => { /* best effort; delete-account can also ask for a fresh code */ });
+  }
   return { ok: true };
 }
