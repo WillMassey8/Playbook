@@ -8815,7 +8815,8 @@ export default function App() {
     const idByName = new Map(CATEGORIES.map(c => [c.name.toLowerCase(), c.id]));
     setGlobalFeed(rows.filter(r => r.source_url).map(r => ({
       id: `global-${r.id}`,
-      categoryId: (r.category_name && idByName.get(r.category_name.toLowerCase())) || "1",
+      // Auto-pulled X clips with no matching category show as General (no category), not Pass Plays.
+      categoryId: (r.category_name && idByName.get(r.category_name.toLowerCase())) || (r.source_kind === "x_auto" ? "" : "1"),
       title: cleanClipTitle(r.title) && r.title !== "New shared clip" ? cleanClipTitle(r.title) : (r.category_name ? `${r.category_name} clip` : "Shared clip"),
       platform: (["twitter","instagram","tiktok","facebook"].includes(r.source_platform ?? "")
         ? r.source_platform : detectPlatform(r.source_url)) as SocialPlatform,

@@ -114,6 +114,8 @@ export type FeedPlayRow = {
   embed_url: string | null;
   category_name: string | null;
   created_at: string;
+  /** "share" = a coach saved it; "x_auto" = pulled from an approved X account (PLA-36). */
+  source_kind?: "share" | "x_auto" | null;
 };
 
 /** Shared feed: every coach's saved clips (de-duped, no user ids). */
