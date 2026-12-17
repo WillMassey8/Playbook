@@ -986,6 +986,55 @@ function tiktokPlayerUrl(id: string): string {
     + "&timestamp=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0";
 }
 
+
+// ─── Instagram direct media (PLA-39) ─────────────────────────────────────────
+// Instagram embeds only play through the native shell's injected script, and in a
+// 240 px preview box the embed page shows its header with the play cut off.
+// /api/ig-media looks up the post's own CDN file; the app streams it straight
+// from cdninstagram.com into a <video> (never stored, never re-hosted).
+type IgMedia = { kind: "video" | "image" | "none"; video: string | null; poster: string | null };
+const igMediaCache = new Map<string, IgMedia>();
+const igMediaInflight = new Map<string, Promise<IgMedia>>();
+function instagramCodeOf(play: { platform?: string; sourceUrl: string } | null | undefined): string | null {
+  if (!play || !play.sourceUrl) return null;
+  if (play.platform !== "instagram" && !/instagram\.com/i.test(play.sourceUrl)) return null;
+  return extractInstagramShortcode(play.sourceUrl);
+}
+function resolveInstagramMedia(code: string): Promise<IgMedia> {
+  const hit = igMediaCache.get(code);
+  if (hit) return Promise.resolve(hit);
+  let p = igMediaInflight.get(code);
+  if (!p) {
+    p = fetch(`/api/ig-media?code=${encodeURIComponent(code)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then((m: IgMedia | null) => {
+        const out: IgMedia = m && (m.kind === "video" || m.kind === "image") ? m : { kind: "none", video: null, poster: null };
+        if (out.kind !== "none") igMediaCache.set(code, out);
+        return out;
+      })
+      .catch((): IgMedia => ({ kind: "none", video: null, poster: null }))
+      .finally(() => { igMediaInflight.delete(code); });
+    igMediaInflight.set(code, p);
+  }
+  return p;
+}
+/** undefined while resolving, null when the clip is not from Instagram. */
+function useInstagramMedia(play: FeedPlay | null | undefined, wanted = true): IgMedia | null | undefined {
+  const code = instagramCodeOf(play);
+  const [media, setMedia] = useState<IgMedia | null | undefined>(() => (!code ? null : igMediaCache.get(code)));
+  useEffect(() => {
+    if (!code) { setMedia(null); return; }
+    const hit = igMediaCache.get(code);
+    if (hit) { setMedia(hit); return; }
+    setMedia(undefined);
+    if (!wanted) return;
+    let live = true;
+    void resolveInstagramMedia(code).then(m => { if (live) setMedia(m); });
+    return () => { live = false; };
+  }, [code, wanted]);
+  return media;
+}
+
 /** Official embed URL for TikTok / IG / FB. */
 function officialEmbedUrl(play: FeedPlay | null | undefined): string | null {
   if (!play) return null;
@@ -1049,6 +1098,12 @@ function platformViewLabel(platform: string): string {
     case "instagram": return "View on IG";
     default: return "View source";
   }
+}
+
+/** Auto-generated labels like "Gap Schemes clip" / "Shared clip": nothing the coach needs over the video. */
+function isGenericClipTitle(title: string | null | undefined): boolean {
+  const t = (title ?? "").trim();
+  return !t || /^.+\sclip$/i.test(t) || /^(new shared clip|shared clip|saved clip|instagram post|facebook video)$/i.test(t);
 }
 
 function platformOriginalLabel(platform: string): string {
@@ -1805,19 +1860,27 @@ function ClipLoadFailed({ onRetry, onNext, sourceUrl, platform }:
 }
 
 /** Grid thumbnail — stored thumbnail, else X poster, else branded tile. */
-function PlaybookClipPreview({ play }: { play: FeedPlay }) {
+function PlaybookClipPreview({ play, contain = false }: { play: FeedPlay; contain?: boolean }) {
   const [poster, setPoster] = useState<string | null>(null);
+  const igThumb = useInstagramMedia(play, !play.thumbnailUrl);
   useEffect(() => {
     if (play.thumbnailUrl || play.platform !== "twitter") return;
     let live = true;
     void resolveTwitterPoster(play.sourceUrl).then(u => { if (live) setPoster(u); });
     return () => { live = false; };
   }, [play.thumbnailUrl, play.platform, play.sourceUrl]);
-  const img = play.thumbnailUrl || poster;
+  const img = play.thumbnailUrl || poster || (igThumb && igThumb.poster) || null;
   if (img) {
     return (
-      <img src={img} alt="" loading="lazy"
-        style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"cover" }} />
+      <>
+        {contain && (
+          <img src={img} alt="" aria-hidden="true"
+            style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit:"cover",
+              filter:"blur(28px) brightness(0.45)", transform:"scale(1.15)" }} />
+        )}
+        <img src={img} alt="" loading="lazy"
+          style={{ position:"absolute", inset:0, width:"100%", height:"100%", objectFit: contain ? "contain" : "cover" }} />
+      </>
     );
   }
   const brand: Record<string, string> = {
@@ -2285,9 +2348,15 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const [stalled, setStalled] = useState(false);
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
-  const baseSrc = userVideo || streamSrc;
+  // PLA-39: Instagram plays as a direct <video> from Instagram's CDN.
+  const [igFailed, setIgFailed] = useState(false);
+  const ig = useInstagramMedia(play as FeedPlay, isActive || warm);
+  const igPending = ig === undefined;
+  const igVideo = ig && ig.kind === "video" && !igFailed ? ig.video : null;
+  const igImage = ig && ig.kind === "image" ? ig.poster : null;
+  const baseSrc = userVideo || streamSrc || igVideo;
   const autoplaySrc = playbackSrc || baseSrc;
-  const embedUrl = !autoplaySrc ? officialEmbedUrl(play as FeedPlay) : null;
+  const embedUrl = !autoplaySrc && !igPending && !igImage ? officialEmbedUrl(play as FeedPlay) : null;
   const [embedFailed, setEmbedFailed] = useState(false);
   const [poster, setPoster] = useState<string | null>((play as FeedPlay).thumbnailUrl ?? null);
   const hasEmbed = Boolean(embedUrl) && !embedFailed;
@@ -2329,6 +2398,8 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
       setPlaybackSrc(proxiedVideoUrl(current));
       return;
     }
+    // PLA-39: Instagram CDN link expired or refused: fall back to the official embed.
+    if (igVideo && current === igVideo) { setVideoReady(false); setIgFailed(true); return; }
     // On screen: say so and offer Try again / Next. Not yet reached: drop it.
     if (isActiveRef.current) setLoadFailed(true);
     else skipClip();
@@ -2378,6 +2449,11 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
       onClick={autoplaySrc ? handleTap : undefined}>
 
       <PlayMediaBackdrop dim={videoReady} play={{ ...(play as FeedPlay), thumbnailUrl: poster || (play as FeedPlay).thumbnailUrl }} />
+      {!autoplaySrc && igImage && (
+        <img src={igImage} alt="" data-testid="ig-photo" draggable={false}
+          style={{ position:"absolute", inset:0, width:"100%", height:"100%",
+            objectFit:"contain", objectPosition:"center", background:"#000", zIndex:1 }} />
+      )}
 
       {/* Muted looping autoplay — X stream or coach-owned upload */}
       {autoplaySrc && (
@@ -2524,24 +2600,6 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           <span style={{ fontSize:13, fontWeight:600, color:"rgba(255,255,255,0.85)", textShadow:"0 1px 4px rgba(0,0,0,0.6)",
             letterSpacing:"-0.01em" }}>Share</span>
         </button>
-
-        {/* Source platform — links back to original post (ToS + DMCA compliance) */}
-        <a href={play.sourceUrl} target="_blank" rel="noopener noreferrer"
-          onClick={e => { e.preventDefault(); e.stopPropagation(); haptic("light"); openExternal(play.sourceUrl); }}
-          style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:5,
-            textDecoration:"none" }}>
-          <div style={{ width:48, height:48, borderRadius:"50%",
-            background:"rgba(0,0,0,0.35)", backdropFilter:"blur(12px)",
-            border:"1px solid rgba(255,255,255,0.18)",
-            display:"flex", alignItems:"center", justifyContent:"center",
-            transition:"border-color .15s" }}>
-            <PlatformIcon platform={play.platform} />
-          </div>
-          <span style={{ fontSize:13, fontWeight:600, color:"rgba(255,255,255,0.85)",
-            letterSpacing:"-0.01em", textShadow:"0 1px 4px rgba(0,0,0,0.6)" }}>
-            {platformViewLabel(play.platform)}
-          </span>
-        </a>
       </div>
 
       {/* Bottom gradient + info */}
@@ -2566,7 +2624,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
 
         {/* Title. Not on X clips: the coach wants the clip and nothing written over it
             (the play name is still on the save sheet and in the Playbook). */}
-        {play.platform !== "twitter" && (
+        {play.platform !== "twitter" && !isGenericClipTitle(play.title) && (
           <div style={{ fontSize:16, fontWeight:700, color:"rgba(255,255,255,0.95)",
             lineHeight:1.35, marginBottom:14, letterSpacing:"-0.01em",
             textShadow:"0 1px 8px rgba(0,0,0,0.6)" }}>{play.title}</div>
@@ -3464,7 +3522,7 @@ function useReducedMotion(): boolean {
 
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
-type SheetApi = { close: () => void; expand: () => void; detent: "medium" | "large" | "auto" };
+type SheetApi = { close: () => void; expand: () => void; detent: "medium" | "large" | "auto" | "compact" };
 
 /**
  * iOS-style bottom sheet: medium/large detents, grabber (a real button for
@@ -3473,10 +3531,12 @@ type SheetApi = { close: () => void; expand: () => void; detent: "medium" | "lar
  * above the floating tab bar.
  */
 function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismissible = true,
-  testId, header, children }: {
+  testId, header, clearBackdrop = false, children }: {
   label: string;
   onClose: () => void;
-  detent?: "medium" | "large" | "auto";
+  detent?: "medium" | "large" | "auto" | "compact";
+  /** PLA-39: light scrim so the clip behind the sheet stays clearly visible. */
+  clearBackdrop?: boolean;
   dismissible?: boolean;
   testId?: string;
   header?: (api: SheetApi) => React.ReactNode;
@@ -3568,7 +3628,7 @@ function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismiss
     window.addEventListener("pointercancel", up);
   }
 
-  const heightCss = detent === "large" ? "92%" : detent === "medium" ? "64%" : "auto";
+  const heightCss = detent === "large" ? "92%" : detent === "medium" ? "64%" : detent === "compact" ? "46%" : "auto";
   const shown = phase === "open";
   const dur = reduced ? 0 : SHEET_MS;
   const transform = shown ? `translate3d(0, ${Math.max(dragY, -24)}px, 0)` : "translate3d(0, 105%, 0)";
@@ -3577,7 +3637,7 @@ function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismiss
   const node = (
     <div style={{ position: "absolute", inset: 0, pointerEvents: "auto", zIndex: 1 }} data-testid={testId ? `${testId}-layer` : undefined}>
       <div aria-hidden="true" onClick={dismissible ? close : undefined}
-        style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.40)",
+        style={{ position: "absolute", inset: 0, background: clearBackdrop ? "rgba(0,0,0,0.06)" : "rgba(0,0,0,0.40)",
           opacity: shown ? Math.max(0, 1 - Math.max(0, dragY) / 600) : 0,
           transition: dragging ? "none" : `opacity ${reduced ? 0 : 320}ms ease` }} />
       <div ref={sheetRef} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
@@ -3587,6 +3647,7 @@ function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismiss
           background: isDark ? "#151518" : STEEP.white,
           borderRadius: "24px 24px 0 0",
           boxShadow: "0 -8px 40px rgba(0,0,0,0.18)",
+          overflow: "hidden",
           display: "flex", flexDirection: "column", fontFamily: STEEP.sans, outline: "none",
           transform, willChange: "transform",
           transition: dragging ? "none" : `transform ${dur}ms ${IOS_EASE}, height ${dur}ms ${IOS_EASE}`,
@@ -3695,26 +3756,38 @@ function PickerClipPreview({ play }: { play: FeedPlay }) {
   const rawStream = useTwitterAutoplay(play, true, false, attempt);
   const [relay, setRelay] = useState<string | null>(null);
   useEffect(() => { setRelay(null); }, [play.id, attempt]);
-  const streamSrc = relay || rawStream;
-  const embedUrl = !streamSrc ? officialEmbedUrl(play) : null;
+  const [igFailed, setIgFailed] = useState(false);
+  const ig = useInstagramMedia(play, true);
+  const igPending = ig === undefined;
+  const igVideo = ig && ig.kind === "video" && !igFailed ? ig.video : null;
+  const igImage = ig && ig.kind === "image" ? ig.poster : null;
+  const streamSrc = relay || rawStream || igVideo;
+  const embedUrl = !streamSrc && !igPending && !igImage ? officialEmbedUrl(play) : null;
   const videoRef = useRef<HTMLVideoElement>(null);
-  const noVideo = streamSrc === "" && !embedUrl;
+  const noVideo = streamSrc === "" && !embedUrl && !igImage;
   return (
-    <div data-testid="picker-preview" style={{ margin: "0 20px 4px", flexShrink: 0 }}>
-      <div style={{ position: "relative", width: "100%", height: 240, borderRadius: 18,
+    <div data-testid="picker-preview" style={{ margin: "0 20px 4px", flexShrink: 1, minHeight: 0 }}>
+      {/* PLA-39: tall enough for a vertical reel; the clip is always shown whole
+          (object-fit: contain), never cropped to the top of the post. */}
+      <div data-testid="picker-preview-box" style={{ position: "relative", width: "100%", height: "min(44dvh, 400px)", borderRadius: 18,
         overflow: "hidden", background: "#000" }}>
-        <PlaybookClipPreview play={play} />
+        <PlaybookClipPreview play={ig && ig.poster ? { ...play, thumbnailUrl: ig.poster } : play} contain />
+        {igImage && (
+          <img src={igImage} alt="" data-testid="picker-ig-photo" draggable={false}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", zIndex: 1 }} />
+        )}
         {streamSrc && !failed && (
           <NativeClipVideo key={streamSrc + attempt} src={streamSrc} isActive={true} paused={false}
             videoRef={videoRef} onFailed={() => {
             if (!relay && rawStream && isTwimgDirect(rawStream)) { directBlocked = true; setRelay(proxiedVideoUrl(rawStream)); }
+            else if (igVideo && streamSrc === igVideo) setIgFailed(true);
             else setFailed(true);
           }} />
         )}
         {!streamSrc && embedUrl && (
           <OfficialEmbedPlayer embedUrl={embedUrl} isActive={true} onUnavailable={() => setFailed(true)} />
         )}
-        {(failed || noVideo) && (
+        {(failed || noVideo) && !(ig && ig.poster) && (
           <div style={{ position: "absolute", inset: 0, zIndex: 3, display: "flex", flexDirection: "column",
             alignItems: "center", justifyContent: "center", gap: 8, background: "rgba(0,0,0,0.45)" }}>
             {failed && streamSrc && (
@@ -3764,7 +3837,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   if (!play) return null;
   const verb = req.mode === "move" ? "Moved to" : "Saved to";
   const title = req.title ?? (req.mode === "move" ? "Move to…" : req.mode === "intake" ? "File this play" : "Save to Playbook");
-  const clipTitle = req.subtitle ?? (play.title && play.title !== "New shared clip" ? play.title : `Shared from ${platformName(play.platform)}`);
+  // PLA-39: auto labels like "Gap Schemes clip" are not shown in the save sheet header either.
+  const clipTitle = req.subtitle ?? (play.title && !isGenericClipTitle(play.title) ? play.title : `Shared from ${platformName(play.platform)}`);
 
   const recent = loadRecentCats().map(id => CATEGORIES.find(c => c.id === id)).filter((c): c is Cat => !!c)
     .filter(c => c.id !== req.currentCatId).slice(0, 3);
@@ -3905,7 +3979,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   return (
     <BottomSheet label={title} onClose={() => { req.onClosed?.(); onClose(); }} testId="picker"
       dismissible={req.mode !== "intake"}
-      detent={req.mode === "intake" ? "large" : "medium"}
+      detent={req.mode === "intake" ? "large" : "compact"}
+      clearBackdrop={req.mode !== "intake"}
       header={(api) => { apiRef.current = api; return (
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "2px 12px 12px 20px" }}>
           {req.mode !== "intake" && <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
@@ -3971,7 +4046,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
           )}
           {err && <div role="alert" style={{ color: "#c0392b", fontSize: 13, padding: "4px 20px 6px" }}>{err}</div>}
           <div ref={listRef} className="hide-scrollbar" style={{ flex: 1, overflowY: "auto", overflowX: "hidden",
-            paddingBottom: 12 }}>
+            paddingBottom: "calc(28px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))",
+            WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }}>
             <div key={q ? "search" : level ?? "root"} style={{ animation: q ? undefined : listAnim }}>
               {q ? (
                 <>
@@ -4667,7 +4743,13 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
   const [attempt, setAttempt] = useState(0);
   const [videoReady, setVideoReady] = useState(false);
   const streamSrc = useTwitterAutoplay(play, isActive, warm, attempt);
-  const baseSrc = play.videoStoragePath || streamSrc;
+  // PLA-39: Instagram plays as a direct <video> from Instagram's CDN.
+  const [igFailed, setIgFailed] = useState(false);
+  const ig = useInstagramMedia(play, isActive || warm);
+  const igPending = ig === undefined;
+  const igVideo = ig && ig.kind === "video" && !igFailed ? ig.video : null;
+  const igImage = ig && ig.kind === "image" ? ig.poster : null;
+  const baseSrc = play.videoStoragePath || streamSrc || igVideo;
   const autoplaySrc = !videoFailed ? (playbackSrc || baseSrc) : null;
   const hold = useHoldForSpeed(videoRef, isActive && !!autoplaySrc && videoReady && !paused);
   const retryClip = () => {
@@ -4677,7 +4759,7 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
     setVideoFailed(false);
     setAttempt(a => a + 1);
   };
-  const embedUrl = !autoplaySrc ? officialEmbedUrl(play) : null;
+  const embedUrl = !autoplaySrc && !igPending && !igImage ? officialEmbedUrl(play) : null;
   const hasEmbed = Boolean(embedUrl) && !embedFailed;
   const handleVideoFailed = () => {
     const current = playbackSrc || baseSrc || "";
@@ -4687,6 +4769,8 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
       setPlaybackSrc(proxiedVideoUrl(current));
       return;
     }
+    // PLA-39: Instagram CDN link expired or refused: fall back to the official embed.
+    if (igVideo && current === igVideo) { setVideoReady(false); setIgFailed(true); return; }
     setVideoFailed(true);
   };
 
@@ -4701,6 +4785,11 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
       onClick={() => { if (autoplaySrc) onTogglePause(); }}>
 
       <PlayMediaBackdrop play={play} />
+      {!autoplaySrc && igImage && (
+        <img src={igImage} alt="" data-testid="ig-photo" draggable={false}
+          style={{ position:"absolute", inset:0, width:"100%", height:"100%",
+            objectFit:"contain", objectPosition:"center", background:"#000", zIndex:1 }} />
+      )}
       {autoplaySrc && (
         <NativeClipVideo key={attempt} src={autoplaySrc} isActive={isActive}
           paused={paused} videoRef={videoRef} warm={warm}

@@ -51,8 +51,24 @@ function twitterVideoProxy(): Plugin {
   }
 }
 
+/** PLA-39: dev-server twin of preview/api/ig-media.js (Vercel serves it in production). */
+function instagramMediaApi(): Plugin {
+  return {
+    name: 'instagram-media-api',
+    configureServer(server) {
+      server.middlewares.use('/api/ig-media', async (req, res) => {
+        const mod = await server.ssrLoadModule('/api/ig-media.js')
+        const out: Response = await mod.default(new Request('http://localhost' + (req.url ?? '')))
+        res.statusCode = out.status
+        out.headers.forEach((v, k) => res.setHeader(k, v))
+        res.end(await out.text())
+      })
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), twitterVideoProxy()],
+  plugins: [react(), twitterVideoProxy(), instagramMediaApi()],
   // Analytics (src/lib/analytics.ts): tell the client which Vercel environment
   // built it (previews never send events) and which commit it is.
   define: {
