@@ -86,3 +86,9 @@ html[data-pb-splash="hold"] [data-testid="onboarding"][data-step="welcome"] > :n
 @media (prefers-reduced-motion: reduce) {
   [data-testid="onboarding"][data-step="welcome"] > :not(style) { transition: opacity .1s linear; }
 }
+
+/* PLA-40: dark tile picker (Save to Playbook / File this play). */
+.pb-tile { -webkit-tap-highlight-color: transparent; transition: transform .14s cubic-bezier(.32,.72,0,1), background-color .2s ease, border-color .2s ease; }
+.pb-tile:active { transform: scale(0.97); }
+.pb-spinner.pb-spinner-light { border-color: rgba(243,248,241,0.25); border-top-color: #F3F8F1; }
+[role="dialog"] input.pb-dark-input::placeholder { color: rgba(243,248,241,0.45); opacity: 1; }

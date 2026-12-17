@@ -3531,8 +3531,10 @@ type SheetApi = { close: () => void; expand: () => void; detent: "medium" | "lar
  * above the floating tab bar.
  */
 function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismissible = true,
-  testId, header, clearBackdrop = false, children }: {
+  testId, header, clearBackdrop = false, surface, children }: {
   label: string;
+  /** PLA-40: fixed sheet surface (the picker is always forest ink, like the video it sits on). */
+  surface?: string;
   onClose: () => void;
   detent?: "medium" | "large" | "auto" | "compact";
   /** PLA-39: light scrim so the clip behind the sheet stays clearly visible. */
@@ -3644,9 +3646,9 @@ function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismiss
         data-testid={testId} data-detent={detent} data-phase={phase}
         style={{ position: "absolute", left: 0, right: 0, bottom: 0,
           height: heightCss, maxHeight: "92%",
-          background: isDark ? "#151518" : STEEP.white,
+          background: surface ?? (isDark ? "#151518" : STEEP.white),
           borderRadius: "24px 24px 0 0",
-          boxShadow: "0 -8px 40px rgba(0,0,0,0.18)",
+          boxShadow: surface ? "0 -10px 40px rgba(0,0,0,0.35), inset 0 1px 0 rgba(243,248,241,0.08)" : "0 -8px 40px rgba(0,0,0,0.18)",
           overflow: "hidden",
           display: "flex", flexDirection: "column", fontFamily: STEEP.sans, outline: "none",
           transform, willChange: "transform",
@@ -3662,7 +3664,7 @@ function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismiss
               style={{ width: 88, height: 44, margin: "0 0 -18px", border: "none", background: "none", padding: 0,
                 display: "flex", alignItems: "center", justifyContent: "center", cursor: "inherit" }}>
               <span style={{ width: 36, height: 5, borderRadius: 3,
-                background: isDark ? "rgba(255,255,255,0.22)" : STEEP.dove }} />
+                background: surface || isDark ? "rgba(255,255,255,0.24)" : STEEP.dove }} />
             </button>
           </div>
           {header?.(api)}
@@ -3891,192 +3893,220 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
     void pick(cat);
   }
 
-  const rowBase: React.CSSProperties = {
-    width: "100%", minHeight: 50, display: "flex", alignItems: "center", gap: 12,
-    padding: "0 20px", background: "none", border: "none", textAlign: "left",
-    cursor: "pointer", fontFamily: STEEP.sans, color: T.text,
-  };
+  // PLA-40: dark, visual tile picker (Instagram "Save to" tiles / TikTok collections / Pinterest boards),
+  // forest ink like the PLA-38 review sheet so it blends with the dark video above it.
+  const P = PICK;
 
+  function tileState(cat: Cat) {
+    return { isCurrent: cat.id === req.currentCatId, busy: busyId === cat.id, flash: flashId === cat.id };
+  }
+
+  function tileEnd(cat: Cat, drillable: boolean) {
+    const { busy, flash } = tileState(cat);
+    if (flash) return (
+      <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true" data-testid="picker-check">
+        <circle cx="10" cy="10" r="10" fill={STEEP.field} />
+        <path d="M5.5 10.2l3 3 6-6.4" stroke="#fff" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+    if (busy) return <span className="pb-spinner pb-spinner-light" aria-hidden="true" />;
+    if (drillable) return <ChevronRight color={P.faint} />;
+    return null;
+  }
+
+  function onTilePress(cat: Cat, drillable: boolean) {
+    if (drillable) drill(cat.id); else void pick(cat);
+  }
+
+  /** Grid tile (2 columns). */
   function renderRow(cat: Cat, crumb?: string | null, allLabel?: string, key?: string) {
     const kids = children(cat.id);
     const drillable = !allLabel && kids.length > 0 && !q;
-    const isCurrent = cat.id === req.currentCatId;
-    const busy = busyId === cat.id;
-    const flash = flashId === cat.id;
+    const { isCurrent, flash } = tileState(cat);
     const name = allLabel ?? cat.name;
+    const n = playsInCat(cat.id).filter(p => !isInboxPlay(p)).length;
+    const meta = isCurrent ? "Current" : allLabel ? "Save here" : drillable ? plural(kids.length, "type") : crumb ? crumb : plural(n, "play");
+    const wide = !!allLabel;
     return (
-      <button key={key ?? cat.id} type="button" data-testid="picker-row" data-cat={cat.id}
-        aria-label={drillable ? `${cat.name}, ${plural(kids.length, "subcategory", "subcategories")}. Open` :
-          isCurrent ? `${name}, current category` : `${req.mode === "move" ? "Move to" : "Save to"} ${name}`}
+      <button key={key ?? cat.id} type="button" data-testid="picker-row" data-cat={cat.id} className="pb-tile"
+        aria-label={drillable ? cat.name + ", " + plural(kids.length, "subcategory", "subcategories") + ". Open" :
+          isCurrent ? name + ", current category" : (req.mode === "move" ? "Move to" : "Save to") + " " + name}
         aria-disabled={isCurrent || undefined}
-        onClick={() => drillable ? drill(cat.id) : pick(cat)}
-        style={{ ...rowBase, opacity: isCurrent ? 0.5 : 1,
-          background: flash ? (isDark ? "rgba(26,115,56,0.22)" : "rgba(26,115,56,0.12)") : "none",
-          transition: "background .2s ease" }}>
-        <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: catColor(cat.id) }} />
-        <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 8,
-          borderBottom: `0.5px solid ${T.divider}`, alignSelf: "stretch", paddingRight: 4 }}>
-          <span style={{ fontSize: 16, fontWeight: 500, letterSpacing: "-0.01em", lineHeight: "50px",
-            whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
-          {crumb && <span style={{ fontSize: 13, color: T.textFaint, whiteSpace: "nowrap" }}>{crumb}</span>}
-          <span style={{ marginLeft: "auto", fontSize: 13, color: T.textFaint, whiteSpace: "nowrap", flexShrink: 0 }}>
-            {isCurrent ? "Current" : drillable ? "" : `${playsInCat(cat.id).filter(p => !isInboxPlay(p)).length}`}
-          </span>
-        </div>
-        <div style={{ width: 24, display: "flex", justifyContent: "flex-end", flexShrink: 0 }}>
-          {busy || flash ? (
-            flash ? (
-              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-                <circle cx="10" cy="10" r="10" fill={STEEP.field} />
-                <path d="M5.5 10.2l3 3 6-6.4" stroke="#fff" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            ) : <span className="pb-spinner" aria-hidden="true" />
-          ) : drillable ? <ChevronRight color={T.textFaint} /> : null}
-        </div>
+        onClick={() => onTilePress(cat, drillable)}
+        style={{ gridColumn: wide ? "1 / -1" : undefined, minHeight: 60, minWidth: 0, display: "flex", alignItems: "center", gap: 10,
+          padding: "8px 10px", borderRadius: 16, textAlign: "left", cursor: "pointer", fontFamily: STEEP.sans,
+          color: P.text, opacity: isCurrent ? 0.45 : 1,
+          background: flash ? "rgba(26,115,56,0.38)" : wide ? "rgba(26,115,56,0.16)" : P.card,
+          border: "1px solid " + (flash ? "rgba(51,214,125,0.65)" : wide ? "rgba(51,214,125,0.28)" : P.border) }}>
+        <CatGlyph catId={cat.id} size={32} />
+        <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+          <span style={{ fontSize: 15, fontWeight: 650, letterSpacing: "-0.015em", lineHeight: "18px",
+            display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" }}>{name}</span>
+          <span style={{ fontSize: 12, color: P.faint, lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden",
+            textOverflow: "ellipsis", display: "flex", alignItems: "center", gap: 4 }}>{meta}{drillable && !flashId && busyId !== cat.id &&
+              <svg width="6" height="10" viewBox="0 0 6 10" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M1 1l4 4-4 4" stroke={P.faint} strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>}</span>
+        </span>
+        {(flash || busyId === cat.id) && <span style={{ width: 22, display: "flex", justifyContent: "flex-end", flexShrink: 0 }}>{tileEnd(cat, false)}</span>}
       </button>
     );
   }
 
-  function sectionLabel(c: React.ReactNode) {
-    return <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint, letterSpacing: "0.06em",
-      textTransform: "uppercase", padding: "16px 20px 2px" }}>{c}</div>;
+  /** Recent pill (one tap files the play). */
+  function renderRecent(cat: Cat) {
+    const { flash } = tileState(cat);
+    return (
+      <button key={"q" + cat.id} type="button" data-testid="picker-row" data-cat={cat.id} data-recent="1" className="pb-tile"
+        aria-label={(req.mode === "move" ? "Move to" : "Save to") + " " + cat.name}
+        onClick={() => void pick(cat)}
+        style={{ flexShrink: 0, height: 44, minWidth: 44, display: "flex", alignItems: "center", gap: 8, padding: "0 14px 0 6px",
+          borderRadius: 22, cursor: "pointer", fontFamily: STEEP.sans, color: P.text, scrollSnapAlign: "start",
+          background: flash ? "rgba(26,115,56,0.38)" : P.cardHi,
+          border: "1px solid " + (flash ? "rgba(51,214,125,0.65)" : P.border) }}>
+        {flash ? <span style={{ width: 32, height: 32, display: "flex", alignItems: "center", justifyContent: "center" }}>{tileEnd(cat, false)}</span>
+          : <CatGlyph catId={cat.id} size={32} round />}
+        <span style={{ fontSize: 14, fontWeight: 650, whiteSpace: "nowrap", maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis" }}>{cat.name}</span>
+      </button>
+    );
+  }
+
+  function sectionLabel(c: React.ReactNode, right?: React.ReactNode) {
+    return <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", fontSize: 12, fontWeight: 700,
+      color: P.faint, letterSpacing: "0.08em", textTransform: "uppercase", padding: "10px 20px 8px" }}>
+      <span>{c}</span>{right && <span style={{ textTransform: "none", letterSpacing: 0, fontWeight: 500 }}>{right}</span>}</div>;
   }
 
   function renderCreate(parent: string | null) {
     const label = parent ? "New subcategory" : "New category";
     if (!creating) {
       return (
-        <button type="button" data-testid="picker-create" onClick={() => { setCreating(true); setNewName(""); }}
-          aria-label={parent ? `New subcategory in ${CATEGORIES.find(c => c.id === parent)?.name}` : "New category"}
-          style={{ ...rowBase, color: T.text }}>
-          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
-          <span style={{ fontSize: 16, fontWeight: 500, color: T.textSec }}>{label}</span>
+        <button type="button" data-testid="picker-create" className="pb-tile"
+          onClick={() => { haptic("light"); setCreating(true); setNewName(""); }}
+          aria-label={parent ? "New subcategory in " + (CATEGORIES.find(c => c.id === parent)?.name ?? "") : "New category"}
+          style={{ minHeight: 60, minWidth: 0, display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 16,
+            background: "transparent", border: "1.5px dashed rgba(243,248,241,0.22)", color: P.text, cursor: "pointer",
+            fontFamily: STEEP.sans, textAlign: "left" }}>
+          <span style={{ width: 32, height: 32, borderRadius: 10, flexShrink: 0, background: "rgba(184,68,0,0.22)",
+            display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke="#FF9A52" strokeWidth="2.2" strokeLinecap="round" /></svg>
+          </span>
+          <span style={{ fontSize: 15, fontWeight: 650, color: P.text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{parent ? "New" : "New category"}</span>
         </button>
       );
     }
     return (
       <form onSubmit={e => { e.preventDefault(); createAndPick(newName); }}
-        style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 20px" }}>
-        <input autoFocus value={newName} onChange={e => setNewName(e.target.value.slice(0, 40))}
+        style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 8, padding: 6, borderRadius: 16,
+          background: P.card, border: "1px solid " + P.border }}>
+        <input autoFocus value={newName} onChange={e => setNewName(e.target.value.slice(0, 40))} className="pb-dark-input"
           aria-label={label + " name"} placeholder={parent ? "e.g. Mesh" : "e.g. Red Zone"}
           enterKeyHint="done"
-          style={{ flex: 1, minWidth: 0, height: 44, borderRadius: 12, padding: "0 14px",
-            border: `1px solid ${T.divider}`, background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
-            color: T.text, fontSize: 16, fontFamily: STEEP.sans, outline: "none" }} />
+          style={{ flex: 1, minWidth: 0, height: 44, borderRadius: 12, padding: "0 12px",
+            border: "none", background: "rgba(243,248,241,0.07)",
+            color: P.text, fontSize: 16, fontFamily: STEEP.sans, outline: "none" }} />
         <button type="submit" disabled={!newName.trim()} data-testid="picker-create-submit"
           style={{ height: 44, minWidth: 76, borderRadius: 12, border: "none", padding: "0 14px",
-            background: newName.trim() ? STEEP.ink : (isDark ? "rgba(255,255,255,0.08)" : STEEP.fog),
-            color: newName.trim() ? "#fff" : T.textFaint, fontWeight: 600, fontSize: 15, cursor: "pointer",
+            background: newName.trim() ? STEEP.field : "rgba(243,248,241,0.08)",
+            color: newName.trim() ? "#fff" : P.faint, fontWeight: 700, fontSize: 15, cursor: "pointer",
             fontFamily: STEEP.sans }}>Create</button>
         <button type="button" onClick={() => setCreating(false)} aria-label="Cancel new category"
-          style={{ height: 44, width: 44, border: "none", background: "none", color: T.textSec, fontSize: 15, cursor: "pointer" }}>✕</button>
+          style={{ height: 44, width: 44, border: "none", background: "none", color: P.sec, fontSize: 15, cursor: "pointer" }}>✕</button>
       </form>
     );
   }
 
-  const listAnim = reduced ? undefined : `${dir === "push" ? "pbSheetPush" : "pbSheetPop"} ${SHEET_MS - 120}ms ${IOS_EASE}`;
+  const grid = (nodes: React.ReactNode) => (
+    <div data-testid="picker-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, padding: "0 16px" }}>{nodes}</div>
+  );
+
+  const listAnim = reduced ? undefined : (dir === "push" ? "pbSheetPush" : "pbSheetPop") + " " + (SHEET_MS - 120) + "ms " + IOS_EASE;
 
   return (
     <BottomSheet label={title} onClose={() => { req.onClosed?.(); onClose(); }} testId="picker"
       dismissible={req.mode !== "intake"}
       detent={req.mode === "intake" ? "large" : "compact"}
       clearBackdrop={req.mode !== "intake"}
+      surface={P.sheet}
       header={(api) => { apiRef.current = api; return (
-        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "2px 12px 12px 20px" }}>
-          {req.mode !== "intake" && <div key={play.id} style={{ width: 40, height: 53, borderRadius: 8, overflow: "hidden", position: "relative",
-            flexShrink: 0, background: "#111", animation: reduced ? undefined : `pbFadeIn 260ms ease` }}
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "4px 12px 10px 18px" }}>
+          {req.mode !== "intake" && <div key={play.id} style={{ width: 38, height: 50, borderRadius: 9, overflow: "hidden", position: "relative",
+            flexShrink: 0, background: "#000", boxShadow: "0 0 0 1px rgba(243,248,241,0.14)", animation: reduced ? undefined : "pbFadeIn 260ms ease" }}
             data-testid="picker-thumb">
             <PlaybookClipPreview play={play as FeedPlay} />
           </div>}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <div style={{ fontFamily: STEEP.serif, fontSize: 20, color: T.text, letterSpacing: "-0.02em",
+              <div style={{ fontFamily: STEEP.serif, fontSize: 21, color: P.text, letterSpacing: "-0.02em",
                 whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</div>
               {total > 1 && (
-                <span data-testid="picker-queue" style={{ fontSize: 12, fontWeight: 600, color: T.textSec,
-                  background: isDark ? "rgba(255,255,255,0.08)" : STEEP.fog, borderRadius: 999, padding: "3px 8px",
+                <span data-testid="picker-queue" style={{ fontSize: 12, fontWeight: 700, color: P.text,
+                  background: "rgba(243,248,241,0.10)", borderRadius: 999, padding: "3px 8px",
                   whiteSpace: "nowrap" }}>{index} of {total}</span>
               )}
             </div>
-            <div data-testid="picker-clip-title" style={{ fontSize: 13, color: T.textFaint, marginTop: 2,
+            <div data-testid="picker-clip-title" style={{ fontSize: 13, color: P.faint, marginTop: 2,
               whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{clipTitle}</div>
           </div>
           {req.mode !== "intake" && <button type="button" aria-label="Close" data-testid="picker-close"
-            onClick={() => api.close()}
+            onClick={() => { haptic("light"); api.close(); }}
             style={{ width: 44, height: 44, borderRadius: 22, border: "none", flexShrink: 0, cursor: "pointer",
               background: "none", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <span style={{ width: 30, height: 30, borderRadius: 15, background: isDark ? "rgba(255,255,255,0.10)" : STEEP.fog,
+            <span style={{ width: 30, height: 30, borderRadius: 15, background: "rgba(243,248,241,0.10)",
               display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><path d="M1 1l9 9M10 1l-9 9" stroke={T.textSec} strokeWidth="1.7" strokeLinecap="round" /></svg>
+              <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><path d="M1 1l9 9M10 1l-9 9" stroke={P.sec} strokeWidth="1.8" strokeLinecap="round" /></svg>
             </span>
           </button>}
         </div>
       ); }}>
-      {(api) => (
+      {() => (
         <>
           {req.mode === "intake" && <PickerClipPreview key={play.id} play={play as FeedPlay} />}
-          {(showSearch || level) && (
-            <div style={{ padding: "0 20px 8px", display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
-              {level && !q && (
-                <button type="button" onClick={() => drill(null)} aria-label="Back to all categories" data-testid="picker-back"
-                  style={{ height: 44, minWidth: 44, border: "none", background: "none", cursor: "pointer",
-                    display: "flex", alignItems: "center", gap: 6, color: T.text, fontSize: 15, fontWeight: 600,
-                    padding: "0 4px 0 0", fontFamily: STEEP.sans }}>
-                  <svg width="8" height="14" viewBox="0 0 8 14" aria-hidden="true"><path d="M7 1L1 7l6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                  <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{levelCat?.name}</span>
-                </button>
-              )}
-              {showSearch && (
-                <div style={{ flex: 1, position: "relative" }}>
-                  <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"
-                    style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }}>
-                    <circle cx="7" cy="7" r="5" stroke={T.textFaint} strokeWidth="1.6" fill="none" />
-                    <path d="M11 11l3 3" stroke={T.textFaint} strokeWidth="1.6" strokeLinecap="round" />
-                  </svg>
-                  <input type="search" value={query} data-testid="picker-search"
-                    autoCorrect="off" spellCheck={false} enterKeyHint="search"
-                    onChange={e => setQuery(e.target.value)} onFocus={() => api.expand()}
-                    placeholder="Search categories" aria-label="Search categories"
-                    style={{ width: "100%", boxSizing: "border-box", height: 40, borderRadius: 12, padding: "0 12px 0 34px",
-                      border: "none", background: isDark ? "rgba(255,255,255,0.07)" : "rgba(118,118,128,0.12)",
-                      color: T.text, fontSize: 16, fontFamily: STEEP.sans, outline: "none" }} />
-                </div>
-              )}
+          {level && !q && (
+            <div style={{ padding: "2px 12px 6px", display: "flex", alignItems: "center", flexShrink: 0 }}>
+              <button type="button" onClick={() => drill(null)} aria-label="Back to all categories" data-testid="picker-back" className="pb-tile"
+                style={{ height: 44, minWidth: 44, border: "none", background: "rgba(243,248,241,0.08)", borderRadius: 22, cursor: "pointer",
+                  display: "flex", alignItems: "center", gap: 8, color: P.text, fontSize: 15, fontWeight: 650,
+                  padding: "0 14px 0 12px", fontFamily: STEEP.sans }}>
+                <svg width="8" height="14" viewBox="0 0 8 14" aria-hidden="true"><path d="M7 1L1 7l6 6" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                <span style={{ maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{levelCat?.name}</span>
+              </button>
+              <span style={{ marginLeft: "auto", paddingRight: 8, fontSize: 12, color: P.faint }}>Pick a type</span>
             </div>
           )}
-          {err && <div role="alert" style={{ color: "#c0392b", fontSize: 13, padding: "4px 20px 6px" }}>{err}</div>}
-          <div ref={listRef} className="hide-scrollbar" style={{ flex: 1, overflowY: "auto", overflowX: "hidden",
+          {err && <div role="alert" style={{ color: "#FF8A7A", fontSize: 13, padding: "4px 20px 6px" }}>{err}</div>}
+          <div ref={listRef} className="hide-scrollbar" data-testid="picker-list" style={{ flex: 1, overflowY: "auto", overflowX: "hidden",
             paddingBottom: "calc(28px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))",
             WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }}>
             <div key={q ? "search" : level ?? "root"} style={{ animation: q ? undefined : listAnim }}>
               {q ? (
-                <>
+                grid(<>
                   {hits.map(c => renderRow(c, parentName(c.id)))}
                   {!exact && (
-                    <button type="button" data-testid="picker-create-from-search" onClick={() => createAndPick(query)}
-                      style={{ ...rowBase }} aria-label={`Create category ${query.trim()} and save`}>
-                      <div style={{ width: 44, height: 44, borderRadius: 10, flexShrink: 0,
-                        border: `1.5px dashed ${isDark ? "rgba(255,255,255,0.25)" : STEEP.dove}`,
-                        display: "flex", alignItems: "center", justifyContent: "center" }}>
-                        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.8" strokeLinecap="round" /></svg>
-                      </div>
-                      <span style={{ fontSize: 16, fontWeight: 600 }}>Create “{query.trim()}”</span>
-                    </button>
+                    <button type="button" data-testid="picker-create-from-search" onClick={() => createAndPick(query)} className="pb-tile"
+                      style={{ gridColumn: "1 / -1", minHeight: 52, borderRadius: 16, border: "1.5px dashed rgba(243,248,241,0.22)",
+                        background: "transparent", color: P.text, fontSize: 15, fontWeight: 650, cursor: "pointer", fontFamily: STEEP.sans }}
+                      aria-label={"Create category " + query.trim() + " and save"}>Create “{query.trim()}”</button>
                   )}
-                </>
+                </>)
               ) : level && levelCat ? (
-                <>
-                  {renderRow(levelCat, null, `All ${levelCat.name}`, "all")}
+                grid(<>
+                  {renderRow(levelCat, null, "All " + levelCat.name, "all")}
                   {children(level).map(c => renderRow(c))}
                   {renderCreate(level)}
-                </>
+                </>)
               ) : (
                 <>
-                  {quick.length > 0 && sectionLabel(recent.length ? "Recent" : "Suggested")}
-                  {quick.map(c => renderRow(c, parentName(c.id), undefined, "q" + c.id))}
+                  {quick.length > 0 && sectionLabel(recent.length ? "Recent" : "Suggested", "1 tap to save")}
+                  {quick.length > 0 && (
+                    <div className="hide-scrollbar" data-testid="picker-recents" style={{ display: "flex", gap: 8, overflowX: "auto",
+                      overscrollBehaviorX: "contain", scrollSnapType: "x proximity", padding: "0 16px 4px", scrollPaddingLeft: 16 }}>
+                      {quick.map(c => renderRecent(c))}
+                    </div>
+                  )}
                   {sectionLabel("All categories")}
-                  {topLevelCats().map(c => renderRow(c))}
-                  {renderCreate(null)}
+                  {grid(<>
+                    {topLevelCats().map(c => renderRow(c))}
+                    {renderCreate(null)}
+                  </>)}
                 </>
               )}
             </div>
@@ -4084,6 +4114,56 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
         </>
       )}
     </BottomSheet>
+  );
+}
+
+/** PLA-40 picker palette: forest ink sheet (PLA-38), elevated slate cards, chalk type. */
+const PICK = {
+  sheet: "#0B2414",
+  card: "#133420",
+  cardHi: "#1A4029",
+  border: "rgba(243,248,241,0.08)",
+  text: "#F3F8F1",
+  sec: "rgba(243,248,241,0.66)",
+  faint: "rgba(243,248,241,0.50)",
+};
+
+/** Brighter family colors for the dark picker (same hues as PLAY_COLORS). */
+const PICK_FAMILY: Record<string, { col: string; glyph: string }> = {
+  "1":  { col: "#5B9BFF", glyph: "pass" },
+  "7":  { col: "#F0883E", glyph: "run" },
+  "15": { col: "#3FC1A8", glyph: "rpo" },
+  "20": { col: "#B784F0", glyph: "trick" },
+  "21": { col: "#F0605A", glyph: "defense" },
+  "26": { col: "#E3C25A", glyph: "special" },
+};
+function rootCatId(id: string): string {
+  let c = CATEGORIES.find(x => x.id === id);
+  let guard = 0;
+  while (c && c.parentId && guard++ < 8) c = CATEGORIES.find(x => x.id === c!.parentId);
+  return c?.id ?? id;
+}
+
+/** Tinted family icon (Instagram collection tile / Pinterest board cover, without the photo). */
+function CatGlyph({ catId, size = 36, round = false }: { catId: string; size?: number; round?: boolean }) {
+  const fam = PICK_FAMILY[rootCatId(catId)] ?? { col: "#9FC2AA", glyph: "custom" };
+  const c = fam.col;
+  const s = Math.round(size * 0.5);
+  const sw = 2;
+  const paths: Record<string, React.ReactNode> = {
+    pass: <><path d="M4 18c3-7 7-11 14-13" stroke={c} strokeWidth={sw} fill="none" strokeLinecap="round" /><path d="M13 4.5l5 .5-1.5 4.6" stroke={c} strokeWidth={sw} fill="none" strokeLinecap="round" strokeLinejoin="round" /></>,
+    run: <><path d="M4 12h14" stroke={c} strokeWidth={sw} strokeLinecap="round" /><path d="M14 7l5 5-5 5" stroke={c} strokeWidth={sw} fill="none" strokeLinecap="round" strokeLinejoin="round" /></>,
+    rpo: <><path d="M4 16h7l7-9M11 16h7" stroke={c} strokeWidth={sw} fill="none" strokeLinecap="round" strokeLinejoin="round" /><circle cx="4" cy="16" r="1.8" fill={c} /></>,
+    trick: <path d="M11 3l2.2 5.3L19 9l-4.4 3.8L16 19l-5-3.1L6 19l1.4-6.2L3 9l5.8-.7z" stroke={c} strokeWidth={1.8} fill="none" strokeLinejoin="round" />,
+    defense: <path d="M11 3l7 3v5c0 4.2-3 7-7 8-4-1-7-3.8-7-8V6z" stroke={c} strokeWidth={sw} fill="none" strokeLinejoin="round" />,
+    special: <><path d="M6 3v7h10V3M11 10v9" stroke={c} strokeWidth={sw} fill="none" strokeLinecap="round" strokeLinejoin="round" /></>,
+    custom: <><path d="M3 7a2 2 0 012-2h4l2 2h6a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2z" stroke={c} strokeWidth={1.8} fill="none" strokeLinejoin="round" /></>,
+  };
+  return (
+    <span aria-hidden="true" style={{ width: size, height: size, borderRadius: round ? size / 2 : Math.round(size * 0.3), flexShrink: 0,
+      background: c + "2E", boxShadow: "inset 0 0 0 1px " + c + "40", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <svg width={s} height={s} viewBox="0 0 22 22">{paths[fam.glyph]}</svg>
+    </span>
   );
 }
 
