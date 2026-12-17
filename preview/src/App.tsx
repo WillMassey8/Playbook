@@ -7948,11 +7948,40 @@ function QsPlanCard({ id, name, price, per, badge, selected, onSelect }: {
   );
 }
 
+function QsPlanRow({ id, name, price, detail, badge, selected, onSelect }: {
+  id: "annual" | "weekly" | "free"; name: string; price: string; detail: string; badge?: string;
+  selected: boolean; onSelect: (p: "annual" | "weekly" | "free") => void;
+}) {
+  return (
+    <button type="button" className="qs-press" role="radio" aria-checked={selected} data-plan={id} data-testid={"qs-plan-" + id}
+      aria-label={name + ", " + price + " " + detail + (badge ? ", " + badge : "")}
+      onClick={() => onSelect(id)}
+      style={{ position: "relative", width: "100%", minHeight: 60, display: "flex", alignItems: "center", gap: 12,
+        padding: "9px 14px", borderRadius: 16, border: "none", background: selected ? "#fff" : "rgba(255,255,255,0.62)", cursor: "pointer",
+        textAlign: "left", fontFamily: QS.sans, boxSizing: "border-box",
+        boxShadow: selected ? "inset 0 0 0 2px " + QS.ink + ", 0 6px 18px rgba(11,36,20,0.08)" : "inset 0 0 0 1px " + QS.line,
+        transition: "box-shadow .15s, background .15s" }}>
+      <span aria-hidden="true" style={{ width: 24, height: 24, borderRadius: 12, flex: "none", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center",
+        background: selected ? QS.ink : "transparent", border: selected ? "none" : "1.5px solid rgba(11,36,20,0.22)" }}>
+        {selected && <svg width="12" height="10" viewBox="0 0 12 10" fill="none"><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+      </span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 17, fontWeight: 600, color: QS.ink }}>{name}</span>
+          {badge && <span style={{ background: QS.field, color: "#fff", fontSize: 11, fontWeight: 700, letterSpacing: "0.02em", padding: "3px 8px", borderRadius: 999 }}>{badge}</span>}
+        </span>
+        <span style={{ display: "block", marginTop: 1, fontSize: 13, color: QS.sub }}>{detail}</span>
+      </span>
+      <span style={{ flex: "none", fontSize: 17, fontWeight: 700, color: QS.ink, whiteSpace: "nowrap" }}>{price}</span>
+    </button>
+  );
+}
+
 function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => void; coach: string }) {
-  const [plan, setPlanState] = useState<"annual" | "weekly">("annual");
+  const [plan, setPlanState] = useState<"annual" | "weekly" | "free">("annual");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const setPlan = (p: "annual" | "weekly") => {
+  const setPlan = (p: "annual" | "weekly" | "free") => {
     if (p !== plan) { haptic("selection"); trackPlanSelected(p, "onboarding"); }
     setPlanState(p);
   };
@@ -7976,6 +8005,8 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
   }, []);
   const buy = () => {
     if (busy) return;
+    // Free is an explicit choice: same exit as the X (free plan), never a purchase or restore.
+    if (plan === "free") { haptic("medium"); track("onboarding_free_selected", {}); onDone("free"); return; }
     if (!NativeBridge.available) { setNote("Subscribe from the PlaySave iPhone app."); return; }
     setBusy(true);
     if (deviceSubscribed) { haptic("light"); NativeBridge.restore(); return; }
@@ -7988,52 +8019,53 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
     { t: "Anytime", d: "Cancel in your App Store settings.", icon: qi(<><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.3 2.3 4.7-5"/></>) },
   ];
   const link: React.CSSProperties = { minHeight: 44, padding: "0 6px", background: "none", border: "none", color: QS.sub, fontSize: 13, fontFamily: QS.sans, cursor: "pointer" };
+  const cta = busy ? "Opening App Store…" : plan === "free" ? "Continue with Free" : deviceSubscribed ? "Restore my subscription" : "Continue";
   return (
-    <div data-testid="qs-paywall" style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
-      <div style={{ padding: "calc(10px + var(--pb-safe-top, env(safe-area-inset-top))) 18px 0" }}>
+    <div data-testid="qs-paywall" data-plan={plan} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+      <div style={{ padding: "calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 18px 0" }}>
         <button type="button" aria-label="Close" data-testid="qs-paywall-close" className="qs-press" onClick={() => { haptic("selection"); onDone("free"); }}
-          style={{ width: 39, height: 39, borderRadius: 20, border: "none", background: QS.chip, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: QS.ink, position: "relative" }}>
-          <span aria-hidden="true" style={{ position: "absolute", inset: -3 }} />
+          style={{ width: 36, height: 36, borderRadius: 18, border: "none", background: QS.chip, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: QS.ink, position: "relative" }}>
+          <span aria-hidden="true" style={{ position: "absolute", inset: -4 }} />
           <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2 2 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
         </button>
       </div>
-      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 24px" }}>
-        <h1 data-testid="qs-paywall-title" className="qs-in" style={{ margin: "clamp(4px, 1vh, 10px) 0 0", textAlign: "center", fontSize: qsF(30, 25), lineHeight: 1.25,
+      {/* Title + value props sit together; the plan list follows right below (no empty middle band). */}
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 20px", display: "flex", flexDirection: "column" }}>
+        <div style={{ flex: 1, minHeight: 8 }} />
+        <h1 data-testid="qs-paywall-title" className="qs-in" style={{ margin: 0, textAlign: "center", fontSize: qsF(28, 24), lineHeight: 1.2,
           fontWeight: 700, letterSpacing: "-0.02em", color: QS.ink }}>{coach}, unlock your full playbook</h1>
-        <div className="qs-in" style={{ marginTop: "clamp(14px, 3vh, 28px)", animationDelay: "80ms" }}>
+        <div className="qs-in" style={{ marginTop: "clamp(14px, 2.4vh, 22px)", padding: "0 8px", animationDelay: "80ms" }}>
           {steps.map((st, k) => (
-            <div key={st.t} style={{ display: "flex", gap: 14, position: "relative", paddingBottom: k < 2 ? "clamp(10px, 2vh, 18px)" : 0 }}>
+            <div key={st.t} style={{ display: "flex", gap: 14, position: "relative", paddingBottom: k < 2 ? "clamp(10px, 1.6vh, 14px)" : 0 }}>
               {k < 2 && <span aria-hidden="true" style={{ position: "absolute", left: 15, top: 30, bottom: -2, width: 4, borderRadius: 2, background: "rgba(184,68,0,0.28)" }} />}
               <span aria-hidden="true" style={{ width: 34, height: 34, borderRadius: 17, flex: "none", background: k < 2 ? QS.accent : QS.ink, color: "#fff",
                 display: "flex", alignItems: "center", justifyContent: "center", position: "relative" }}>{st.icon}</span>
               <span style={{ paddingTop: 5 }}>
-                <span style={{ display: "block", fontSize: 17, fontWeight: 600, color: QS.ink }}>{st.t}</span>
-                <span className="qs-short-hide" style={{ display: "block", marginTop: 2, fontSize: 15, lineHeight: 1.3, color: QS.sub }}>{st.d}</span>
+                <span style={{ display: "block", fontSize: 16, fontWeight: 600, color: QS.ink }}>{st.t}</span>
+                <span style={{ display: "block", marginTop: 1, fontSize: 14, lineHeight: 1.3, color: QS.sub }}>{st.d}</span>
               </span>
             </div>
           ))}
         </div>
+        <div style={{ flex: 1, minHeight: 12 }} />
+        <div role="radiogroup" aria-label="Choose a plan" className="qs-in" data-testid="qs-plans" style={{ display: "flex", flexDirection: "column", gap: 8, animationDelay: "140ms" }}>
+          <QsPlanRow id="annual" name="Yearly" price={yearly} detail="per year" badge="Save 81%" selected={plan === "annual"} onSelect={setPlan} />
+          <QsPlanRow id="weekly" name="Weekly" price={weekly} detail="per week" selected={plan === "weekly"} onSelect={setPlan} />
+          <QsPlanRow id="free" name="Free" price="$0" detail={FREE_ACTION_LIMIT + " saves or shares"} selected={plan === "free"} onSelect={setPlan} />
+        </div>
+        <div style={{ flex: 0.6, minHeight: 12 }} />
       </div>
-      <div style={{ padding: "16px 16px calc(4px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }}>
-        <div role="radiogroup" aria-label="Choose a plan" style={{ display: "flex", gap: 12, paddingTop: 10 }}>
-          <QsPlanCard id="weekly" name="Weekly" price={weekly} per="week" selected={plan === "weekly"} onSelect={setPlan} />
-          <QsPlanCard id="annual" name="Yearly" price={yearly} per="year" badge="Save 81%" selected={plan === "annual"} onSelect={setPlan} />
-        </div>
-        <div data-testid="qs-free-note" style={{ marginTop: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 14, fontWeight: 600, color: QS.ink }}>
-          <svg width="14" height="11" viewBox="0 0 12 10" fill="none" aria-hidden="true"><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke={QS.field} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-          Free plan: {FREE_ACTION_LIMIT} saves or shares. Close anytime.
-        </div>
-        <div style={{ marginTop: 12 }}>
-          {deviceSubscribed && (
-            <div data-testid="qs-already-subscribed" style={{ marginBottom: 10, textAlign: "center", fontSize: 14, lineHeight: 1.35, color: QS.sub }}>
-              Your Apple ID already has PlaySave Pro. Restore it to this account.
-            </div>
-          )}
-          <QsPrimary label={busy ? "Opening App Store…" : deviceSubscribed ? "Restore my subscription" : "Continue"} onPress={buy} disabled={busy} testId="qs-subscribe" />
-        </div>
+      <div style={{ padding: "0 20px calc(2px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }}>
+        {deviceSubscribed && plan !== "free" && (
+          <div data-testid="qs-already-subscribed" style={{ marginBottom: 8, textAlign: "center", fontSize: 13, lineHeight: 1.35, color: QS.sub }}>
+            Your Apple ID already has PlaySave Pro. Restore it to this account.
+          </div>
+        )}
+        <QsPrimary label={cta} onPress={buy} disabled={busy} testId="qs-subscribe" />
         {note && <div style={{ marginTop: 6, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note}</div>}
-        <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.4, color: QS.sub, textAlign: "center" }}>
-          {plan === "annual" ? `${yearly} per year. Billed yearly.` : `${weekly} per week. Billed weekly.`} Renews until you cancel in the App Store.
+        <div data-testid="qs-paywall-disclosure" style={{ marginTop: 8, minHeight: 17, fontSize: 12, lineHeight: 1.4, color: QS.sub, textAlign: "center" }}>
+          {plan === "free" ? "Free plan: " + FREE_ACTION_LIMIT + " saves or shares. Upgrade anytime."
+            : (plan === "annual" ? yearly + " per year. Billed yearly." : weekly + " per week. Billed weekly.") + " Renews until you cancel in the App Store."}
         </div>
         <div style={{ display: "flex", justifyContent: "center", alignItems: "center" }}>
           <button type="button" style={link} onClick={() => openExternal(LEGAL_URLS.terms)}>Terms</button><span aria-hidden="true" style={{ color: QS.faint }}>·</span>
@@ -9899,7 +9931,9 @@ export default function App() {
   const tabId = ["feed","playbook","profile"].includes(screen.id) ? screen.id : screen.id === "search" ? "playbook" : null;
   // Sign-in / welcome / session-restore screens are always light (chalk), so
   // they need dark status-bar text even though `screen` defaults to the feed.
-  const lightStatusBar = authReady && authed && (isDark || screen.id === "feed" || screen.id === "clip");
+  // Quick start (incl. the chalk paywall) is light, so it needs dark status-bar text even when the
+  // coach already signed in and screen still defaults to the feed.
+  const lightStatusBar = authReady && authed && !showOnboarding && (isDark || screen.id === "feed" || screen.id === "clip");
   const offline = useNativeFeel({ lightStatusBar, isDark });
 
   return (

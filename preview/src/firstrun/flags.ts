@@ -12,6 +12,11 @@ function forced(): boolean {
 export function tourDone(): boolean { return !forced() && get(TOUR_DONE) === "1"; }
 /** The tour is for coaches who just finished onboarding (new accounts), not
  *  coaches who already use the app. Set when Quick start finishes. */
-export function markTourPending() { if (get(TOUR_DONE) !== "1") set(TOUR_PENDING, "1"); }
+/** Called when a coach finishes Quick start (any exit: Pro purchase/restore, promo
+ *  redemption, or the free-plan X on the onboarding paywall). This is a fresh
+ *  onboarding, so the first-run tour is armed even if an earlier tour on this
+ *  device was already finished or skipped (tourDone is per device and survives
+ *  sign-out / delete account / reinstall-from-TestFlight storage). */
+export function markTourPending() { set(TOUR_DONE, null); set(TOUR_PENDING, "1"); }
 export function tourPending(): boolean { return forced() || (get(TOUR_PENDING) === "1" && get(TOUR_DONE) !== "1"); }
 export function markTourDone() { set(TOUR_DONE, "1"); set(TOUR_PENDING, null); }

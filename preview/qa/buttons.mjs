@@ -688,7 +688,7 @@ if (BASE) {
     });
     await check("Paywall", "Onboarding paywall prices", "Yearly $49.99 / year 'Save 81%' preselected, Weekly $4.99 / week; no per-week/monthly equivalent, no trial, no 'steal'", async () => {
       const b = await bodyText(p);
-      expect(/\$49\.99\s*\/\s*year/.test(b) && /Save\s+81%/.test(b) && /\$4\.99\s*\/\s*week/.test(b), "prices missing: " + b.slice(0, 200));
+      expect(/\$49\.99/.test(b) && /per year/.test(b) && /Save\s+81%/.test(b) && /\$4\.99/.test(b) && /per week/.test(b), "prices missing: " + b.slice(0, 200));
       expect(!/\$0\.96|\/mo\b|month|free for \d|trial for|steal/i.test(b), "forbidden copy");
       expect(await p.locator('[data-plan="annual"][aria-checked="true"]').count(), "annual not preselected");
       expect(/Restore/.test(b) && /Terms/.test(b) && /Privacy/.test(b), "Restore/legal links missing");
