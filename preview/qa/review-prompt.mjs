@@ -103,12 +103,12 @@ await test("day-1 save: prompt appears ~0.9 s after the save sheet closes; layou
   await s.page.waitForTimeout(700);
   await shot(s.page, "1-enjoying-playsave");
   const txt = await prompt(s.page).innerText();
-  expect(/Enjoying\s+PlaySave\?/.test(txt), "title missing: " + txt);
+  expect(/Loving PlaySave\?/.test(txt), "title missing: " + txt);
   expect(!/steal/i.test(txt), "steal");
   expect(!/steal/i.test(txt), "steal");
   const yes = await s.page.getByTestId("review-yes").boundingBox();
   const no = await s.page.getByTestId("review-no").boundingBox();
-  expect(yes && no && yes.x > no.x && yes.height >= 50, "button layout");
+  expect(yes && no && yes.y < no.y && yes.height >= 50 && yes.width >= 300, "button layout");
   const icon = await s.page.locator('[data-testid="review-prompt"] img').getAttribute("src");
   expect(icon === "/playsave-icon.png", "icon");
   const resp = await s.page.request.get(BASE + "playsave-icon.png");
@@ -155,7 +155,7 @@ await test("No → feedback sheet: chips, 16px textarea, submit → DB row + tha
   await s.page.waitForTimeout(500);
   expect(await prompt(s.page).getAttribute("data-step") === "feedback", "not on feedback");
   const title = await prompt(s.page).innerText();
-  expect(/What could we do better, Coach Dan\?/.test(title), "feedback title: " + title);
+  expect(/What’s not working for you, Coach Dan\?/.test(title), "feedback title: " + title);
   const fs = await s.page.getByTestId("review-comment").evaluate(el => getComputedStyle(el).fontSize);
   expect(parseFloat(fs) >= 16, "textarea font " + fs);
   expect(await s.page.getByTestId("review-submit").isDisabled(), "submit enabled with nothing chosen");
@@ -170,7 +170,7 @@ await test("No → feedback sheet: chips, 16px textarea, submit → DB row + tha
   expect(await prompt(s.page).getAttribute("data-step") === "thanks", "no thanks step");
   await shot(s.page, "5-feedback-thanks");
   const thanks = await s.page.getByTestId("review-thanks").innerText();
-  expect(/Thanks, Coach Dan!/.test(thanks), "thanks copy: " + thanks);
+  expect(/Thanks, we hear you!/.test(thanks), "thanks copy: " + thanks);
   const row = s.inserts.find(r => r.outcome === "no");
   expect(row && row.reasons.includes("No sound on clips") && row.reasons.includes("Hard to save plays") && /QA test note/.test(row.comment), "DB feedback row: " + JSON.stringify(s.inserts));
   await s.page.waitForTimeout(2200);

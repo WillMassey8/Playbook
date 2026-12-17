@@ -1,12 +1,10 @@
 /**
  * PLA-38 — "Enjoying PlaySave?" day-1 review prompt.
  *
- * Reverse-engineered from pushr (push-up workouts, iOS) — Mobbin capture of its
- * "are you enjoying push?" sheet: a bottom sheet with a big bold left-aligned
- * question, a grey subtitle, and one row with a white "not really" pill on the
- * left and a black "yes" pill on the right. Spec + measurements:
- * /workspace/pla38/research/spec.md. Feedback step: reason chips + optional note
- * (Vinted "Please rate" / Target feedback pattern), then a short thank-you.
+ * v2 (Will: "just do it like duo lingo"): sleek centered dark bottom sheet from the
+ * approved Duolingo-style spec /workspace/faceoff/previews/review_prompt/SPEC.md
+ * (Duolingo stars + hero, Headway stars row), in PlaySave's forest ink palette:
+ * icon + 5 gold stars, "Loving PlaySave?", "YES, I LOVE IT!", "Not really".
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -21,6 +19,7 @@ import {
 } from "./lib/reviewPrompt";
 
 const C = { chalk: "#F3F8F1", ink: "#0B2414", orange: "#B84400", field: "#1A7338" };
+const GOLD = "#F5B700";
 const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif";
 const IOS_EASE = "cubic-bezier(0.32, 0.72, 0, 1)";
 const SHEET_MS = 460;
@@ -176,15 +175,15 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
   if (!open) return null;
   const host = document.getElementById("pb-sheet-host") ?? document.body;
   return createPortal(
-    <Sheet step={step} phase={phase} coach={coach}
+    <Sheet step={step} phase={phase} coach={coach} trigger={trigger.current}
       onYes={onYes} onNo={onNo} onDismiss={onDismiss} onSubmit={onSubmitFeedback}
       onThanksDone={() => closeSheet()} />,
     host,
   );
 }
 
-function Sheet({ step, phase, coach, onYes, onNo, onDismiss, onSubmit, onThanksDone }: {
-  step: Step; phase: "enter" | "open" | "exit"; coach: string;
+function Sheet({ step, phase, coach, trigger, onYes, onNo, onDismiss, onSubmit, onThanksDone }: {
+  step: Step; phase: "enter" | "open" | "exit"; coach: string; trigger: ReviewAction | null;
   onYes: () => void; onNo: () => void; onDismiss: () => void;
   onSubmit: (reasons: string[], comment: string) => void; onThanksDone: () => void;
 }) {
@@ -213,9 +212,7 @@ function Sheet({ step, phase, coach, onYes, onNo, onDismiss, onSubmit, onThanksD
 
   useEffect(() => { sheetRef.current?.focus({ preventScroll: true }); }, [step]);
 
-  const onPointerDown = (e: React.PointerEvent) => {
-    drag.current = { y0: e.clientY, id: e.pointerId };
-  };
+  const onPointerDown = (e: React.PointerEvent) => { drag.current = { y0: e.clientY, id: e.pointerId }; };
   const onPointerMove = (e: React.PointerEvent) => {
     if (!drag.current || drag.current.id !== e.pointerId) return;
     setDragY(Math.max(0, e.clientY - drag.current.y0));
@@ -229,127 +226,149 @@ function Sheet({ step, phase, coach, onYes, onNo, onDismiss, onSubmit, onThanksD
   };
 
   const canSend = reasons.length > 0 || comment.trim().length > 0;
+  const subtitle = trigger === "save"
+    ? `Nice first save, ${coach}! Let us know how it's going.`
+    : `Let us know how it's going, ${coach}.`;
 
   return (
     <div data-testid="review-prompt" data-step={step} data-phase={phase}
       style={{ position: "absolute", inset: 0, pointerEvents: "auto", zIndex: 5, fontFamily: SANS }}>
       <div aria-hidden="true" data-testid="review-scrim" onClick={step === "thanks" ? undefined : onDismiss}
-        style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.32)",
+        style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.55)",
           opacity: shown ? Math.max(0, 1 - dragY / 500) : 0,
           transition: `opacity ${reduced ? 0 : 300}ms ease` }} />
       <div ref={sheetRef} role="dialog" aria-modal="true" tabIndex={-1}
         aria-labelledby="rp-title"
         style={{ position: "absolute", left: 0, right: 0, bottom: 0,
-          background: C.chalk, color: C.ink,
-          borderRadius: "24px 24px 0 0",
-          boxShadow: "0 -8px 40px rgba(0,0,0,0.16)",
+          background: "linear-gradient(180deg, #10301B 0%, #0B2414 38%)",
+          color: C.chalk,
+          borderRadius: "28px 28px 0 0",
+          borderTop: "1px solid rgba(243,248,241,0.10)",
+          boxShadow: "0 -1px 0 rgba(26,115,56,0.35), 0 -16px 48px rgba(0,0,0,0.45)",
           transform: shown ? `translate3d(0, ${dragY - kb}px, 0)` : "translate3d(0, 105%, 0)",
           transition: drag.current ? "none" : `transform ${dur}ms ${IOS_EASE}`,
-          paddingBottom: kb ? 16 : "calc(max(20px, var(--pb-safe-bottom, env(safe-area-inset-bottom, 0px))) + 14px)",
+          paddingBottom: kb ? 14 : "calc(max(16px, var(--pb-safe-bottom, env(safe-area-inset-bottom, 0px))) + 8px)",
           outline: "none", overflow: "hidden",
           maxHeight: "92%" }}>
-        {/* Grabber (drag down to close) */}
+        {/* Subtle drag handle */}
         <div onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
-          style={{ touchAction: "none", display: "flex", justifyContent: "center", paddingTop: 8, height: 22 }}>
-          <span aria-hidden="true" style={{ width: 36, height: 5, borderRadius: 3, background: "rgba(11,36,20,0.18)" }} />
+          style={{ touchAction: "none", display: "flex", justifyContent: "center", paddingTop: 9, height: 20 }}>
+          <span aria-hidden="true" style={{ width: 38, height: 5, borderRadius: 3, background: "rgba(243,248,241,0.22)" }} />
         </div>
 
         <div key={step} className="rp-step" style={{ animation: reduced ? "none" : "rpStepIn 260ms ease both" }}>
           {step === "ask" && (
-            <div style={{ padding: "14px 24px 6px" }}>
-              <img src="/playsave-icon.png" alt="" aria-hidden="true" width={56} height={56}
-                style={{ width: 56, height: 56, borderRadius: 13, display: "block", marginBottom: 18,
-                  boxShadow: "0 1px 3px rgba(11,36,20,0.18), 0 0 0 0.5px rgba(11,36,20,0.08)" }} />
-              <h2 id="rp-title" style={{ margin: 0, fontSize: 32, lineHeight: 1.12, fontWeight: 800,
-                letterSpacing: "-0.02em", color: C.ink }}>
-                Enjoying<br />PlaySave?
-              </h2>
-              <p style={{ margin: "14px 0 0", fontSize: 17, lineHeight: 1.3, color: "#6B7A70", fontWeight: 500 }}>
-                Your feedback is important to us.
-              </p>
-              <div style={{ display: "flex", gap: 12, marginTop: 30 }}>
-                <button type="button" data-testid="review-no" data-haptic="none" onClick={onNo}
-                  style={{ ...pill, flex: 1, background: "#FFFFFF", color: "#6E7A72",
-                    boxShadow: "0 0 0 0.5px rgba(11,36,20,0.06)" }}>
-                  Not really
-                </button>
-                <button type="button" data-testid="review-yes" data-haptic="none" onClick={onYes}
-                  style={{ ...pill, flex: 1, background: C.ink, color: "#FFFFFF" }}>
-                  Yes
-                </button>
+            <div style={{ padding: "10px 22px 4px", textAlign: "center" }}>
+              <img src="/playsave-icon.png" alt="" aria-hidden="true" width={68} height={68}
+                style={{ width: 68, height: 68, borderRadius: 16, display: "block", margin: "4px auto 0",
+                  boxShadow: "0 8px 22px rgba(0,0,0,0.45), 0 0 0 1px rgba(243,248,241,0.10)" }} />
+              <div aria-hidden="true" data-testid="review-stars"
+                style={{ display: "flex", justifyContent: "center", alignItems: "flex-end", gap: 5, marginTop: 14 }}>
+                {[0, 1, 2, 3, 4].map(i => (
+                  <svg key={i} width={i === 2 ? 30 : 25} height={i === 2 ? 30 : 25} viewBox="0 0 24 24"
+                    style={{ filter: "drop-shadow(0 1px 3px rgba(245,183,0,0.35))",
+                      animation: reduced ? "none" : `rpStar 420ms ${120 + i * 70}ms cubic-bezier(0.34,1.5,0.64,1) both` }}>
+                    <path d="M12 2.4l2.9 6.1 6.7.8-4.9 4.6 1.3 6.6L12 17.2l-6 3.3 1.3-6.6L2.4 9.3l6.7-.8z"
+                      fill={GOLD} stroke={GOLD} strokeWidth="1" strokeLinejoin="round" />
+                  </svg>
+                ))}
               </div>
+              <h2 id="rp-title" data-testid="review-title" style={{ margin: "14px 0 0", fontSize: 28, lineHeight: 1.15, fontWeight: 800,
+                letterSpacing: "-0.02em", color: C.chalk, whiteSpace: "nowrap" }}>
+                Loving PlaySave?
+              </h2>
+              <p style={{ margin: "8px auto 0", maxWidth: 320, fontSize: 16, lineHeight: 1.35, color: "rgba(243,248,241,0.62)", fontWeight: 500 }}>
+                {subtitle}
+              </p>
+              <button type="button" data-testid="review-yes" data-haptic="none" onClick={onYes}
+                style={{ ...cta, marginTop: 24 }}>
+                YES, I LOVE IT!
+              </button>
+              <button type="button" data-testid="review-no" data-haptic="none" onClick={onNo}
+                style={{ ...textBtn, marginTop: 6 }}>
+                Not really
+              </button>
             </div>
           )}
 
           {step === "feedback" && (
-            <div style={{ padding: "12px 24px 4px", overflowY: "auto", maxHeight: "80vh", WebkitOverflowScrolling: "touch" }}>
-              <h2 id="rp-title" style={{ margin: 0, fontSize: 28, lineHeight: 1.14, fontWeight: 800,
-                letterSpacing: "-0.02em", color: C.ink }}>
-                What could we do better, {coach}?
-              </h2>
-              <p style={{ margin: "10px 0 0", fontSize: 16, lineHeight: 1.3, color: "#6B7A70", fontWeight: 500 }}>
-                Tap anything that applies. We read every note.
-              </p>
-              <div role="group" aria-label="Reasons" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 18 }}>
+            <div style={{ padding: "8px 20px 2px", overflowY: "auto", maxHeight: "80vh", WebkitOverflowScrolling: "touch" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <img src="/playsave-icon.png" alt="" aria-hidden="true" width={52} height={52}
+                  style={{ width: 52, height: 52, borderRadius: 12, flexShrink: 0,
+                    boxShadow: "0 6px 16px rgba(0,0,0,0.4), 0 0 0 1px rgba(243,248,241,0.10)" }} />
+                <div style={{ minWidth: 0 }}>
+                  <h2 id="rp-title" style={{ margin: 0, fontSize: 24, lineHeight: 1.15, fontWeight: 800,
+                    letterSpacing: "-0.02em", color: C.chalk }}>
+                    Sorry to hear that!
+                  </h2>
+                  <p style={{ margin: "4px 0 0", fontSize: 15, lineHeight: 1.3, color: "rgba(243,248,241,0.62)", fontWeight: 500 }}>
+                    What’s not working for you, {coach}?
+                  </p>
+                </div>
+              </div>
+              <div role="group" aria-label="Reasons" style={{ display: "flex", flexWrap: "wrap", gap: 9, marginTop: 20 }}>
                 {FEEDBACK_REASONS.map(r => {
                   const on = reasons.includes(r);
                   return (
                     <button key={r} type="button" role="checkbox" aria-checked={on} data-testid="review-reason"
                       onClick={() => setReasons(prev => on ? prev.filter(x => x !== r) : [...prev, r])}
-                      style={{ minHeight: 40, padding: "0 14px", borderRadius: 999, cursor: "pointer",
-                        fontFamily: SANS, fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em",
-                        border: on ? `1.5px solid ${C.field}` : "1.5px solid rgba(11,36,20,0.12)",
-                        background: on ? "rgba(26,115,56,0.10)" : "#FFFFFF",
-                        color: on ? C.field : C.ink,
+                      style={{ minHeight: 42, padding: "0 16px", borderRadius: 14, cursor: "pointer",
+                        fontFamily: SANS, fontSize: 15, fontWeight: 700, letterSpacing: "-0.01em",
+                        border: on ? "2px solid #2FA657" : "2px solid rgba(243,248,241,0.10)",
+                        background: on ? "rgba(26,115,56,0.32)" : "rgba(243,248,241,0.06)",
+                        color: C.chalk,
                         transition: "background 120ms ease, border-color 120ms ease" }}>
                       {r}
                     </button>
                   );
                 })}
               </div>
-              <textarea data-testid="review-comment" value={comment} maxLength={1000}
+              <textarea data-testid="review-comment" value={comment} maxLength={500}
                 onChange={e => setComment(e.target.value)}
                 placeholder="Tell us more (optional)" aria-label="Tell us more (optional)"
                 rows={3}
                 style={{ display: "block", width: "100%", boxSizing: "border-box", marginTop: 16,
-                  minHeight: 92, resize: "none", padding: "12px 14px", borderRadius: 14,
-                  border: "1.5px solid rgba(11,36,20,0.12)", background: "#FFFFFF", color: C.ink,
+                  minHeight: 92, resize: "none", padding: "13px 15px", borderRadius: 16,
+                  border: "2px solid rgba(243,248,241,0.10)", background: "rgba(0,0,0,0.22)", color: C.chalk,
                   fontFamily: SANS, fontSize: 16, lineHeight: 1.35, outline: "none" }} />
               <button type="button" data-testid="review-submit" data-haptic="none" disabled={!canSend}
                 onClick={() => onSubmit(reasons, comment)}
-                style={{ ...pill, width: "100%", marginTop: 16, borderRadius: 16,
-                  background: canSend ? C.field : "rgba(11,36,20,0.10)",
-                  color: canSend ? "#FFFFFF" : "rgba(11,36,20,0.38)",
+                style={{ ...cta, marginTop: 16,
+                  background: canSend ? cta.background : "rgba(243,248,241,0.08)",
+                  color: canSend ? "#FFFFFF" : "rgba(243,248,241,0.35)",
+                  boxShadow: canSend ? cta.boxShadow : "none",
                   cursor: canSend ? "pointer" : "default" }}>
-                Send feedback
+                SEND FEEDBACK
               </button>
               <button type="button" data-testid="review-nothanks" onClick={onDismiss}
-                style={{ display: "block", width: "100%", marginTop: 6, minHeight: 44, border: "none",
-                  background: "none", color: "#6E7A72", fontFamily: SANS, fontSize: 16, fontWeight: 600, cursor: "pointer" }}>
+                style={{ ...textBtn, marginTop: 4 }}>
                 No thanks
               </button>
             </div>
           )}
 
           {step === "thanks" && (
-            <div data-testid="review-thanks" style={{ padding: "18px 24px 22px", textAlign: "center" }}>
-              <div aria-hidden="true" style={{ width: 60, height: 60, borderRadius: 30, margin: "0 auto 16px",
-                background: C.field, display: "flex", alignItems: "center", justifyContent: "center",
+            <div data-testid="review-thanks" style={{ padding: "14px 22px 6px", textAlign: "center" }}>
+              <div aria-hidden="true" style={{ width: 64, height: 64, borderRadius: 32, margin: "0 auto 16px",
+                background: "linear-gradient(180deg, #2DBE5E 0%, #1A7338 100%)",
+                boxShadow: "0 8px 22px rgba(26,115,56,0.45), inset 0 1px 0 rgba(255,255,255,0.25)",
+                display: "flex", alignItems: "center", justifyContent: "center",
                 animation: reduced ? "none" : "rpPop 380ms cubic-bezier(0.34,1.4,0.64,1) both" }}>
-                <svg width="30" height="30" viewBox="0 0 24 24" fill="none">
-                  <path d="M5 12.5l4.2 4.2L19 7" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none">
+                  <path d="M5 12.5l4.2 4.2L19 7" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </div>
               <h2 id="rp-title" style={{ margin: 0, fontSize: 26, lineHeight: 1.15, fontWeight: 800,
-                letterSpacing: "-0.02em", color: C.ink }}>
-                Thanks, {coach}!
+                letterSpacing: "-0.02em", color: C.chalk }}>
+                Thanks, we hear you!
               </h2>
-              <p style={{ margin: "10px 0 0", fontSize: 16, lineHeight: 1.35, color: "#6B7A70", fontWeight: 500 }}>
-                We’ll use this to make PlaySave better for coaches.
+              <p style={{ margin: "8px auto 0", maxWidth: 300, fontSize: 16, lineHeight: 1.35, color: "rgba(243,248,241,0.62)", fontWeight: 500 }}>
+                We read every note to make PlaySave better for coaches.
               </p>
               <button type="button" data-testid="review-done" onClick={onThanksDone}
-                style={{ ...pill, width: "100%", marginTop: 22, borderRadius: 16, background: C.ink, color: "#fff" }}>
-                Done
+                style={{ ...cta, marginTop: 22 }}>
+                DONE
               </button>
             </div>
           )}
@@ -357,16 +376,28 @@ function Sheet({ step, phase, coach, onYes, onNo, onDismiss, onSubmit, onThanksD
         <style>{`
           @keyframes rpStepIn { from { opacity: 0; transform: translate3d(0, 8px, 0); } to { opacity: 1; transform: none; } }
           @keyframes rpPop { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-          [data-testid="review-prompt"] button:active { opacity: 0.82; }
+          @keyframes rpStar { from { transform: scale(0.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+          [data-testid="review-prompt"] button:active { opacity: 0.85; }
+          [data-testid="review-comment"]::placeholder { color: rgba(243,248,241,0.38); }
         `}</style>
       </div>
     </div>
   );
 }
 
-const pill: React.CSSProperties = {
-  minHeight: 58, borderRadius: 999, border: "none", cursor: "pointer",
-  fontFamily: SANS, fontSize: 17, fontWeight: 700, letterSpacing: "-0.01em",
+const cta: React.CSSProperties = {
+  width: "100%", height: 54, borderRadius: 16, border: "none", cursor: "pointer",
+  fontFamily: SANS, fontSize: 17, fontWeight: 800, letterSpacing: "0.03em",
   display: "flex", alignItems: "center", justifyContent: "center",
+  color: "#FFFFFF",
+  background: "linear-gradient(180deg, #22924A 0%, #1A7338 55%, #166530 100%)",
+  boxShadow: "inset 0 1px 0 rgba(255,255,255,0.28), 0 4px 0 #0F4A22, 0 10px 24px rgba(26,115,56,0.35)",
+  WebkitTapHighlightColor: "transparent",
+};
+
+const textBtn: React.CSSProperties = {
+  display: "block", width: "100%", minHeight: 46, border: "none", background: "none",
+  color: "rgba(243,248,241,0.55)", fontFamily: SANS, fontSize: 15, fontWeight: 800,
+  letterSpacing: "0.06em", textTransform: "uppercase", cursor: "pointer",
   WebkitTapHighlightColor: "transparent",
 };
