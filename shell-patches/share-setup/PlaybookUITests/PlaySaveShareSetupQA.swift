@@ -178,11 +178,16 @@ final class PlaySaveShareSetupQA: XCTestCase {
         sleep(2); shot("prompt-1"); usleep(2_500_000); shot("prompt-2"); usleep(3_000_000); shot("prompt-3")
         dump("prompt", app)
         take.tap(); sleep(3); shot("prompt-4-real-share-sheet")
+        // PLA-42: with the share sheet up, the guide above it walks the current step.
+        usleep(2_700_000); shot("prompt-4b-guide-step2"); usleep(2_700_000); shot("prompt-4c-guide-step3")
         // close the share sheet (swipe down / Close)
         if !tapIf(app.buttons["Close"].firstMatch, 2) { app.swipeDown(velocity: .fast) }
         sleep(2); shot("prompt-5-confirm")
         XCTAssertTrue(tapIf(app.buttons["shareSetup.yesPinned"], 5), "no confirm step")
-        usleep(300_000); shot("prompt-6-done")
+        // PLA-42: after pinning, the "save plays from social media in one tap" visual, then Got it.
+        sleep(3); shot("prompt-6-social-share")
+        XCTAssertTrue(tapIf(app.buttons["shareSetup.gotIt"], 5), "no social share step")
+        usleep(300_000); shot("prompt-7-done")
         sleep(3)
     }
 

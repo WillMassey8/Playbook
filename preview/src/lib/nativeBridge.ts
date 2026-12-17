@@ -215,6 +215,28 @@ export function haptic(style: HapticStyle) {
     NativeBridge.post({ type: "haptic", style: shellCan("haptics2") ? style : OLD_SHELL_STYLE[style] });
   } catch { /* not bridged */ }
 }
+let lastTypeAt = 0;
+/**
+ * PLA-42: a light tick per keystroke in onboarding fields (name, email, password, promo code).
+ * Throttled to one per 40 ms so fast typing and autofill don't buzz continuously.
+ */
+export function typingHaptic() {
+  const now = Date.now();
+  if (now - lastTypeAt < 40) return;
+  lastTypeAt = now;
+  haptic("selection");
+}
+
+/** App Store Connect app id of PlaySave (Apple offer codes are redeemed against it). */
+export const APP_STORE_APP_ID = "6787467307";
+/**
+ * Apple's official offer-code redemption page (Guideline 3.1.1-safe: Apple redeems the code and
+ * StoreKit grants the entitlement; the app never unlocks anything from a typed code itself).
+ */
+export function offerCodeRedeemUrl(code: string): string {
+  return "https://apps.apple.com/redeem?ctx=offercodes&id=" + APP_STORE_APP_ID + "&code=" + encodeURIComponent(code.trim().toUpperCase());
+}
+
 /** Touch-down: wake the Taptic Engine so the tap that follows fires with no latency (shell build 19+). */
 export function hapticPrepare() {
   try { if (NativeBridge.available && shellCan("haptics2")) NativeBridge.post({ type: "haptic", style: "prepare" }); } catch { /* not bridged */ }

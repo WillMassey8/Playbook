@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import "./simulator.css";
 import App from "./App";
+import ShareSetupMirror from "./ShareSetupMirror";
 import { supabase } from "./lib/supabase";
 import { initAnalytics } from "./lib/analytics";
 import { initTextSize } from "./lib/textSize";
@@ -17,8 +18,10 @@ initTextSize();
 installGlobalHaptics();
 installInputGuard();
 
+// PLA-42: /?preview=share-setup renders the web mirror of the native share-bar setup sheet (review / QA only).
+const mirror = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("preview") === "share-setup";
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {mirror ? <ShareSetupMirror /> : <App />}
   </StrictMode>
 );

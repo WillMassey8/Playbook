@@ -83,6 +83,17 @@ const prompt = (page) => page.getByTestId("review-prompt");
 const localState = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("pb.reviewPrompt.v1") || "null"));
 const haptics = async (s) => (await s.posts()).filter(p => p.type === "haptic").map(p => p.style);
 
+// PLA-42: speed step is a hands-on drill: hold bottom middle (0.5x), then top right (2x).
+async function speedDrillQA(page) {
+  for (const id of ["tour-hold-slow", "tour-hold-fast"]) {
+    const t = page.getByTestId(id); await t.waitFor({ timeout: 5000 });
+    const b = await t.boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down();
+    await page.waitForTimeout(1300); await page.mouse.up(); await page.waitForTimeout(500);
+  }
+  await page.getByTestId("tour-speed-done").waitFor({ timeout: 4000 });
+}
+
 await test("day-1 save: prompt appears ~0.9 s after the save sheet closes; layout + copy", async () => {
   const s = await session();
   const save = s.page.locator('[data-testid="feed-save"]').filter({ visible: true }).first();
@@ -233,7 +244,7 @@ await test("welcome tour running: save during the tour does not show the prompt 
   await s.page.waitForTimeout(2500);
   expect(await prompt(s.page).count() === 0, "prompt during tour (speed step)");
   await shot(s.page, "7-tour-no-prompt");
-  await s.page.getByTestId("tour-gotit").click();
+  await speedDrillQA(s.page);
   await s.page.getByTestId("tour-next").click();
   await s.page.getByTestId("tour-share").waitFor({ timeout: 3000 });
   await s.page.waitForTimeout(1500);

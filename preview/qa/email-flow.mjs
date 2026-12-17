@@ -58,7 +58,7 @@ async function emailForm(page) {
   await page.waitForTimeout(400);
 }
 async function submit(page, email = "coach@local.test", pass = "secret12") {
-  await page.getByPlaceholder("Email address").fill(email);
+  await page.getByTestId("auth-email-input").fill(email);
   await page.getByLabel("Password", { exact: true }).fill(pass);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.waitForTimeout(900);
@@ -165,7 +165,7 @@ await test("forgot password: green confirmation, no account hint, spam-folder ti
   await emailForm(s.page);
   await s.page.getByTestId("forgot-password").click(); await s.page.waitForTimeout(400);
   expect(/Type your email address/.test(await body(s.page)), "no hint for empty email");
-  await s.page.getByPlaceholder("Email address").fill("coach@local.test");
+  await s.page.getByTestId("auth-email-input").fill("coach@local.test");
   await s.page.getByTestId("forgot-password").click(); await s.page.waitForTimeout(800);
   const t = await body(s.page);
   expect(s.calls.includes("POST recover") && /If coach@local\.test has a PlaySave account/.test(t) && /spam/.test(t), "bad confirmation: " + t.slice(0, 250));
@@ -178,7 +178,7 @@ await test("forgot password: green confirmation, no account hint, spam-folder ti
 await test("forgot password rate limited: friendly wording", async () => {
   const s = await page_({ recover: () => err(429, "over_email_send_rate_limit", "email rate limit exceeded") });
   await emailForm(s.page);
-  await s.page.getByPlaceholder("Email address").fill("coach@local.test");
+  await s.page.getByTestId("auth-email-input").fill("coach@local.test");
   await s.page.getByTestId("forgot-password").click(); await s.page.waitForTimeout(800);
   const t = await body(s.page);
   expect(/lot of emails/.test(t) && !RAW.test(t), "bad: " + t.slice(0, 250));

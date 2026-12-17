@@ -25,6 +25,8 @@ import { burstConfetti } from "./confetti";
 import { markTourDone, tourPending } from "./flags";
 import { useWelcomeOpen } from "./welcomeState";
 import { track } from "../lib/analytics";
+import { haptic } from "../lib/nativeBridge";
+import { SocialShareVisual } from "./ShareGuideArt";
 
 const C = { chalk: "#F3F8F1", ink: "#0B2414", orange: "#B84400", field: "#1A7338", sub: "#55705E" };
 const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif";
@@ -256,19 +258,14 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
       </div>
     );
   } else if (step === "speed") {
-    const bottomY = save ? save.y - 64 : root.h * 0.6;
+    // PLA-42: hands-on. The coach actually holds the bottom middle (0.5x) and then the top right (2x)
+    // on the playing clip; the real <video> changes speed while they hold.
     body = (
-      <div data-testid="tour-speed" className="frt-fade" style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.7)", pointerEvents: "auto" }}>
-        <Ring x={root.w * 0.8} y={root.h * 0.27} label="2×" delay={0} />
-        <Ring x={root.w * 0.5} y={bottomY} label="½×" delay={1.1} />
-        <div style={{ position: "absolute", left: 0, right: 0, top: "40%", display: "flex", flexDirection: "column", alignItems: "center", padding: "0 24px" }}>
-          <div style={{ maxWidth: 260, textAlign: "center", fontFamily: SANS, fontSize: 17, lineHeight: "22px", fontWeight: 700, color: "#fff" }}>
-            Hold the top right for 2× speed.<br />Hold the bottom middle for ½× slow-mo.
-          </div>
-          <button type="button" data-testid="tour-gotit" onClick={() => next("light")} style={{ ...pillBtn, marginTop: 28 }}>Got it</button>
-        </div>
+      <>
+        <SpeedDrill root={root} slowY={Math.min(root.h * 0.66, Math.max(root.h * 0.5, save ? save.y - 64 : root.h * 0.6))}
+          onDone={() => next("medium")} />
         {skip}
-      </div>
+      </>
     );
   } else if (step === "playbook" && tab) {
     const pad = 4, hole = { x: tab.x - pad, y: tab.y - pad, w: tab.w + pad * 2, h: tab.h + pad * 2 };
@@ -292,13 +289,13 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
       <div data-testid="tour-share" className="frt-fade" style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.55)", pointerEvents: "auto" }}>
         <div className="frt-sheet" style={{ position: "absolute", left: 12, right: 12, bottom: "calc(12px + var(--pb-safe-bottom, env(safe-area-inset-bottom, 0px)))",
           background: "#fff", borderRadius: 24, padding: "20px 20px 16px", boxShadow: "0 12px 40px rgba(0,0,0,0.3)", fontFamily: SANS }}>
-          <ShareArt />
+          <SocialShareVisual width={Math.min(320, root.w - 64)} height={196} />
           <div style={{ marginTop: 16, fontSize: 13, color: C.sub, fontWeight: 500 }}>{k} of {n}</div>
           <div style={{ marginTop: 4, fontSize: 20, lineHeight: "25px", fontWeight: 700, color: C.ink, letterSpacing: "-0.01em" }}>
-            Lastly, save plays from Instagram and TikTok
+            Lastly, save plays from social media
           </div>
           <div style={{ marginTop: 6, fontSize: 15, lineHeight: "21px", color: C.sub }}>
-            Tap Share on any clip, then tap PlaySave. Pin it once for one-tap saves.
+            Tap Share on any play, then tap PlaySave. Pin it once and it sits right up front.
           </div>
           <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
             <button type="button" data-testid="tour-notnow" onClick={() => finishWithShare(false)}
@@ -320,7 +317,6 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
 }
 
 const quietBtn: React.CSSProperties = { minHeight: 44, padding: "0 4px 0 16px", background: "none", border: "none", color: C.ink, fontFamily: SANS, fontSize: 16, fontWeight: 700, cursor: "pointer" };
-const pillBtn: React.CSSProperties = { minWidth: 96, height: 36, padding: "0 22px", borderRadius: 999, border: "none", background: "#fff", color: C.ink, fontFamily: SANS, fontSize: 15, fontWeight: 600, cursor: "pointer" };
 
 /** Four transparent rects around the hole: taps outside are swallowed, taps inside reach the real control. */
 function Blockers({ root, hole, onHole }: { root: R; hole: R; onHole?: () => void }) {
@@ -349,27 +345,141 @@ function Card({ k, n, title, body, action, bottom, left, width, arrowX }: { k: n
   );
 }
 
-/** Pinterest / Instagram touch ring with a pressing hand. */
-function Ring({ x, y, label, delay }: { x: number; y: number; label: string; delay: number }) {
-  return (
-    <div style={{ position: "absolute", left: x - 34, top: y - 34, width: 68, height: 68 }}>
-      <span className="frt-ring" style={{ position: "absolute", inset: 0, borderRadius: 34, border: "2px solid rgba(255,255,255,0.9)", background: "rgba(255,255,255,0.14)", animationDelay: `${delay}s` }} />
-      <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontFamily: SANS, fontSize: 20, fontWeight: 800 }}>{label}</span>
-      <span className="frt-hand-press" style={{ position: "absolute", left: 30, top: 34, animationDelay: `${delay}s` }}>{HAND(44)}</span>
-    </div>
-  );
+
+/** The clip that is on screen right now (the feed renders every card). */
+function activeFeedVideo(root: R): HTMLVideoElement | null {
+  let best: HTMLVideoElement | null = null, bestArea = 0;
+  for (const v of Array.from(document.querySelectorAll("video"))) {
+    const r = v.getBoundingClientRect();
+    const w = Math.min(r.right, root.w) - Math.max(r.left, 0), h = Math.min(r.bottom, root.h) - Math.max(r.top, 0);
+    const a = w > 0 && h > 0 ? w * h * (v.paused ? 0.5 : 1) : 0;
+    if (a > bestArea) { best = v; bestArea = a; }
+  }
+  return best;
 }
 
-function ShareArt() {
-  const tile = (bg: string, child: React.ReactNode, hl = false) => (
-    <div style={{ width: 52, height: 52, borderRadius: 13, background: bg, display: "flex", alignItems: "center", justifyContent: "center",
-      boxShadow: hl ? `0 0 0 3px #fff, 0 0 0 5px ${C.orange}` : "none" }}>{child}</div>
-  );
+const HOLD_MS = 900;
+type Drill = "slow" | "fast" | "done";
+
+/**
+ * Two-step press-and-hold drill on the live clip: hold the bottom middle (0.5x slow-mo),
+ * then the top right (2x). While the finger is down the real video plays at that rate,
+ * a progress ring fills over 0.9 s with light haptic ticks, and the speed pill shows.
+ * Each step completes with a success haptic + check; a release that is too early resets.
+ */
+function SpeedDrill({ root, slowY, onDone }: { root: R; slowY: number; onDone: () => void }) {
+  const [phase, setPhase] = useState<Drill>("slow");
+  const [holding, setHolding] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [held, setHeld] = useState(false);
+  const [early, setEarly] = useState(false);
+  const raf = useRef(0);
+  const t0 = useRef(0);
+  const vid = useRef<HTMLVideoElement | null>(null);
+  const heldRef = useRef(false);
+  const lastTick = useRef(0);
+  const doneRef = useRef(onDone);
+  useEffect(() => { doneRef.current = onDone; });
+  useEffect(() => () => { cancelAnimationFrame(raf.current); if (vid.current) vid.current.playbackRate = 1; }, []);
+
+  const rate = phase === "fast" ? 2 : 0.5;
+  const target = phase === "fast" ? { x: root.w * 0.8, y: root.h * 0.27 } : { x: root.w * 0.5, y: slowY };
+
+  const tick = (now: number) => {
+    const p = Math.min(1, (now - t0.current) / HOLD_MS);
+    setProgress(p);
+    if (now - lastTick.current > 260 && p < 1) { lastTick.current = now; haptic("selection"); }
+    if (p >= 1 && !heldRef.current) {
+      heldRef.current = true;
+      setHeld(true);
+      haptic("success");
+    }
+    if (p < 1) raf.current = requestAnimationFrame(tick);
+  };
+
+  const down = (e: React.PointerEvent) => {
+    if (phase === "done") return;
+    e.preventDefault();
+    try { (e.currentTarget as Element).setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    const v = activeFeedVideo(root);
+    vid.current = v;
+    if (v) { v.playbackRate = rate; if (v.paused) void v.play().catch(() => {}); }
+    heldRef.current = false; setHeld(false); setEarly(false);
+    setHolding(true); setProgress(0);
+    haptic("rigid");
+    t0.current = performance.now(); lastTick.current = t0.current;
+    cancelAnimationFrame(raf.current);
+    raf.current = requestAnimationFrame(tick);
+  };
+  const up = () => {
+    if (!holding) return;
+    cancelAnimationFrame(raf.current);
+    setHolding(false);
+    if (vid.current) vid.current.playbackRate = 1;
+    if (heldRef.current) {
+      track("tour_speed_held", { speed: rate });
+      if (phase === "slow") window.setTimeout(() => { setPhase("fast"); setHeld(false); setProgress(0); }, 380);
+      else { setPhase("done"); window.setTimeout(() => doneRef.current(), 1100); }
+    } else {
+      setProgress(0); setEarly(true); haptic("warning");
+    }
+  };
+
+  const R0 = 40, CIRC = 2 * Math.PI * R0;
+  const copyTop = phase === "fast" ? Math.min(root.h * 0.44, target.y + 90) : Math.max(root.h * 0.18, Math.min(root.h * 0.3, target.y - 230));
+  const pill = holding ? (phase === "fast" ? "2x speed" : "0.5x speed") : null;
   return (
-    <div aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: 14, justifyContent: "center", padding: "6px 0" }}>
-      {tile("rgba(11,36,20,0.07)", <svg width="22" height="26" viewBox="0 0 22 26" fill="none" stroke={C.ink} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 16V2M6 7l5-5 5 5" /><path d="M6 11H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-2" /></svg>)}
-      <svg width="26" height="14" viewBox="0 0 26 14" fill="none" stroke={C.sub} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 7h22M18 2l5 5-5 5" /></svg>
-      {tile(C.field, <span style={{ fontFamily: "'Playfair Display', Georgia, serif", color: C.chalk, fontSize: 22, fontWeight: 500 }}>P</span>, true)}
+    <div data-testid="tour-speed" data-phase={phase} data-holding={holding ? "1" : "0"} className="frt-fade"
+      style={{ position: "absolute", inset: 0, pointerEvents: "auto", touchAction: "none" }}>
+      <div aria-hidden="true" style={{ position: "absolute", inset: 0, transition: "background .25s",
+        background: phase === "done" ? "rgba(0,0,0,0.6)" : "radial-gradient(circle at " + target.x + "px " + target.y + "px, rgba(0,0,0,0) 62px, rgba(0,0,0," + (holding ? 0.28 : 0.62) + ") 120px)" }} />
+      {phase !== "done" ? (
+        <>
+          <div key={phase} className="frt-card" style={{ position: "absolute", left: 24, right: 24, top: copyTop, textAlign: "center", fontFamily: SANS, color: "#fff", pointerEvents: "none",
+            opacity: holding ? 0.35 : 1, transition: "opacity .2s" }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 999, background: "rgba(255,255,255,0.16)", fontSize: 13, fontWeight: 700 }}>
+              Step {phase === "slow" ? 1 : 2} of 2 · {phase === "slow" ? "Slow-mo" : "Fast-forward"}
+            </div>
+            <div data-testid="tour-speed-title" style={{ marginTop: 10, fontSize: 22, lineHeight: "27px", fontWeight: 800, letterSpacing: "-0.01em" }}>
+              {phase === "slow" ? "Press and hold the bottom middle" : "Now press and hold the top right"}
+            </div>
+            <div style={{ marginTop: 6, fontSize: 16, lineHeight: "21px", color: "rgba(255,255,255,0.82)" }}>
+              {early ? "Keep holding until the ring fills." : phase === "slow" ? "Watch the play slow down to 0.5x." : "Watch the play speed up to 2x."}
+            </div>
+          </div>
+          <button type="button" data-testid={phase === "slow" ? "tour-hold-slow" : "tour-hold-fast"} data-haptic="none"
+            aria-label={phase === "slow" ? "Press and hold for half speed" : "Press and hold for double speed"}
+            onPointerDown={down} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} onContextMenu={e => e.preventDefault()}
+            style={{ position: "absolute", left: target.x - 60, top: target.y - 60, width: 120, height: 120, borderRadius: 60, border: "none", padding: 0,
+              background: "transparent", cursor: "pointer", touchAction: "none", WebkitUserSelect: "none", userSelect: "none" }}>
+            <svg width="120" height="120" viewBox="0 0 120 120" aria-hidden="true" style={{ position: "absolute", inset: 0 }}>
+              <circle cx="60" cy="60" r={R0} fill={holding ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.12)"} stroke="rgba(255,255,255,0.45)" strokeWidth="3" />
+              <circle cx="60" cy="60" r={R0} fill="none" stroke={held ? "#33D67D" : "#FF8B2E"} strokeWidth="5" strokeLinecap="round"
+                strokeDasharray={CIRC} strokeDashoffset={CIRC * (1 - progress)} transform="rotate(-90 60 60)" />
+            </svg>
+            {!holding && <span className="frt-ring" aria-hidden="true" style={{ position: "absolute", left: 16, top: 16, width: 88, height: 88, borderRadius: 44, border: "2px solid rgba(255,255,255,0.9)" }} />}
+            <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontFamily: SANS, fontSize: 22, fontWeight: 800 }}>
+              {held ? "✓" : phase === "slow" ? "0.5×" : "2×"}
+            </span>
+            {!holding && <span className="frt-hand-press" aria-hidden="true" style={{ position: "absolute", left: 58, top: 62 }}>{HAND(44)}</span>}
+          </button>
+          {pill && (
+            <div data-testid="tour-speed-pill" style={{ position: "absolute", left: "50%", transform: "translateX(-50%)",
+              top: phase === "fast" ? target.y + 70 : target.y - 104, display: "flex", alignItems: "center", gap: 7, padding: "8px 14px", borderRadius: 999,
+              background: "rgba(0,0,0,0.6)", border: "1px solid rgba(255,255,255,0.18)", color: "#fff", fontFamily: SANS, fontSize: 15, fontWeight: 700, pointerEvents: "none" }}>
+              {pill} {phase === "fast" ? "▶▶" : "▶"}
+            </div>
+          )}
+        </>
+      ) : (
+        <div data-testid="tour-speed-done" className="frt-card" style={{ position: "absolute", left: 24, right: 24, top: "36%", textAlign: "center", fontFamily: SANS, color: "#fff" }}>
+          <div style={{ width: 72, height: 72, borderRadius: 36, background: "#1A7338", margin: "0 auto", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <svg width="34" height="28" viewBox="0 0 12 10" fill="none"><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          </div>
+          <div style={{ marginTop: 16, fontSize: 22, fontWeight: 800 }}>You've got it!</div>
+          <div style={{ marginTop: 6, fontSize: 16, color: "rgba(255,255,255,0.82)" }}>Hold the bottom for 0.5x, the top right for 2x.</div>
+        </div>
+      )}
     </div>
   );
 }

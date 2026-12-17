@@ -108,6 +108,18 @@ await test("onboarding purchase → \"You're in\" pop-up with Coach name, succes
   await close(s, "welcome-popup");
 });
 
+
+// PLA-42: the speed step is a hands-on drill: press and hold bottom middle (0.5x), then top right (2x).
+async function speedDrill(page) {
+  for (const id of ["tour-hold-slow", "tour-hold-fast"]) {
+    const t = page.getByTestId(id); await t.waitFor({ timeout: 5000 });
+    const b = await t.boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down();
+    await page.waitForTimeout(1300); await page.mouse.up(); await page.waitForTimeout(500);
+  }
+  await page.getByTestId("tour-speed-done").waitFor({ timeout: 4000 });
+}
+
 await test("tour: swipe → save (category → subcategory) → speed → playbook → share opens share-bar setup; shown once", async () => {
   const s = await session({ record: true });
   await s.page.getByTestId("tour-swipe").waitFor({ timeout: 8000 });
@@ -136,8 +148,8 @@ await test("tour: swipe → save (category → subcategory) → speed → playbo
   await s.page.getByTestId("tour-speed").waitFor({ timeout: 6000 });
   await s.page.waitForTimeout(900); await shot(s.page, "15-tour-speed");
   const speedTxt = await s.page.getByTestId("tour-speed").innerText();
-  expect(/2×/.test(speedTxt) && /½×/.test(speedTxt), "speed step missing 2× / ½×: " + speedTxt);
-  await s.page.getByTestId("tour-gotit").click();
+  expect(/slow/i.test(speedTxt) && /hold/i.test(speedTxt), "speed step is not the hold drill: " + speedTxt);
+  await speedDrill(s.page);
   await s.page.getByTestId("tour-playbook").waitFor({ timeout: 3000 });
   await s.page.waitForTimeout(500); await shot(s.page, "16-tour-playbook");
   await s.page.getByTestId("tour-next").click();
@@ -199,7 +211,7 @@ await test("older shells (no shareSetup): Show me how opens the in-app how-to", 
   await s.page.getByTestId("tour-skip").waitFor({ timeout: 8000 });
   // jump to the last step
   await swipeUp(s.page); await s.page.getByTestId("tour-save").waitFor({ timeout: 4000 });
-  await s.page.getByTestId("tour-next").click(); await s.page.getByTestId("tour-gotit").click();
+  await s.page.getByTestId("tour-next").click(); await speedDrill(s.page);
   await s.page.getByTestId("tour-next").click(); await s.page.getByTestId("tour-showme").click();
   await s.page.waitForTimeout(1300);
   expect(!(await s.posts()).some(p => p.type === "shareSetup"), "posted shareSetup to an old shell");

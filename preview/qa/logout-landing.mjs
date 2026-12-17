@@ -107,9 +107,9 @@ await test("welcome → Already have an account? Sign In → email sign-in works
   const s = await open({ signedIn: false, hasSignedIn: true });
   await s.page.getByTestId("qs-have-account").click();
   await s.page.getByText("Continue with email").or(s.page.getByText("Sign in with email")).first().click();
-  await s.page.getByPlaceholder("Email address").waitFor({ timeout: 10000 });
-  await s.page.getByPlaceholder("Email address").fill("qa@local.test");
-  await s.page.getByPlaceholder(/^Password/).fill("hunter22");
+  await s.page.getByTestId("auth-email-input").waitFor({ timeout: 10000 });
+  await s.page.getByTestId("auth-email-input").fill("qa@local.test");
+  await s.page.getByTestId('auth-password-input').fill("hunter22");
   await s.page.getByRole("button", { name: "Continue" }).click();
   await s.page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
   expect(await welcome(s.page).count() === 0, "still on welcome");

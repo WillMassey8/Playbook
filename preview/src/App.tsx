@@ -37,7 +37,8 @@ import { friendlyEmailAuthError, INITIAL_AUTH_LINK } from "./lib/emailAuth";
 import { cleanClipTitle } from "./lib/clipTitle";
 import { rankFeed, newSeed, type RankMeta, type FeedKind } from "./lib/feedRank";
 import { clipKey, getSeen, markSeen, syncSeenFromAccount } from "./lib/feedSeen";
-import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
+import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, typingHaptic, offerCodeRedeemUrl, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
+import { PinGuideVisual, PinStepList, SocialShareVisual, useStepLoop, PIN_STEPS, PIN_STEP_MS } from "./firstrun/ShareGuideArt";
 
 /** Hosted on the same Vercel origin the WebView loads — required for App Store Connect. */
 /** Same-origin on Vercel preview/prod; absolute fallback for App Store / odd hosts. */
@@ -3734,6 +3735,12 @@ type PickerRequest = {
   /** Intake only: drop this clip from the queue (filed or skipped). */
   onAdvance?: (play: UserPlayItem) => void;
   onClosed?: () => void;
+  /** PLA-42 (onboarding demo): compact sheet over the clip that keeps playing above it, no second preview video. */
+  inline?: boolean;
+  /** PLA-42: no "Saved to X" toast (the next screen confirms it). */
+  silent?: boolean;
+  /** PLA-42: fires the moment the save lands, as the sheet starts closing (move on without a jump back). */
+  onPicked?: (cat: Cat) => void;
 };
 const PickerCtx = createContext<{ openPicker: (r: PickerRequest) => void }>({ openPicker: () => {} });
 function usePicker() { return useContext(PickerCtx); }
@@ -3867,13 +3874,14 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
     pushRecentCat(cat.id);
     haptic("success");
     setFlashId(cat.id);
-    toast(`${verb} ${cat.name}`, res.undo ? { action: { label: "Undo", onPress: res.undo }, duration: 5000 } : { duration: 2600 });
+    if (!req.silent) toast(`${verb} ${cat.name}`, res.undo ? { action: { label: "Undo", onPress: res.undo }, duration: 5000 } : { duration: 2600 });
     await wait(reduced ? 0 : 280);
     setBusyId(null); setFlashId(null); setCreating(false); setNewName(""); setQuery("");
     if (req.mode === "intake" && req.plays.length > 1) {
       setFiled(f => f + 1); setDir("push"); setLevel(null);
       req.onAdvance?.(play);
     } else {
+      req.onPicked?.(cat);
       apiRef.current?.close();
     }
   }
@@ -4023,8 +4031,8 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   return (
     <BottomSheet label={title} onClose={() => { req.onClosed?.(); onClose(); }} testId="picker"
       dismissible={req.mode !== "intake"}
-      detent={req.mode === "intake" ? "large" : "compact"}
-      clearBackdrop={req.mode !== "intake"}
+      detent={req.mode === "intake" && !req.inline ? "large" : "compact"}
+      clearBackdrop={req.mode !== "intake" || !!req.inline}
       surface={P.sheet}
       header={(api) => { apiRef.current = api; return (
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "4px 12px 10px 18px" }}>
@@ -4059,7 +4067,7 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
       ); }}>
       {() => (
         <>
-          {req.mode === "intake" && <PickerClipPreview key={play.id} play={play as FeedPlay} />}
+          {req.mode === "intake" && !req.inline && <PickerClipPreview key={play.id} play={play as FeedPlay} />}
           {level && !q && (
             <div style={{ padding: "2px 12px 6px", display: "flex", alignItems: "center", flexShrink: 0 }}>
               <button type="button" onClick={() => drill(null)} aria-label="Back to all categories" data-testid="picker-back" className="pb-tile"
@@ -5099,7 +5107,7 @@ function HowItWorksScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { addPlay } = usePlays();
   const [importOpen, setImportOpen] = useState(false);
   const steps: { title: string; body: string }[] = [
-    { title: "Find a play", body: "Open a clip on X, Instagram or TikTok." },
+    { title: "Find a play", body: "Open a play on social media." },
     { title: "Tap Share, then PlaySave", body: "Don't see PlaySave? Scroll the app row to More and turn PlaySave on — it stays there after that." },
     { title: "File it", body: "Pick a category (or make one). The clip lands in your Playbook. Skip it and it waits in To file." },
     { title: "Find it on game day", body: "Search your plays or open a category. Clips play right in PlaySave." },
@@ -5119,8 +5127,9 @@ function HowItWorksScreen({ navigate }: { navigate:(s:Screen)=>void }) {
         <h1 style={{ margin:"0 0 6px", fontSize:30, fontWeight:400, color:T.text, fontFamily:STEEP.serif,
           letterSpacing:"-0.03em", lineHeight:1.1 }}>How It Works</h1>
         <p style={{ margin:"0 0 18px", fontSize:15, lineHeight:1.45, color:T.textSec }}>
-          Save plays from your feeds into PlaySave in two taps.
+          Save plays from social media into PlaySave in two taps.
         </p>
+        <HowItWorksVisuals />
         <ol style={{ listStyle:"none", margin:0, padding:0, background:T.card, borderRadius:16,
           boxShadow:T.cardShadow, border:`1px solid ${T.cardBorder}` }}>
           {steps.map((s, i) => (
@@ -5149,6 +5158,25 @@ function HowItWorksScreen({ navigate }: { navigate:(s:Screen)=>void }) {
       {importOpen && (
         <ImportLinkSheet onClose={() => setImportOpen(false)} onImported={(p) => { addPlay(p); setImportOpen(false); }} />
       )}
+    </div>
+  );
+}
+
+/** PLA-42 web mirror of the native share-bar guide: pin PlaySave once, then save from social media in one tap. */
+function HowItWorksVisuals() {
+  const step = useStepLoop(PIN_STEPS.length, PIN_STEP_MS);
+  return (
+    <div data-testid="hiw-visuals" style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 20 }}>
+      <div style={{ background: "#fff", borderRadius: 18, padding: 16, boxShadow: "0 1px 0 rgba(11,36,20,0.04), inset 0 0 0 1px rgba(11,36,20,0.08)" }}>
+        <div style={{ fontSize: 13, fontWeight: 700, color: "#B84400", letterSpacing: "0.04em", textTransform: "uppercase" }}>Once: pin PlaySave up front</div>
+        <div style={{ marginTop: 10 }}><PinGuideVisual step={step} width={320} height={150} /></div>
+        <div style={{ marginTop: 14 }}><PinStepList step={step} compact /></div>
+      </div>
+      <div style={{ background: "#fff", borderRadius: 18, padding: 16, boxShadow: "0 1px 0 rgba(11,36,20,0.04), inset 0 0 0 1px rgba(11,36,20,0.08)" }}>
+        <div style={{ fontSize: 13, fontWeight: 700, color: "#B84400", letterSpacing: "0.04em", textTransform: "uppercase" }}>Every time: share, tap PlaySave</div>
+        <div style={{ marginTop: 10 }}><SocialShareVisual width={320} height={220} /></div>
+        <div style={{ marginTop: 10, fontSize: 15, lineHeight: 1.4, color: "#0B2414" }}>On any play on social media, tap <b>Share</b>, then <b>PlaySave</b>. It sits right up front.</div>
+      </div>
     </div>
   );
 }
@@ -7038,14 +7066,15 @@ const QS = {
 };
 const QS_KEY = "playbook.onboarding.v2";
 type QsStep = "welcome" | "name" | "role" | "level" | "side" | "sources" | "habit" | "goals" | "compare"
-  | "thanks" | "building" | "results" | "label" | "celebrate" | "signin" | "paywall";
+  | "thanks" | "building" | "results" | "label" | "celebrate" | "promo" | "signin" | "paywall";
+// PLA-42: "promo" (Apple offer code) takes the slot right after the first save; "Save your progress" moves one step later.
 const QS_STEPS: QsStep[] = ["welcome", "name", "role", "level", "side", "sources", "habit", "goals", "compare",
-  "thanks", "building", "results", "label", "celebrate", "signin", "paywall"];
+  "thanks", "building", "results", "label", "celebrate", "promo", "signin", "paywall"];
 type QsState = {
   step: QsStep; name: string; role: string | null; level: string | null; side: string | null;
-  sources: string[]; habit: string | null; goals: string[]; label: string; labelCat: string | null;
+  sources: string[]; habit: string | null; goals: string[]; label: string; labelCat: string | null; promo: string;
 };
-const QS_EMPTY: QsState = { step: "welcome", name: "", role: null, level: null, side: null, sources: [], habit: null, goals: [], label: "", labelCat: null };
+const QS_EMPTY: QsState = { step: "welcome", name: "", role: null, level: null, side: null, sources: [], habit: null, goals: [], label: "", labelCat: null, promo: "" };
 const QS_ROLES = ["Head coach", "Offensive coordinator", "Defensive coordinator", "Position coach", "Analyst or other"];
 const QS_LEVELS = ["Youth", "Middle school", "High school", "College", "Pro or semi-pro"];
 const QS_SIDES = ["Offense", "Defense", "Special teams", "All of it"];
@@ -7072,7 +7101,7 @@ function readQs(): QsState | null {
     const arr = (v: unknown) => (Array.isArray(v) ? v.filter((x: unknown) => typeof x === "string") : []);
     return {
       step: raw.step, name: str(raw.name) ?? "", role: str(raw.role), level: str(raw.level), side: str(raw.side),
-      sources: arr(raw.sources), habit: str(raw.habit), goals: arr(raw.goals), label: str(raw.label) ?? "", labelCat: str(raw.labelCat),
+      sources: arr(raw.sources), habit: str(raw.habit), goals: arr(raw.goals), label: str(raw.label) ?? "", labelCat: str(raw.labelCat), promo: str(raw.promo) ?? "",
     };
   } catch { return null; }
 }
@@ -8037,6 +8066,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   const stepIdx = QS_STEPS.indexOf(s.step);
   const { openPicker } = usePicker();
   const labelPicked = useRef(false);
+  const stillRef = useStillOnFocus<HTMLDivElement>();
   // Cal AI proportions: sizes are ratios of this screen's width/height (see qsW/qsH).
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [vp, setVp] = useState({ w: typeof window === "undefined" ? 414 : window.innerWidth, h: typeof window === "undefined" ? 896 : window.innerHeight });
@@ -8069,9 +8099,11 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   const openLabelPicker = () => {
     labelPicked.current = false;
     const demo = { ...makeUncategorizedPlay(QS_DEMO_URL), title: QS_DEMO_CLIP.title };
-    openPicker({ mode: "intake", plays: [demo], title: "File this play", subtitle: QS_DEMO_CLIP.title,
+    // PLA-42: compact sheet (the demo clip keeps playing above it, no second video in the sheet), no toast,
+    // and the celebration screen comes in while the sheet slides away, so there is no jump back to this screen.
+    openPicker({ mode: "intake", inline: true, silent: true, plays: [demo], title: "Choose a folder", subtitle: QS_DEMO_CLIP.title,
       onPick: async (_p, cat) => { labelPicked.current = true; setS(p => ({ ...p, labelCat: cat.name })); return { ok: true }; },
-      onClosed: () => { if (!labelPicked.current) return; track("onboarding_demo_labeled", { picker: "file_play_sheet" }); go("celebrate"); } });
+      onPicked: () => { track("onboarding_demo_labeled", { picker: "file_play_sheet" }); go("celebrate"); } });
   };
   const openLabelRef = useRef(openLabelPicker);
   useEffect(() => { openLabelRef.current = openLabelPicker; });
@@ -8099,6 +8131,35 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   };
   const afterSignInRef = useRef(afterSignIn);
   useEffect(() => { afterSignInRef.current = afterSignIn; });
+
+  // PLA-42 promo code: Apple's own offer-code redemption (App Store sheet), never a typed unlock.
+  // StoreKit's Transaction.updates in the shell then pushes pb-entitlement when the coach comes back.
+  const [proNow, setProNow] = useState(readIsPro);
+  const [promoSent, setPromoSent] = useState(false);
+  const [promoBack, setPromoBack] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => { const v = !!(e as CustomEvent).detail?.isPro; setProNow(v); if (v && s.step === "promo") haptic("success"); };
+    window.addEventListener("pb-entitlement", on);
+    return () => window.removeEventListener("pb-entitlement", on);
+  }, [s.step]);
+  useEffect(() => {
+    if (!promoSent) return;
+    const onVis = () => { if (document.visibilityState === "visible") { setPromoBack(true); setProNow(readIsPro()); } };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [promoSent]);
+  const promoCode = s.promo.trim().toUpperCase();
+  const applyPromo = () => {
+    if (!promoCode) return;
+    track("promo_code_applied", { code: promoCode });
+    setPromoSent(true); setPromoBack(false);
+    openExternal(offerCodeRedeemUrl(promoCode));
+  };
+  const afterPromo = (how: "skipped" | "applied") => {
+    track("onboarding_answer", { question: "promo", answer: how });
+    if (authed && (proNow || readIsPro())) { finish("purchased"); return; }
+    go(authed ? "paywall" : "signin");
+  };
   // Native Apple sign-in / OAuth return land as a session change; a coach
   // who is already signed in skips "Save your progress".
   useEffect(() => {
@@ -8203,7 +8264,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
               {/* Cal AI's field text is 16-17 pt semibold (referral-code field, measured 15-16 pt); ours is larger on purpose,
                   semibold 600 in the system UI face, and never under 16 px so iOS never zooms. */}
               <input data-testid="qs-name" autoFocus value={s.name} maxLength={40} autoComplete="given-name" autoCapitalize="words" autoCorrect="off" enterKeyHint="next"
-                onChange={e => { const v = e.target.value; setS(p => ({ ...p, name: v })); }}
+                onChange={e => { const v = e.target.value; typingHaptic(); setS(p => ({ ...p, name: v })); }}
                 onKeyDown={e => { if (e.key === "Enter" && name) { setCoachName(s.name); go("role"); } }}
                 style={{ width: "100%", border: "none", outline: "none", background: "transparent", padding: "3px 0 0", fontSize: 24, fontWeight: 600,
                   letterSpacing: "-0.02em", lineHeight: 1.2, color: QS.ink, fontFamily: QS.sans, caretColor: QS.accent }} />
@@ -8279,7 +8340,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     case "label":
       body = (
         <>
-          <QsTitle title="Label your first play" sub="Pick a folder for it, the same way you will when you share a clip from Instagram or X." />
+          <QsTitle title="Label your first play" sub="Pick a folder for it, the same way you will when you share a play from social media." />
           <QsLabel />
         </>
       );
@@ -8287,8 +8348,59 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
       break;
     case "celebrate":
       body = <QsCelebrate coach={lbl} label={QS_DEMO_CLIP.title} folder={s.labelCat ?? QS_DEMO_CLIP.folder}
-        onNext={() => go(authed ? "paywall" : "signin")} />;
+        onNext={() => go("promo")} />;
       break;
+    case "promo": {
+      const done = proNow;
+      body = (
+        <>
+          <QsTitle title="Have a promo code?" sub={`${lbl}, if your staff or league gave you a code, enter it here.`} />
+          <div className="qs-in" style={{ padding: `${qsH(22, 14)} ${qsW(24, 20)} 0`, animationDelay: "80ms" }}>
+            <label style={{ display: "block", borderRadius: qsW(14, 12), background: QS.card, padding: "10px 18px 12px", minHeight: qsH(78, 72), boxSizing: "border-box",
+              boxShadow: `inset 0 0 0 1.5px ${done ? QS.field : QS.ink}` }}>
+              <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: QS.sub }}>Promo code</span>
+              <input data-testid="qs-promo" value={s.promo} maxLength={24} placeholder="Enter code"
+                autoComplete="off" autoCapitalize="characters" autoCorrect="off" spellCheck={false} enterKeyHint="go" inputMode="text"
+                onChange={e => { const v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""); typingHaptic(); setPromoSent(false); setS(p => ({ ...p, promo: v })); }}
+                onKeyDown={e => { if (e.key === "Enter" && promoCode) { (e.target as HTMLInputElement).blur(); haptic("medium"); applyPromo(); } }}
+                style={{ width: "100%", border: "none", outline: "none", background: "transparent", padding: "3px 0 0", fontSize: 24, fontWeight: 700,
+                  letterSpacing: "0.08em", lineHeight: 1.2, color: QS.ink, fontFamily: QS.sans, caretColor: QS.accent, textTransform: "uppercase" }} />
+            </label>
+            {!done && (
+              <div style={{ marginTop: 12 }}>
+                <QsPrimary label={promoSent ? "Open the App Store again" : "Apply code"} testId="qs-promo-apply" disabled={!promoCode} onPress={applyPromo} />
+              </div>
+            )}
+            {done ? (
+              <div data-testid="qs-promo-active" role="status" style={{ marginTop: 14, display: "flex", alignItems: "center", gap: 12, padding: "14px 16px", borderRadius: 16, background: QS.fieldWash, color: QS.ink }}>
+                <span aria-hidden="true" style={{ width: 30, height: 30, borderRadius: 15, background: QS.field, display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}>
+                  <svg width="14" height="11" viewBox="0 0 12 10" fill="none"><path d="M1.5 5.2 4.5 8.2 10.5 1.8" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                </span>
+                <span style={{ fontSize: 15, lineHeight: 1.35 }}><b>PlaySave Pro is on.</b> Your code worked, {lbl}.</span>
+              </div>
+            ) : promoSent ? (
+              <div data-testid="qs-promo-pending" role="status" style={{ marginTop: 12, padding: "12px 16px", borderRadius: 16, background: "rgba(11,36,20,0.05)", fontSize: 14, lineHeight: 1.4, color: QS.ink }}>
+                {promoBack ? <>Redeemed <b>{promoCode}</b> in the App Store? Tap <b>Continue</b>.</> : <>Finish redeeming <b>{promoCode}</b> in the App Store, then come back here.</>}
+              </div>
+            ) : (
+              <div style={{ marginTop: 10, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 13, color: QS.sub }}>
+                <svg width="12" height="14" viewBox="0 0 12 14" fill="none" aria-hidden="true"><rect x="1" y="6" width="10" height="7" rx="2" stroke="currentColor" strokeWidth="1.5"/><path d="M3.5 6V4.5a2.5 2.5 0 0 1 5 0V6" stroke="currentColor" strokeWidth="1.5"/></svg>
+                Redeemed securely through the App Store
+              </div>
+            )}
+          </div>
+          <div style={{ flex: 1 }} />
+        </>
+      );
+      footer = (
+        <QsFooter>
+          {(done || promoSent) && <QsPrimary label="Continue" testId="qs-promo-continue" onPress={() => afterPromo("applied")} />}
+          {!done && <QsQuiet testId="qs-promo-skip" onPress={() => afterPromo("skipped")}
+            label={<span style={{ color: QS.sub, fontWeight: 500 }}>{promoSent ? "Skip for now" : "I don't have a code"}</span>} />}
+        </QsFooter>
+      );
+      break;
+    }
     case "signin":
       body = (
         <>
@@ -8321,7 +8433,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
 
   const progressTotal = QS_STEPS.length - 2;
   return (
-    <div ref={rootRef} data-testid="onboarding" data-step={s.step}
+    <div ref={el => { rootRef.current = el; stillRef.current = el; }} data-testid="onboarding" data-step={s.step}
       style={{ ["--qs-sw" as string]: (vp.w / 414).toFixed(4), ["--qs-sh" as string]: (vp.h / 896).toFixed(4),
       height: "100%", display: "flex", flexDirection: "column",
       background: s.step === "celebrate" ? QS.ink : QS.bg, fontFamily: QS.sans, color: QS.ink, position: "relative", overflow: "hidden" }}>
@@ -8344,6 +8456,36 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
 }
 
 // ─── AUTH SCREEN ──────────────────────────────────────────────────────────────
+/**
+ * PLA-42: keep a form screen perfectly still when a field is focused. WKWebView / Safari scroll the
+ * page (or the nearest scroller) to "reveal" the field as the keyboard rises, which reads as the
+ * page jumping or zooming. Our fields sit in the top half, so any such scroll is undone at once.
+ */
+function useStillOnFocus<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const settle = () => {
+      if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+      const se = document.scrollingElement as HTMLElement | null;
+      if (se && se.scrollTop) se.scrollTop = 0;
+      let n: HTMLElement | null = root;
+      while (n) { if (n.scrollTop && getComputedStyle(n).overflowY === "hidden") n.scrollTop = 0; n = n.parentElement; }
+    };
+    const onFocus = (e: FocusEvent) => {
+      if (!(e.target as Element | null)?.matches?.("input, textarea")) return;
+      settle(); requestAnimationFrame(settle); window.setTimeout(settle, 60); window.setTimeout(settle, 320);
+    };
+    const vv = window.visualViewport;
+    root.addEventListener("focusin", onFocus);
+    window.addEventListener("scroll", settle, { passive: true });
+    vv?.addEventListener("resize", settle);
+    return () => { root.removeEventListener("focusin", onFocus); window.removeEventListener("scroll", settle); vv?.removeEventListener("resize", settle); };
+  }, []);
+  return ref;
+}
+
 // ─── AUTH BOTTOM SHEET ───────────────────────────────────────────────────────
 function AuthSheet({ title, onEmailPress, onClose, onDone }:
   { title:string; onEmailPress:()=>void; onClose:()=>void; onDone:()=>void }) {
@@ -8517,6 +8659,7 @@ function AuthScreen({ onDone, onExitEmail }: {
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [authErr, setAuthErr] = useState<string | null>(null);
+  const stillRef = useStillOnFocus<HTMLDivElement>();
 
   useEffect(() => {
     const onApple = async (e: Event) => {
@@ -8706,84 +8849,56 @@ function AuthScreen({ onDone, onExitEmail }: {
     );
   }
 
-  // ── Email form ────────────────────────────────
+  // ── Email form (PLA-42: native iOS form, anchored at the top so the keyboard never moves it) ──
   if (phase === "email") {
+    const row: React.CSSProperties = { display: "flex", alignItems: "center", minHeight: 56, padding: "0 16px", gap: 12 };
+    const lab: React.CSSProperties = { width: 78, flex: "none", fontSize: 17, color: QS.ink, fontWeight: 500 };
+    const field: React.CSSProperties = { flex: 1, minWidth: 0, height: 54, border: "none", outline: "none", background: "transparent", padding: 0,
+      fontSize: 17, lineHeight: "22px", color: QS.ink, fontFamily: QS.sans, caretColor: QS.accent, letterSpacing: "-0.01em",
+      WebkitAppearance: "none", appearance: "none", borderRadius: 0 };
     return (
-      <div style={{
-        height:"100%", display:"flex", flexDirection:"column",
-        background: STEEP.fog,
-      }}>
-        <button onClick={() => { setAuthErr(null); onExitEmail?.(); }}
-          style={{ background:"none", border:"none", cursor:"pointer",
-            padding:"calc(18px + var(--pb-safe-top, env(safe-area-inset-top))) 20px 8px", display:"flex", alignItems:"center",
-            gap:6, color:STEEP.graphite, fontSize:13, alignSelf:"flex-start" }}>
-          <svg width="6" height="10" viewBox="0 0 6 10" fill="none">
-            <path d="M5 1L1 5l4 4" stroke="currentColor" strokeWidth="1.5"
-              strokeLinecap="round" strokeLinejoin="round"/>
-          </svg>
-          Back
-        </button>
-        <div style={{ flex:1, display:"flex", flexDirection:"column",
-          justifyContent:"center", padding:"0 28px 40px" }}>
-          <div style={{ marginBottom:32 }}>
-            <div style={{ fontSize:26, fontWeight:400, color:STEEP.ink,
-              fontFamily:STEEP.serif, letterSpacing:"-0.025em", marginBottom:8 }}>
-              Continue with email
-            </div>
-            <div style={{ fontSize:14, color:STEEP.graphite, letterSpacing:"-0.009em" }}>
-              Already have an account? We'll sign you in. New here? We'll create one with this email.
-            </div>
-          </div>
-          <div style={{ display:"flex", flexDirection:"column", gap:10, marginBottom:20 }}>
-            <input placeholder="Email address" value={email} type="email"
-              autoComplete="username email" autoCapitalize="none" autoCorrect="off" inputMode="email"
-              spellCheck={false} enterKeyHint="next"
-              onChange={e => setEmail(e.target.value)}
-              style={{ background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
-                borderRadius:16, padding:"15px 16px",
-                color:STEEP.ink, fontSize: 16, outline:"none",
-                letterSpacing:"-0.009em" }} />
-            <div style={{ position:"relative" }}>
-            <input placeholder="Password (at least 6 characters)" type={showPass ? "text" : "password"} value={pass}
-              aria-label="Password"
-              autoComplete="current-password" autoCapitalize="none" autoCorrect="off"
-              spellCheck={false} enterKeyHint="go"
-              onChange={e => setPass(e.target.value)}
-              style={{ background:STEEP.fog, border:`1px solid ${STEEP.dove}`,
-                borderRadius:16, padding:"15px 76px 15px 16px", width:"100%", boxSizing:"border-box",
-                color:STEEP.ink, fontSize: 16, outline:"none",
-                letterSpacing:"-0.009em" }} />
-            <button type="button" data-testid="toggle-password" onClick={() => setShowPass(v => !v)}
-              aria-label={showPass ? "Hide password" : "Show password"}
-              style={{ position:"absolute", right:6, top:"50%", transform:"translateY(-50%)", minHeight:44, minWidth:60,
-                background:"none", border:"none", color:STEEP.ink, fontSize:14, fontWeight:600, cursor:"pointer",
-                fontFamily:STEEP.sans }}>
-              {showPass ? "Hide" : "Show"}
-            </button>
-            </div>
+      <div ref={stillRef} data-testid="auth-email" style={{ height: "100%", display: "flex", flexDirection: "column", background: QS.bg, fontFamily: QS.sans,
+        overflow: "hidden", position: "relative", overscrollBehavior: "none" }}>
+        <style>{".pb-auth-in::placeholder { color: rgba(11,36,20,0.38); opacity: 1; font-size: 17px; }"}</style>
+        <div style={{ flex: "none", padding: "calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 8px 0" }}>
+          <button type="button" aria-label="Back" data-testid="auth-back" onClick={() => { setAuthErr(null); onExitEmail?.(); }}
+            style={{ width: 44, height: 44, border: "none", background: "none", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: QS.ink }}>
+            <svg width="11" height="19" viewBox="0 0 11 19" fill="none" aria-hidden="true"><path d="M9.5 1.5 2 9.5l7.5 8" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          </button>
+        </div>
+        <div style={{ flex: "none", padding: "6px 20px 0" }}>
+          <h1 style={{ margin: 0, fontSize: 30, lineHeight: 1.2, fontWeight: 700, letterSpacing: "-0.02em", color: QS.ink }}>Continue with email</h1>
+          <p style={{ margin: "6px 0 0", fontSize: 16, lineHeight: 1.4, color: QS.sub }}>Have an account? We'll sign you in. New here? We'll create one.</p>
+          <form onSubmit={e => { e.preventDefault(); void submitEmail(); }} noValidate
+            style={{ marginTop: 20, background: QS.card, borderRadius: 16, boxShadow: "inset 0 0 0 1px " + QS.line, overflow: "hidden" }}>
+            <label style={row}>
+              <span style={lab}>Email</span>
+              <input className="pb-auth-in" data-testid="auth-email-input" placeholder="coach@school.org" value={email} type="email" name="email"
+                autoComplete="username email" autoCapitalize="none" autoCorrect="off" inputMode="email" spellCheck={false} enterKeyHint="next"
+                onChange={e => { typingHaptic(); setEmail(e.target.value); }} style={field} />
+            </label>
+            <div aria-hidden="true" style={{ height: 0.5, marginLeft: 16, background: QS.line }} />
+            <label style={row}>
+              <span style={lab}>Password</span>
+              <input className="pb-auth-in" data-testid="auth-password-input" placeholder="6+ characters" type={showPass ? "text" : "password"} value={pass} name="password"
+                aria-label="Password" autoComplete="current-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="go"
+                onChange={e => { typingHaptic(); setPass(e.target.value); }} style={field} />
+              <button type="button" data-testid="toggle-password" onClick={() => setShowPass(v => !v)} aria-label={showPass ? "Hide password" : "Show password"}
+                style={{ flex: "none", minHeight: 44, minWidth: 52, marginRight: -8, background: "none", border: "none", color: QS.field, fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: QS.sans }}>
+                {showPass ? "Hide" : "Show"}
+              </button>
+            </label>
+            <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
+          </form>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <button type="button" data-testid="forgot-password" onClick={() => { void sendPasswordReset(); }}
-              style={{ alignSelf:"flex-end", minHeight:44, background:"none", border:"none", padding:"0 4px",
-                color:STEEP.ink, fontSize:14, fontWeight:500, cursor:"pointer", textDecoration:"underline",
-                textUnderlineOffset:3, fontFamily:STEEP.sans }}>
+              style={{ minHeight: 44, background: "none", border: "none", padding: "0 4px", color: QS.ink, fontSize: 15, fontWeight: 500, cursor: "pointer", fontFamily: QS.sans }}>
               Forgot password?
             </button>
           </div>
-          {authErr && (
-            <div role="alert" style={{ fontSize:13, color:"#c0392b", lineHeight:1.4,
-              marginBottom:14, letterSpacing:"-0.009em" }}>
-              {authErr}
-            </div>
-          )}
-          {info && (
-            <div role="status" data-testid="auth-info" style={{ fontSize:13, color:STEEP.field, lineHeight:1.4,
-              marginBottom:14, letterSpacing:"-0.009em" }}>
-              {info}
-            </div>
-          )}
-          <GlowButton accent
-            label={loading ? "…" : "Continue"}
-            disabled={loading}
-            onPress={submitEmail} />
+          {authErr && <div role="alert" style={{ fontSize: 14, color: "#B3261E", lineHeight: 1.4, marginBottom: 10 }}>{authErr}</div>}
+          {info && <div role="status" data-testid="auth-info" style={{ fontSize: 14, color: QS.field, lineHeight: 1.4, marginBottom: 10 }}>{info}</div>}
+          <QsPrimary label={loading ? "One moment…" : "Continue"} disabled={loading} testId="auth-continue" onPress={() => { void submitEmail(); }} />
         </div>
       </div>
     );

@@ -97,3 +97,20 @@ extension's compose / tag / saved / duplicate / offline / free-limit / signed-ou
 unsupported states, and the tag → folder flow. URL shares were tested from Safari with
 instagram.com / tiktok.com links (the same public.url attachment the IG/TikTok apps send).
 Instagram itself can't be installed on the simulator.
+
+## PLA-42 (Dec 17, 2026): pin guide + social share visual
+`Playbook/PlaySaveShareSetup.swift`: everything from `// MARK: - Prompt` down was rewritten.
+- Copy says "social media" instead of "Instagram and TikTok".
+- Intro: header, a PinGuideView animated loop (swipe the row, More, Edit, + PlaySave), a step
+  list, "Take me there", and "I already did it" (which opens the social step).
+- Guiding: while the iOS share sheet covers the bottom ~55%, a compact, top-anchored guide
+  ("Step N of 4") sits in the top ~42%. It is driven by TimelineView and synced to when guiding
+  started. It no longer plays ShareSetupWalkthrough.mp4, so it is not a mini phone stuck on the
+  splash screen.
+- Confirm ("Yes, it's pinned") then social: SocialShareDemoView shows a play on social media,
+  the share sheet, PlaySave first in the pinned row and glowing, "Saved to PlaySave", "Got it".
+- Accessibility ids kept: shareSetup.takeMeThere, shareSetup.yesPinned; new: shareSetup.gotIt.
+- PlaybookUITests/PlaySaveShareSetupQA.swift test5 now screenshots the guide steps and the social step.
+- iOS 16.6-safe (TimelineView, overlay(alignment:)); no phaseAnimator / UnevenRoundedRectangle.
+- Not compiled here (no Swift toolchain on the build box). Build it in Xcode before TestFlight.
+- shell.patch was not regenerated; apply PlaySaveShareSetup.swift directly.
