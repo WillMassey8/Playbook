@@ -26,6 +26,9 @@
  *   { type: "shareSetup", action: "open" | "pinned" | "state", firstName? }  (1.0.2+, cap "shareSetup")
  *     Share-bar setup: "open" shows the native "Pin PlaySave" prompt; native replies with
  *     window.__pbShareSetup + CustomEvent "pb-share-setup" { pinned, firstShare, shareCount }.
+ *   { type: "metaEvent", event: "CompletedRegistration" | "InitiatedCheckout", plan?, value?, currency?, method? }  (build 21+, cap "metaEvents")
+ *     Forwards conversion events to native Facebook iOS SDK (FBSDKCoreKit). Subscribe is logged
+ *     natively in StoreManager on verified StoreKit 2 purchase.
  *   { type: "freeLimit", blocked, used, limit }  (build 12+, cap "freeLimit")
  *     Free limit state (5 saves or shares) for the Share Extension: when blocked it
  *     shows "open PlaySave to upgrade" and still queues the clip for later.
@@ -98,6 +101,14 @@ export const NativeBridge = {
   purchase(plan: string) {
     rememberPurchasePlan(plan);
     trackPurchaseStarted(plan);
+    const value = plan === "weekly" ? 4.99 : plan === "annual" ? 49.99 : undefined;
+    if (value !== undefined) {
+      this.metaEvent("InitiatedCheckout", {
+        plan: plan as "weekly" | "annual",
+        value,
+        currency: "USD",
+      });
+    }
     this.post({ type: "purchase", plan });
   },
   restore() {
@@ -146,6 +157,18 @@ export const NativeBridge = {
   /** Open an http(s) URL in the system browser (WKWebView-safe). */
   openURL(url: string) {
     this.post({ type: "openURL", url });
+  },
+  /**
+   * Build 21+ (cap "metaEvents"): forward conversion events to the native
+   * Facebook iOS SDK (FBSDKCoreKit). Guarded by shellCan("metaEvents") so
+   * older shells safely ignore it without extra bridge traffic.
+   */
+  metaEvent(
+    event: "CompletedRegistration" | "InitiatedCheckout",
+    params?: { plan?: "weekly" | "annual"; value?: number; currency?: string; method?: string }
+  ) {
+    if (!this.available || !shellCan("metaEvents")) return;
+    this.post({ type: "metaEvent", event, ...(params ?? {}) });
   },
 };
 

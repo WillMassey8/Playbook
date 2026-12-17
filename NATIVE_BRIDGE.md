@@ -166,3 +166,10 @@ The in-repo host (`ios/WebViewShell/PlaybookWebViewController.swift`) exposes
 `handleIncomingURL(_:)`. Shipping-app copy-paste steps live in
 `ios/ShippedShell/INTEGRATION.md` (on the splash / Keychain branch) and in
 `ios/WebViewShell/INTEGRATION.md`.
+
+
+### Meta App Events (`metaEvent`, cap `"metaEvents"`, build 21+)
+
+- `{ type: "metaEvent", event: "CompletedRegistration", method?: "purchased" | "free" }` — sent once when onboarding completes; native logs `AppEvents.Name.completedRegistration` via `FBSDKCoreKit` and triggers ATT authorization politely if `notDetermined`.
+- `{ type: "metaEvent", event: "InitiatedCheckout", plan: "weekly" | "annual", value: 4.99 | 49.99, currency: "USD" }` — sent when tapping a paid plan CTA (never for Free or Restore); native logs `AppEvents.Name.initiatedCheckout`.
+- `Subscribe` (`AppEvents.Name.subscribe`, `$4.99` or `$49.99` USD) is logged natively in `StoreManager` on verified StoreKit 2 purchase confirmation (not on restore).

@@ -1,0 +1,5 @@
+// Copy to MetaConfig.xcconfig (gitignored!) and fill in real Meta App values.
+// NEVER commit real FACEBOOK_CLIENT_TOKEN to a public repository.
+// NEVER upload a TestFlight build while placeholder values are set.
+FACEBOOK_APP_ID = 000000000000000
+FACEBOOK_CLIENT_TOKEN = PLACEHOLDER_CLIENT_TOKEN

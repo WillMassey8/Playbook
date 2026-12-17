@@ -8292,10 +8292,15 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
     };
   }, [email]);
 
+  const metaCompletedRef = useRef(false);
   const finish = (how: "purchased" | "free") => {
     setCoachName(s.name); void pushCoachNameToAccount();
     track("onboarding_completed", { plan: how, role: s.role, level: s.level, side: s.side, sources: s.sources.join(","),
       habit: s.habit, goals: s.goals.join(","), named: !!s.name.trim(), labeled_demo: !!s.labelCat || !!s.label.trim() });
+    if (!metaCompletedRef.current) {
+      metaCompletedRef.current = true;
+      NativeBridge.metaEvent("CompletedRegistration", { method: how });
+    }
     clearQs();
     markTourPending(); // PLA-32: first-run tour on the feed for a coach who just onboarded
     onFinish({ id: "playbook" });
