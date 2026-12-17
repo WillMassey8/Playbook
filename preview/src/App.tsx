@@ -32,6 +32,8 @@ import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, p
 import { AuthLanding } from "./AuthLanding";
 import { friendlyEmailAuthError, INITIAL_AUTH_LINK } from "./lib/emailAuth";
 import { cleanClipTitle } from "./lib/clipTitle";
+import { rankFeed, newSeed, type RankMeta, type FeedKind } from "./lib/feedRank";
+import { clipKey, getSeen, markSeen, syncSeenFromAccount } from "./lib/feedSeen";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 
 /** Hosted on the same Vercel origin the WebView loads — required for App Store Connect. */
@@ -786,7 +788,10 @@ type FeedPlay = typeof FEED[number] & {
   thumbnailUrl?: string;
   videoStoragePath?: string;
   embedUrl?: string;
+  feedMeta?: FeedMetaInfo;
 };
+/** PLA-37: what the feed ranker knows about a shared-feed clip. */
+type FeedMetaInfo = { kind: "share" | "auto"; account: string | null; saves: number; likes: number };
 
 /** Local sample files for seeded X clips when CDN is blocked (dev/demo). */
 const PREVIEW_LOCAL_STREAM: Record<string, string> = {
@@ -1218,7 +1223,9 @@ let gestureUnlockInstalled = false;
 function unlockVideos() {
   for (const v of gestureVideos) {
     if (v.dataset.pbWant === "1") {
-      if (v.paused) v.play().catch(() => {});
+      // A gesture is also what lets Safari start sound: unmute the clip on screen.
+      if (feedSoundOn && v.muted && v.playbackRate === 1) { v.muted = false; soundNeedsGesture = false; emitSound(); }
+      if (v.paused) v.play().catch(() => { if (!v.muted) { v.muted = true; v.play().catch(() => {}); } });
     } else if (v.dataset.pbUnlocked !== "1") {
       v.dataset.pbUnlocked = "1";
       const p = v.play();
@@ -1231,9 +1238,62 @@ function installGestureUnlock() {
   if (gestureUnlockInstalled || typeof document === "undefined") return;
   gestureUnlockInstalled = true;
   (window as unknown as { __pbKick?: () => void }).__pbKick = unlockVideos;
-  const unlock = () => { if (autoplayBlockedSeen) unlockVideos(); };
+  const unlock = () => {
+    if (autoplayBlockedSeen) { unlockVideos(); return; }
+    if (soundNeedsGesture && feedSoundOn) { soundNeedsGesture = false; applyFeedSound(); emitSound(); }
+  };
   document.addEventListener("touchend", unlock, { capture: true, passive: true });
   document.addEventListener("click", unlock, { capture: true });
+}
+
+// ─── Feed sound (PLA-37) ─────────────────────────────────────────────────────
+// TikTok / Reels behaviour: the clip on screen plays WITH sound, every other
+// (preloaded) clip stays muted. The coach's choice is remembered across swipes and
+// launches. The iOS shell sets mediaTypesRequiringUserActionForPlayback = [], so
+// unmuted autoplay is allowed there. A browser that refuses sound without a tap
+// falls back to muted autoplay (never a "Tap to play") and the next touch anywhere
+// turns the sound on.
+const FEED_SOUND_KEY = "pb.feedSound.v1";
+let feedSoundOn = (() => { try { return localStorage.getItem(FEED_SOUND_KEY) !== "0"; } catch { return true; } })();
+let soundNeedsGesture = false;
+const FEED_SOUND_EVENT = "pb-feed-sound";
+function emitSound() { window.dispatchEvent(new Event(FEED_SOUND_EVENT)); }
+/** Unmute only the clip that should be playing (and only at 1x); mute the rest. */
+function applyFeedSound() {
+  for (const v of gestureVideos) {
+    const want = v.dataset.pbWant === "1" && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1;
+    if (v.muted === want) v.muted = !want;
+    if (v.dataset.pbWant === "1" && v.paused && v.dataset.pbPaused !== "1") {
+      v.play().catch(() => { if (!v.muted) { v.muted = true; soundNeedsGesture = true; emitSound(); v.play().catch(() => {}); } });
+    }
+  }
+}
+/** Runs inside the tap, so Safari accepts the unmute. */
+function setFeedSound(on: boolean) {
+  feedSoundOn = on;
+  soundNeedsGesture = false;
+  try { localStorage.setItem(FEED_SOUND_KEY, on ? "1" : "0"); } catch { /* private mode */ }
+  applyFeedSound();
+  emitSound();
+}
+/** Is the coach hearing sound right now (preference on and not waiting for a tap)? */
+function useFeedSound(): boolean {
+  const [on, setOn] = useState(feedSoundOn && !soundNeedsGesture);
+  useEffect(() => {
+    const f = () => setOn(feedSoundOn && !soundNeedsGesture);
+    window.addEventListener(FEED_SOUND_EVENT, f);
+    f();
+    return () => window.removeEventListener(FEED_SOUND_EVENT, f);
+  }, []);
+  return on;
+}
+/** true / false once the browser can tell whether the file has an audio track. */
+function detectAudioTrack(v: HTMLVideoElement): boolean | null {
+  const x = v as HTMLVideoElement & { audioTracks?: { length: number }; mozHasAudio?: boolean; webkitAudioDecodedByteCount?: number };
+  if (x.audioTracks && typeof x.audioTracks.length === "number") return x.audioTracks.length > 0;
+  if (typeof x.mozHasAudio === "boolean") return x.mozHasAudio;
+  if (typeof x.webkitAudioDecodedByteCount === "number" && v.currentTime > 1) return x.webkitAudioDecodedByteCount > 0;
+  return null;
 }
 
 /** One-shot, self-contained: play() muted so WebKit starts (and keeps) loading, then
@@ -1282,7 +1342,9 @@ function primeVideo(v: HTMLVideoElement) {
 }
 
 /** Coach-owned uploads and temporary X streams — never stored social files. */
-function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, failAfterMs = 6000, rate = 1 }: {
+function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, onAudio, failAfterMs = 6000, rate = 1 }: {
+  /** Whether the file has an audio track (null = this browser can't tell). */
+  onAudio?: (hasAudio: boolean | null) => void;
   src: string; isActive: boolean; paused: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   warm?: boolean;
@@ -1303,6 +1365,8 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
   const playingRef = useRef(onPlaying);
   const blockedCb = useRef(onBlocked);
   const stalledCb = useRef(onStalled);
+  const audioCb = useRef(onAudio);
+  audioCb.current = onAudio;
   failedRef.current = onFailed;
   playingRef.current = onPlaying;
   blockedCb.current = onBlocked;
@@ -1371,24 +1435,41 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
     const v = videoRef.current;
     if (!v) return;
     installGestureUnlock();
+    const shouldPlay = isActive && !paused;
     // React doesn't reliably emit the `muted` attribute; iOS requires it for autoplay.
-    v.muted = true; v.defaultMuted = true; v.loop = v.playbackRate === 1; v.playsInline = true;
+    // The attribute (defaultMuted) stays so every preloaded neighbour starts silent;
+    // only the clip on screen is unmuted, and only when the coach has sound on (PLA-37).
+    v.defaultMuted = true; v.loop = v.playbackRate === 1; v.playsInline = true;
+    v.muted = !(shouldPlay && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1);
     v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
     v.setAttribute("webkit-playsinline", "");
     // Set before src. video.twimg.com 403s when the Referer is this app.
     v.setAttribute("referrerpolicy", "no-referrer");
-    const shouldPlay = isActive && !paused;
     v.dataset.pbWant = shouldPlay ? "1" : "0";
     gestureVideos.add(v);
+    const blockedPlay = () => { noteAutoplayBlocked(); markBlocked(true); };
     const kick = () => {
       if (!shouldPlay || !v.paused) return;
       const p = v.play();
       p?.catch?.((e: unknown) => {
-        if ((e as { name?: string })?.name === "NotAllowedError") {
-          noteAutoplayBlocked();
-          markBlocked(true);
+        if ((e as { name?: string })?.name !== "NotAllowedError") return;
+        if (!v.muted) {
+          // Sound needs a tap in this browser: keep autoplaying muted, unmute on the next touch.
+          v.muted = true;
+          if (!soundNeedsGesture) { soundNeedsGesture = true; emitSound(); }
+          v.play()?.catch?.((e2: unknown) => { if ((e2 as { name?: string })?.name === "NotAllowedError") blockedPlay(); });
+          return;
         }
+        blockedPlay();
       });
+    };
+    let audioKnown = false;
+    const checkAudio = () => {
+      if (audioKnown) return;
+      const has = detectAudioTrack(v);
+      if (has === null) return;
+      audioKnown = true;
+      audioCb.current?.(has);
     };
     const onEnded = () => { if (shouldPlay) { v.currentTime = 0; kick(); } };
     // iOS can pause inline video on its own (backgrounding, interruptions).
@@ -1415,6 +1496,12 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
       if (!isActive || stallTimer) return;
       stallTimer = window.setTimeout(() => { stallTimer = 0; stalledCb.current?.(true); }, 1000);
     };
+    v.addEventListener("loadedmetadata", checkAudio);
+    v.addEventListener("loadeddata", checkAudio);
+    v.addEventListener("playing", checkAudio);
+    v.addEventListener("timeupdate", checkAudio);
+    if (v.readyState >= 1) checkAudio();
+    const audioTimer = window.setTimeout(checkAudio, 1200);
     v.addEventListener("waiting", onWaiting);
     v.addEventListener("playing", clearStall);
     v.addEventListener("timeupdate", clearStall);
@@ -1439,6 +1526,11 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
     return () => {
       if (retry) window.clearInterval(retry);
       if (stallTimer) window.clearTimeout(stallTimer);
+      window.clearTimeout(audioTimer);
+      v.removeEventListener("loadedmetadata", checkAudio);
+      v.removeEventListener("loadeddata", checkAudio);
+      v.removeEventListener("playing", checkAudio);
+      v.removeEventListener("timeupdate", checkAudio);
       v.removeEventListener("waiting", onWaiting);
       v.removeEventListener("playing", clearStall);
       v.removeEventListener("timeupdate", clearStall);
@@ -1484,6 +1576,8 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
     try { v.preservesPitch = false; } catch { /* older WebKit */ }
     if (r === 1) { v.loop = true; return; }
     v.loop = false;
+    // Held 2x / 0.5x is silent so the speed change stays smooth; sound returns on release.
+    v.muted = true;
     let raf = 0;
     let last = v.currentTime;
     const tick = () => {
@@ -1504,6 +1598,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
       cancelAnimationFrame(raf);
       v.loop = true;
       v.playbackRate = 1;
+      applyFeedSound();
     };
   }, [rate, isActive, src, videoRef]);
 
@@ -2052,6 +2147,24 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
 }
 
 // ─── Single full-screen feed card ─────────────────────────────────────────────
+/** Speaker icon for the feed sound button (iOS-style speaker, waves or a slash). */
+function IconSound({ on }: { on: boolean }) {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z" fill="rgba(255,255,255,0.92)"
+        stroke="rgba(255,255,255,0.92)" strokeWidth="1.2" strokeLinejoin="round"/>
+      {on ? (
+        <>
+          <path d="M15.5 9a4.2 4.2 0 0 1 0 6" stroke="rgba(255,255,255,0.92)" strokeWidth="1.8" strokeLinecap="round"/>
+          <path d="M18.2 6.5a7.8 7.8 0 0 1 0 11" stroke="rgba(255,255,255,0.92)" strokeWidth="1.8" strokeLinecap="round"/>
+        </>
+      ) : (
+        <path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke="rgba(255,255,255,0.92)" strokeWidth="1.8" strokeLinecap="round"/>
+      )}
+    </svg>
+  );
+}
+
 const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank = 1 }:
   { play:typeof FEED[0]; isActive:boolean; warm?:boolean;
     /** Distance from the clip on screen (-1 = previous, 1 = next, 2, 3…). */
@@ -2103,6 +2216,25 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const tapTimer    = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const togglePause = () => setPaused(p => !p);
+
+  // ── Sound (PLA-37) ──
+  const soundOn = useFeedSound();
+  const [hasAudio, setHasAudio] = useState<boolean | null>(null);
+  const [noSoundTip, setNoSoundTip] = useState(false);
+  const soundAtPress = useRef(soundOn);
+  useEffect(() => { setHasAudio(null); setNoSoundTip(false); }, [play.id]);
+  useEffect(() => {
+    if (!noSoundTip) return;
+    const t = window.setTimeout(() => setNoSoundTip(false), 1600);
+    return () => window.clearTimeout(t);
+  }, [noSoundTip]);
+  // ── Seen (PLA-37): 1.5 s on screen counts as watched, so the next open leads with new plays.
+  useEffect(() => {
+    if (!isActive) return;
+    const start = Date.now();
+    const t = window.setTimeout(() => markSeen(clipKey(play.sourceUrl), Date.now() - start), 1500);
+    return () => window.clearTimeout(t);
+  }, [isActive, play.sourceUrl]);
 
   // Track "open" signal for personalization when card becomes active for 1+ seconds
   useEffect(() => {
@@ -2258,6 +2390,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           onPlaying={() => setVideoReady(true)}
           onBlocked={setTapToPlay}
           onStalled={setStalled}
+          onAudio={setHasAudio}
           onFailed={handleVideoFailed}
         />
       )}
@@ -2315,9 +2448,48 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         </div>
       )}
 
+      {noSoundTip && isActive && (
+        <div data-testid="feed-no-sound-tip" style={{ position:"absolute", left:0, right:0, top:"42%", zIndex:6,
+          display:"flex", justifyContent:"center", pointerEvents:"none", animation:"pbOpacityIn .2s ease-out" }}>
+          <div style={{ padding:"10px 16px", borderRadius:999, background:"rgba(0,0,0,0.7)",
+            backdropFilter:"blur(12px)", color:"#F3F8F1", fontSize:15, fontWeight:600 }}>
+            This clip has no sound
+          </div>
+        </div>
+      )}
+
       {/* Right-side action stack */}
       <div style={{ position:"absolute", right:14, bottom:210, display:"flex",
         flexDirection:"column", alignItems:"center", gap:22, zIndex:4, ...chromeStyle }}>
+
+        {/* Sound (PLA-37): on by default like TikTok / Reels; remembered across clips. */}
+        {autoplaySrc && (
+          <button type="button" data-testid="feed-sound" data-haptic="none"
+            aria-label={hasAudio === false ? "This clip has no sound" : soundOn ? "Mute" : "Turn sound on"}
+            aria-pressed={soundOn && hasAudio !== false}
+            onPointerDown={() => { soundAtPress.current = soundOn; }}
+            onClick={e => {
+              e.stopPropagation();
+              if (hasAudio === false) { haptic("selection"); setNoSoundTip(true); return; }
+              haptic("light");
+              setFeedSound(!soundAtPress.current);
+              soundAtPress.current = !soundAtPress.current;
+            }}
+            style={{ background:"none", border:"none", cursor:"pointer",
+              display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
+            <div style={{ width:48, height:48, borderRadius:"50%",
+              background:"rgba(0,0,0,0.35)", backdropFilter:"blur(12px)",
+              border:"1px solid rgba(255,255,255,0.12)",
+              display:"flex", alignItems:"center", justifyContent:"center",
+              opacity: hasAudio === false ? 0.55 : 1 }}>
+              <IconSound on={soundOn && hasAudio !== false} />
+            </div>
+            <span data-testid="feed-sound-label" style={{ fontSize:13, fontWeight:600, color:"rgba(255,255,255,0.85)",
+              letterSpacing:"-0.01em", textShadow:"0 1px 4px rgba(0,0,0,0.6)" }}>
+              {hasAudio === false ? "No sound" : soundOn ? "Sound" : "Muted"}
+            </span>
+          </button>
+        )}
 
         {/* Like */}
         <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play), play.sourceUrl); }}
@@ -2469,8 +2641,48 @@ function prefetchClipAssets(p: FeedPlay) {
   void resolveTwitterPoster(p.sourceUrl).then(preloadImage);
 }
 
+/** PLA-37: one feed session per app launch. Switching tabs keeps your place;
+ *  a cold open, a pull-to-refresh, a Feed-tab tap, or coming back after a while
+ *  starts a new session (new seed, unseen plays first). */
+const feedSession = { seed: newSeed(), ids: [] as string[], idx: 0, leftAt: 0 };
+const FEED_STALE_MS = 20 * 60e3;
+const FEED_FRESH_OWN_MS = 30 * 60e3;
+function feedAccount(p: FeedPlay): string | null {
+  if (p.feedMeta?.account) return p.feedMeta.account.toLowerCase();
+  const x = p.sourceUrl.match(/(?:x|twitter)\.com\/(\w+)\/status/i);
+  if (x && x[1].toLowerCase() !== "i") return x[1].toLowerCase();
+  const t = p.sourceUrl.match(/tiktok\.com\/@([^/?#]+)/i);
+  if (t) return "tt:" + t[1].toLowerCase();
+  return null;
+}
+function feedRankMeta(p: FeedPlay, now: number): RankMeta {
+  const created = p.addedAt instanceof Date ? p.addedAt.getTime() : (Date.parse(String(p.addedAt)) || 0);
+  const global = p.id.startsWith("global-");
+  let kind: FeedKind = global ? (p.feedMeta?.kind === "auto" ? "auto" : "share")
+    : SAMPLE_IDS.has(p.id) ? "starter" : "share";
+  if (!global && kind === "share" && now - created < FEED_FRESH_OWN_MS) kind = "fresh";
+  return {
+    key: clipKey(p.sourceUrl) || p.id,
+    account: feedAccount(p),
+    category: p.categoryId ?? "",
+    kind,
+    createdAt: created,
+    saves: p.feedMeta?.saves ?? 0,
+    likes: p.feedMeta?.likes ?? 0,
+  };
+}
+
 function FeedScreen() {
-  const [activeIdx, setActiveIdx] = useState(0);
+  // Decided once per mount: resume the session, or start a fresh one.
+  const [restore] = useState(() => {
+    const ok = feedSession.ids.length > 0 && feedSession.leftAt > 0 && Date.now() - feedSession.leftAt < FEED_STALE_MS;
+    if (!ok) {
+      if (feedSession.leftAt) feedSession.seed = newSeed();
+      feedSession.ids = []; feedSession.idx = 0;
+    }
+    return ok;
+  });
+  const [activeIdx, setActiveIdx] = useState(restore ? feedSession.idx : 0);
   const [refreshing, setRefreshing] = useState(false);
   const [pullY, setPullY] = useState(0);        // 0–1 pull progress
   const scrollRef  = useRef<HTMLDivElement>(null);
@@ -2479,34 +2691,77 @@ function FeedScreen() {
   const pullRef    = useRef(0);
   const hiddenIds  = useRef(new Set<string>());
 
-  const { rerankFeed } = useAffinity();
+  const { topCategories } = useAffinity();
   const { plays: libraryPlays, feed } = usePlays();
   useEffect(() => { probeAutoplay(); }, []);
-  // Shared feed = my clips + every coach's shared clips + demo clips.
-  const plays = feed ?? libraryPlays;
-  // Personalized order, but always surface freshly-imported clips first so a
-  // just-added link is immediately visible at the top of the feed.
-  const buildOrder = () => {
-    let ranked: FeedPlay[] = [];
+  // Shared feed = my clips + every coach's shared clips + auto-pulled X plays + starters.
+  const plays = (feed ?? libraryPlays) as unknown as FeedPlay[];
+  const playsRef = useRef(plays);
+  playsRef.current = plays;
+  const topCatsRef = useRef(topCategories);
+  topCatsRef.current = topCategories;
+  /** Rank the whole pool for this session (see lib/feedRank.ts). */
+  const rankAll = (seed: number, exclude?: Set<string>): FeedPlay[] => {
+    const now = Date.now();
+    let boost: (c: string) => number = () => 0;
     try {
-      ranked = rerankFeed(plays as unknown as FeedPlay[]);
-    } catch {
-      ranked = (plays ?? []) as unknown as FeedPlay[];
-    }
-    const visible = ranked.filter(p => p?.id && !hiddenIds.current.has(p.id));
-    const mine = visible.filter(p => p.id.startsWith("user-"));
-    const rest = visible.filter(p => !p.id.startsWith("user-"));
-    return [...mine, ...rest];
+      const top = topCatsRef.current();
+      const max = Math.max(0, ...top.map(t => t.score));
+      if (max > 0) { const m = new Map(top.map(t => [t.catId, t.score / max])); boost = c => m.get(c) ?? 0; }
+    } catch { /* no affinity yet */ }
+    const src = (playsRef.current ?? []).filter(p => p?.id && !hiddenIds.current.has(p.id) && !exclude?.has(p.id));
+    try { return rankFeed(src, p => feedRankMeta(p, now), getSeen(), { seed, now, categoryBoost: boost }); }
+    catch { return src; }
   };
-  const [feedOrder, setFeedOrder] = useState<FeedPlay[]>(buildOrder);
-  useEffect(() => {
-    setFeedOrder(buildOrder());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plays]);
+  const buildInitial = (): FeedPlay[] => {
+    if (!restore) return rankAll(feedSession.seed);
+    const byId = new Map((playsRef.current ?? []).map(p => [p.id, p]));
+    const kept = feedSession.ids.map(id => byId.get(id)).filter((p): p is FeedPlay => Boolean(p));
+    const keptIds = new Set(kept.map(p => p.id));
+    return [...kept, ...rankAll(feedSession.seed, keptIds)];
+  };
+  const [feedOrder, setFeedOrder] = useState<FeedPlay[]>(buildInitial);
+  const orderRef = useRef(feedOrder);
+  orderRef.current = feedOrder;
   // Drop the card on screen (and anything not yet reached) when playback
   // fails, so a black or dead embed never stays in the reel.
-  const activeIdxRef = useRef(0);
+  const activeIdxRef = useRef(activeIdx);
   useEffect(() => { activeIdxRef.current = activeIdx; }, [activeIdx]);
+  /** New data (pool loaded, seen history synced, a save): never move the clip on
+   *  screen or the ones already buffered; re-rank everything after them. */
+  const rerankRest = () => {
+    const cur = orderRef.current;
+    const idx = activeIdxRef.current;
+    const hadPool = cur.some(p => p.id.startsWith("global-"));
+    if (cur.length === 0 || (idx === 0 && !hadPool)) { setFeedOrder(rankAll(feedSession.seed)); return; }
+    const byId = new Map((playsRef.current ?? []).map(p => [p.id, p]));
+    const keep = cur.slice(0, idx + FEED_WARM_AHEAD + 1).map(p => byId.get(p.id) ?? p);
+    setFeedOrder([...keep, ...rankAll(feedSession.seed, new Set(keep.map(p => p.id)))]);
+  };
+  const rerankRef = useRef(rerankRest);
+  rerankRef.current = rerankRest;
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) { firstRun.current = false; return; }
+    rerankRef.current();
+  }, [plays]);
+  // Seen history from the coach's account (other phone, reinstall).
+  useEffect(() => {
+    let live = true;
+    void syncSeenFromAccount().then(ok => { if (ok && live) rerankRef.current(); });
+    return () => { live = false; };
+  }, []);
+  // Remember the session so a tab switch comes back to the same clip.
+  useEffect(() => { feedSession.ids = feedOrder.map(p => p.id); feedSession.idx = activeIdx; }, [feedOrder, activeIdx]);
+  useEffect(() => () => { feedSession.leftAt = Date.now(); }, []);
+  // Endless reel: near the end, append another pass (least recently seen first).
+  useEffect(() => {
+    if (feedOrder.length < 6 || activeIdx < feedOrder.length - 5) return;
+    const recent = new Set(feedOrder.slice(-Math.min(20, Math.floor(feedOrder.length / 2))).map(p => p.id));
+    const more = rankAll(newSeed(), recent);
+    if (more.length) setFeedOrder(o => [...o, ...more]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeIdx, feedOrder.length]);
   // Look ahead: stream address + poster for the next few clips (and the previous one).
   useEffect(() => {
     for (let d = -FEED_WARM_BEHIND; d <= FEED_PREFETCH_AHEAD; d++) {
@@ -2522,15 +2777,21 @@ function FeedScreen() {
     if (!el || activeIdxRef.current !== 0) return;
     el.scrollTop = 0;
   }, [firstId]);
+  // Coming back from Playbook / Profile: land on the clip you left.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && restore && feedSession.idx > 0 && el.clientHeight) el.scrollTop = feedSession.idx * el.clientHeight;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     const onDead = (e: Event) => {
       const id = (e as CustomEvent<string>).detail;
       if (!id) return;
       hiddenIds.current.add(id);
       setFeedOrder(order => {
-        const i = order.findIndex(p => p.id === id);
-        if (i < 0 || i < activeIdxRef.current) return order;
-        return order.filter(p => p.id !== id);
+        const i = order.findIndex((p, j) => j >= activeIdxRef.current && p.id === id);
+        if (i < 0) return order;
+        return order.filter((p, j) => j < activeIdxRef.current || p.id !== id);
       });
     };
     window.addEventListener("pb-feed-unavailable", onDead);
@@ -2548,20 +2809,52 @@ function FeedScreen() {
 
   const THRESHOLD = 64; // px to trigger refresh
 
-  const beginRefresh = () => {
+  /** Pull-to-refresh and Feed-tab tap (TikTok / Reels): new session, unseen plays first. */
+  const refreshFeed = (source: "pull" | "tab") => {
     setPullY(0);
     pullRef.current = 0;
+    haptic(source === "pull" ? "medium" : "light");
     setRefreshing(true);
+    feedSession.seed = newSeed();
     window.dispatchEvent(new Event("pb-feed-refresh"));
-    try { setFeedOrder(buildOrder()); } catch { /* ranking must not trap the spinner */ }
+    void syncSeenFromAccount();
+    try {
+      const next = rankAll(feedSession.seed);
+      activeIdxRef.current = 0;
+      setActiveIdx(0);
+      setFeedOrder(next);
+    } catch { /* ranking must not trap the spinner */ }
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: 0, behavior: source === "tab" && el.scrollTop > 0 ? "smooth" : "auto" });
   };
+  const refreshRef = useRef(refreshFeed);
+  refreshRef.current = refreshFeed;
+  useEffect(() => {
+    const onReselect = () => refreshRef.current("tab");
+    window.addEventListener("pb-feed-reselect", onReselect);
+    // Back in the app after a long break: start fresh, like Reels.
+    let hiddenAt = 0;
+    const onVis = () => {
+      if (document.visibilityState === "hidden") { hiddenAt = Date.now(); return; }
+      if (hiddenAt && Date.now() - hiddenAt > FEED_STALE_MS) refreshRef.current("tab");
+      hiddenAt = 0;
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("pb-feed-reselect", onReselect);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
 
-  // The header spinner always ends, even if the gesture handler throws
-  // or a refetch never settles.
+  // The header spinner ends when the new batch has loaded (or after 2.5 s regardless).
   useEffect(() => {
     if (!refreshing) return;
-    const t = window.setTimeout(() => setRefreshing(false), 1600);
-    return () => window.clearTimeout(t);
+    const started = Date.now();
+    let t2 = 0;
+    const done = () => { t2 = window.setTimeout(() => setRefreshing(false), Math.max(0, 600 - (Date.now() - started))); };
+    window.addEventListener("pb-feed-loaded", done);
+    const t = window.setTimeout(() => setRefreshing(false), 2500);
+    return () => { window.clearTimeout(t); window.clearTimeout(t2); window.removeEventListener("pb-feed-loaded", done); };
   }, [refreshing]);
 
   // ── Scroll tracking for active card ──────────────────────────────────────
@@ -2605,6 +2898,7 @@ function FeedScreen() {
     if (dy <= 0) return;
     // Rubber-band: slow down pull the further you go
     const amount = Math.min(dy / THRESHOLD, 1);
+    if (amount >= 1 && pullRef.current < 1) haptic("selection"); // armed: release to refresh
     pullRef.current = amount;
     setPullY(amount);
   }
@@ -2614,7 +2908,7 @@ function FeedScreen() {
     pulling.current = false;
     const pulled = pullRef.current;
     pullRef.current = 0;
-    if (pulled >= 1) beginRefresh();
+    if (pulled >= 1) refreshFeed("pull");
     else setPullY(0);
   }
 
@@ -2717,8 +3011,8 @@ function FeedScreen() {
               Share it to PlaySave, pick a category, and it shows up here to install with your team.
             </div>
           </div>
-        ) : feedOrder.map((play, i) => (
-          <div key={play.id} style={{ height:"100%", scrollSnapAlign:"start",
+        ) : feedOrder.slice(0, Math.max(activeIdx + 15, 25)).map((play, i, arr) => (
+          <div key={play.id + "#" + arr.slice(0, i).filter(q => q.id === play.id).length} style={{ height:"100%", scrollSnapAlign:"start",
             scrollSnapStop:"always", flexShrink:0 }}>
             <FeedCard play={play} isActive={activeIdx === i}
               warm={i >= activeIdx - FEED_WARM_BEHIND && i <= activeIdx + FEED_WARM_AHEAD && i !== activeIdx}
@@ -8826,7 +9120,7 @@ export default function App() {
   // ── Shared feed: clips every coach has saved (feed_plays RPC) ──────────────
   const [globalFeed, setGlobalFeed] = useState<UserPlayItem[]>([]);
   const loadFeed = async () => {
-    const rows = await fetchGlobalFeed(150);
+    const rows = await fetchGlobalFeed(1000);
     const idByName = new Map(CATEGORIES.map(c => [c.name.toLowerCase(), c.id]));
     setGlobalFeed(rows.filter(r => r.source_url).map(r => ({
       id: `global-${r.id}`,
@@ -8842,7 +9136,14 @@ export default function App() {
       addedAt: new Date(r.created_at),
       gradient: ["#1a2440", "#0d0d0f"],
       ...(r.thumbnail_url ? { thumbnailUrl: r.thumbnail_url } : {}),
+      feedMeta: {
+        kind: r.source_kind === "x_auto" ? "auto" : "share",
+        account: r.account_handle ?? null,
+        saves: r.saves ?? 0,
+        likes: r.likes ?? 0,
+      } satisfies FeedMetaInfo,
     } as UserPlayItem)));
+    window.dispatchEvent(new Event("pb-feed-loaded"));
   };
   useEffect(() => {
     if (!authed && !skipAuth) return; // ?skip=1 (dev-only QA bypass) loads it too
@@ -9407,7 +9708,10 @@ export default function App() {
                   </ScreenStack>
                   <PasswordResetSheet />
                   {tabId && !activeIntake && (
-                    <TabBar active={tabId} onTab={id => { if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
+                    <TabBar active={tabId} onTab={id => {
+                      // Feed tab while already on Feed: back to the top with a fresh batch (TikTok / Reels).
+                      if (id === "feed" && tabId === "feed" && screen.id === "feed") { window.dispatchEvent(new Event("pb-feed-reselect")); return; }
+                      if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
                   )}
                   <FirstRunTour
                     active={screen.id === "feed" && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}

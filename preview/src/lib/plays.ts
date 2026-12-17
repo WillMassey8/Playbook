@@ -116,13 +116,20 @@ export type FeedPlayRow = {
   created_at: string;
   /** "share" = a coach saved it; "x_auto" = pulled from an approved X account (PLA-36). */
   source_kind?: "share" | "x_auto" | null;
+  /** PLA-37 feed_pool extras: X account (auto clips), coach saves and likes. */
+  account_handle?: string | null;
+  saves?: number | null;
+  likes?: number | null;
 };
 
 /** Shared feed: every coach's saved clips (de-duped, no user ids). */
 export async function fetchGlobalFeed(limit = 100): Promise<FeedPlayRow[]> {
   const { data: sessionData } = await supabase.auth.getSession();
   if (!sessionData.session) return [];
-  const { data, error } = await supabase.rpc("feed_plays", { max_rows: limit });
+  // PLA-37: the whole candidate pool (the app ranks it per coach); older servers fall back.
+  const pool = await supabase.rpc("feed_pool", { max_rows: limit });
+  if (!pool.error && Array.isArray(pool.data)) return pool.data as FeedPlayRow[];
+  const { data, error } = await supabase.rpc("feed_plays", { max_rows: Math.min(limit, 200) });
   if (error || !data) return [];
   return data as FeedPlayRow[];
 }
