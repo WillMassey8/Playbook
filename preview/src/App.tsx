@@ -26,7 +26,10 @@ import WelcomeAboard from "./firstrun/WelcomeAboard";
 import FirstRunTour from "./firstrun/FirstRunTour";
 import { markTourPending, tourPending } from "./firstrun/flags";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
-import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, recordFreeShare, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
+import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
+// PLA-38: recordFreeShare also signals a completed share to the review prompt.
+import { recordFreeShare } from "./lib/reviewPrompt";
+import ReviewPrompt from "./ReviewPrompt";
 import { signalWebReady, installSplashRelease } from "./lib/splash";
 import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
 import { AuthLanding } from "./AuthLanding";
@@ -9729,6 +9732,8 @@ export default function App() {
           }
         </div>
         <WelcomeAboard onContinue={() => { if (authed) setScreen({ id: "feed" }); }} />
+      {/* PLA-38: day-1 "Enjoying PlaySave?" after a save or share. */}
+      <ReviewPrompt authed={authed} />
       </PhoneFrame>
       {activeIntake && !showUpgrade && !(showLimit && !effectivePro) && (
         <FilePlaySheet
