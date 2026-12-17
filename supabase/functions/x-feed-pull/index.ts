@@ -19,7 +19,7 @@
  * Auth: header x-cron-secret must match vault secret x_feed_cron_secret.
  */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
-import { categorize, isFootballPlayClip } from "./classify.ts";
+import { categorize, isFootballPlayClip, nonPlayReason } from "./classify.ts";
 
 type Post = {
   id: string;
@@ -30,6 +30,10 @@ type Post = {
   is_reply: boolean;
   is_retweet: boolean;
   is_quote_without_media?: boolean;
+  // PLA-37: added by the box enrichment step (public syndication metadata + poster-frame colors).
+  duration_ms?: number | null;
+  thumb?: { green: number; white: number; turf: number; top3: number; ar: number } | null;
+  enriched?: boolean;
 };
 
 type Account = { handle: string; x_user_id: string | null; approved: boolean; last_seen_id: string | null };
@@ -218,6 +222,11 @@ Deno.serve(async (req) => {
     if (p.is_quote_without_media) { skip("quote_no_media"); continue; }
     if (Date.parse(p.created_at) < Date.parse(sinceIso)) { skip("too_old"); continue; }
     if (!isFootballPlayClip(p.text)) { skip("not_football_play"); continue; }
+    // PLA-37 (Will, Dec 14): only real play clips. Ingested posts must carry media metadata; without it we
+    // cannot check duration / poster frame, so drop (strict: when unsure, drop).
+    if (mode === "ingest" && p.enriched !== true) { skip("no_media_metadata"); continue; }
+    const np = nonPlayReason(p.text, { duration_ms: p.duration_ms ?? null, thumb: p.thumb ?? null, handle: p.handle });
+    if (np) { skip("non_play_" + np); continue; }
     const cat = categorize(p.text);
     candidates.push({ ...p, handle: acc.handle, category: cat?.name ?? null, source_url: "https://x.com/" + acc.handle + "/status/" + p.id });
   }

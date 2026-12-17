@@ -92,3 +92,48 @@ export function categorize(text: string): Category | null {
   if (RUN_RE.test(t) && !/\b(defense|defensive|dc|run fit|fits)\b/i.test(t)) return { name: "Run Plays", parent: null };
   return null;
 }
+
+// ── PLA-36 Dec 16: keep ONLY real football play clips ──
+// Will (Dec 16, 9:50 PM CT): "there's still a lot of non-play videos in the feed — podcasts, people talking on a
+// podcast, and random football content". Real play = game/practice film of a play (all-22, end zone, broadcast replay),
+// a coach breaking down actual play film, or a drawn-up play diagram paired with the play.
+// Non-play = podcasts, talking heads, interviews, press conferences, studio/film-room shows, clinic talks and
+// presentations, drills, technique lessons, promos, player hype, motivational clips. Strict: when unsure, drop.
+const NONPLAY_TEXT: Array<[string, RegExp]> = [
+  ["podcast_show", /\b(podcasts?|pods?|episodes?|ep\.? ?\d+|interview(s|ed|ing)?|pressers?|press conference|media availability|live stream|livestream|streaming|watch live|(x |twitter )?spaces (with|tonight|tomorrow|recording)|hosted spaces|webinar|q&a|panel|studio|debates?|reaction videos?|reacts to|film room (with|show)|talk show|radio show|sit[- ]down interview|joins (us|the|me)|joined (us|the|me)|guest)\b/i],
+  ["clinic_talk", /(?<!putting on a )(?<!put on a )\b(head |assistant |position |offensive |defensive )?(coach|coordinator)\b[^.]{0,30}\b(on|explains?|shares?|breaks down how|talks?|discusses)\b|\b\w+ \| (ol|dl|db|lb|qb|rb|wr|te|st|ol coach|db coach|head coach|offensive coordinator|defensive coordinator)\b|\b(clinics?|lecture|presentations? (from|by|on)|whiteboard wednesday|oc school|school #\d|academy \||tomorrow night|tonight|thank you to everyone|joined us|shares (how|why|a|his|her|an|the)|explains|reflects|discuss(ed|es|ing)?|talking (offensive|defensive|football)|talks about|guide to|mastering|o-?line coaches|coaches, what if|\(database\)|film studio)\b/i],
+  ["drill", /(?<!minute )(?<!scramble )\b(drills?|indy|individual period|motion period|gauntlet|guantlet|bosu|sled|half[- ]?line|practice (structure|plan|expectations|circuit)|turnover circuit|automatic drill|circuit)\b/i],
+  ["technique_lesson", /\b(how to|keys? for|\d+ keys|stance & start|stance &amp; start|tips|common .* mistake|technique tuesday|teaching the details|progression \||master the|#1 rule|rule to|shows off|get to his toes|attack leverage|active hands)\b|🔑|‼️|✅/i],
+  ["promo", /\b(in case you missed|dropping (tonight|tomorrow|at|this|a|part)|i'?m dropping|join us|sign up|register|(?<!of )course|membership|training package|command trainer|link in bio|available in|mega drive|use code|early bird|tickets|subscribe|new episode|full video|youtube|teach tape|free download\w*|preview drops|ever wonder)\b|🧪|👻/i],
+  ["question_hook", /\bhow (are|do|should|does|can) (you|a|coaches)\b|\bwhy linebackers\b|\bsecret to\b|\bwho is the best\b|\bdid they get it right\b/i],
+  ["recruiting_hype", /\b(recruit(ing|s)?|(scholarship |nil )?offers? (from|to)|received an offer|highlight tape|mixtape|committed|commitment|transfer portal|draft stock|injury update|injury report|who'?s next|clear leader|difference maker)\b/i],
+  ["motivation", /\b(no place for nice guys|define success|asst coach|assistant coach(es)?|block out the noise|never too early)\b/i],
+  ["talk_promo", /\b(academy|symposium|featured (tony|in|by)|i share|explain how|breaks down how|webinar|read it here|link in reply|presented by|sponsored)\b/i],
+  ["system_explainer", /\b(adjustable tags|capped vs\.? uncapped|academy \||what❓|why❓)\b|❓/i],
+];
+
+export type MediaInfo = { duration_ms?: number | null; thumb?: ThumbFeatures | null; handle?: string | null };
+export type ThumbFeatures = { green: number; white: number; turf: number; top3: number; ar: number };
+
+// Accounts whose poster frames are play diagrams / tracking graphics (white or dark background), verified in the Dec 16 audit.
+const DIAGRAM_ACCOUNTS = new Set(["the_ballmanac", "patward71", "playdesignerpro", "pavel_vab", "lonestarclinic1"]);
+
+/** Returns a reason string when the clip is NOT a real play clip, else null. */
+export function nonPlayReason(text: string, media: MediaInfo = {}): string | null {
+  const t = normalizeText(text);
+  const tt = t.replace(/\bclinic (example|on how)\b/gi, "example").replace(/\blast night\b/gi, " ").replace(/\bshowing how to\b/gi, "showing how").replace(/\b(greatest|great) show on turf\b/gi, " ");
+  for (const [name, re] of NONPLAY_TEXT) if (re.test(tt)) return name;
+  const dur = media.duration_ms;
+  // No duration = we could not confirm it is a video clip of a play (deleted / unavailable post): drop.
+  if (typeof dur !== "number" || !(dur > 0)) return "no_duration";
+  if (dur < 3000) return "too_short";
+  // Long videos are podcasts, shows, clinic talks or cut-up reels: drop (strict).
+  if (dur > 150_000) return "too_long";
+  const f = media.thumb;
+  const handle = (media.handle ?? "").toLowerCase();
+  if (f) {
+    // Portrait poster frame with little turf = talking head / promo card / show graphic.
+    if (f.ar < 0.95 && f.turf < 0.25 && f.white < 0.35) return "thumb_not_field";
+  }
+  return null;
+}
