@@ -1,6 +1,7 @@
-// PLA-42 follow-up: closing the onboarding paywall with X (free plan) must start the first-run tour,
+// PLA-42 follow-up + PLA-43: the onboarding paywall shows Yearly + Weekly only. Tapping X opens the
+// free-plan confirmation sheet; "Continue with Free" must start the first-run tour,
 // even when this device already finished/skipped a tour before (playbook.tourDone.v1 = 1).
-//   PB_WEB_URL=https://playbook-pink.vercel.app/ SHOTS_DIR=/workspace/playsave-status/pla42/live node qa/paywall-x-tour.mjs
+//   PB_WEB_URL=https://playbook-pink.vercel.app/ SHOTS_DIR=/workspace/playsave-status/pla43/live node qa/paywall-x-tour.mjs
 import { webkit, devices } from "playwright";
 import fs from "fs";
 const BASE = process.env.PB_WEB_URL ?? "http://127.0.0.1:5343/";
@@ -78,6 +79,8 @@ async function speedDrill(page) {
 await test("free plan: onboarding paywall X -> interactive tour starts on Feed right away (device had finished a tour before)", async () => {
   const s = await onboarding("paywall", { priorTourDone: true });
   await s.page.getByTestId("qs-paywall-close").click();
+  await s.page.getByTestId("qs-free-sheet").waitFor({ timeout: 4000 });
+  await s.page.getByTestId("qs-free-sheet-continue").click();
   await s.page.waitForTimeout(1500);
   const w = await where(s.page);
   expect(!w.playbookTab, "X dropped the coach on the Playbook tab: " + JSON.stringify(w));
@@ -125,6 +128,8 @@ await test("free plan: onboarding paywall X -> interactive tour starts on Feed r
 await test("free plan: onboarding paywall X on a fresh device -> tour starts", async () => {
   const s = await onboarding("paywall");
   await s.page.getByTestId("qs-paywall-close").click();
+  await s.page.getByTestId("qs-free-sheet").waitFor({ timeout: 4000 });
+  await s.page.getByTestId("qs-free-sheet-continue").click();
   await s.page.getByTestId("tour-swipe").waitFor({ timeout: 8000 });
   const w = await where(s.page);
   expect(w.feedTab && !w.welcome, "not on feed tour: " + JSON.stringify(w));
@@ -164,43 +169,78 @@ await test("promo code redeemed (signed in + Pro) -> Continue skips the paywall 
   await s.ctx.close();
 });
 
-await test("paywall layout: Yearly pre-selected, Free visible and not selected, no scroll, dark status-bar text, no $0.96/trial", async () => {
+await test("paywall layout: only Yearly (pre-selected) + Weekly, no Free row, no scroll, dark status-bar text, no $0.96/trial/steal", async () => {
   const s = await onboarding("paywall");
   const st = await s.page.evaluate(() => ({
     plan: document.querySelector('[data-testid="qs-paywall"]').dataset.plan,
     checked: [...document.querySelectorAll('[data-testid="qs-plans"] [role="radio"]')].map(e => [e.dataset.plan, e.getAttribute("aria-checked")]),
     scrollers: [...document.querySelectorAll('[data-testid="qs-paywall"] *')].filter(e => e.scrollHeight > e.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)).length,
+    docScroll: document.documentElement.scrollHeight > window.innerHeight + 1,
     statusBar: window.__posts.filter(p => p.type === "statusBar").map(p => p.style),
     text: document.querySelector('[data-testid="qs-paywall"]').innerText,
+    freeSheet: !!document.querySelector('[data-testid="qs-free-sheet"]'),
   }));
-  expect(st.plan === "annual" && st.checked.find(c => c[0] === "annual")?.[1] === "true", "Yearly not pre-selected: " + JSON.stringify(st.checked));
-  expect(st.checked.find(c => c[0] === "free")?.[1] === "false" && st.checked.find(c => c[0] === "weekly")?.[1] === "false", "Free/Weekly pre-selected: " + JSON.stringify(st.checked));
-  expect(/\$49\.99/.test(st.text) && /Save 81%/.test(st.text) && /\$4\.99/.test(st.text) && /\$0\b/.test(st.text) && /5 saves or shares/.test(st.text), "plan copy: " + st.text);
-  expect(!/\$0\.96|monthly|per month|trial|steal/i.test(st.text), "forbidden copy");
+  expect(st.checked.length === 2 && st.checked.map(c => c[0]).join(",") === "annual,weekly", "plan rows are not exactly Yearly + Weekly: " + JSON.stringify(st.checked));
+  expect(st.plan === "annual" && st.checked[0][1] === "true" && st.checked[1][1] === "false", "Yearly not pre-selected: " + JSON.stringify(st.checked));
+  expect(await s.page.getByTestId("qs-plan-free").count() === 0 && !st.freeSheet, "Free row/sheet visible on the main paywall");
+  expect(/\$49\.99/.test(st.text) && /Save 81%/.test(st.text) && /per year/.test(st.text) && /\$4\.99/.test(st.text) && /per week/.test(st.text), "plan copy: " + st.text);
+  expect(!/\$0\b|free plan|Continue with Free/i.test(st.text), "free plan shown on main paywall: " + st.text);
+  expect(!/\$0\.96|monthly|per month|\/wk|trial|steal/i.test(st.text), "forbidden copy");
   expect(/Renews until you cancel/.test(st.text) && /Terms/.test(st.text) && /Privacy/.test(st.text) && /Restore/.test(st.text), "disclosure/legal missing");
-  expect(st.scrollers === 0, "paywall scrolls vertically");
+  expect((await s.page.getByTestId("qs-subscribe").innerText()).trim() === "Continue", "CTA is not Continue");
+  expect(st.scrollers === 0 && !st.docScroll, "paywall scrolls vertically");
   expect(st.statusBar.length && st.statusBar[st.statusBar.length - 1] === "dark", "status bar not dark text on chalk paywall: " + JSON.stringify(st.statusBar));
-  await shot(s.page, "paywall-sleek-yearly-default", 300);
-  await s.page.getByTestId("qs-plan-free").click(); await s.page.waitForTimeout(300);
-  expect((await s.page.getByTestId("qs-subscribe").innerText()).trim() === "Continue with Free", "CTA did not become Continue with Free");
-  await shot(s.page, "paywall-sleek-free-selected", 300);
+  await shot(s.page, "01-paywall-two-plans", 300);
   await s.page.getByTestId("qs-plan-weekly").click(); await s.page.waitForTimeout(200);
   expect(/\$4\.99 per week\. Billed weekly\./.test(await s.page.getByTestId("qs-paywall-disclosure").innerText()), "weekly disclosure");
   await s.ctx.close();
 });
 
-await test("free plan: select Free -> Continue with Free -> interactive tour on Feed (device had finished a tour before), no purchase/restore posted", async () => {
+await test("X opens the free-plan sheet (does not exit); See Pro plans returns to the paywall with Yearly selected", async () => {
   const s = await onboarding("paywall", { priorTourDone: true });
-  await s.page.getByTestId("qs-plan-free").click(); await s.page.waitForTimeout(200);
-  await s.page.getByTestId("qs-subscribe").click();
+  await s.page.getByTestId("qs-paywall-close").click();
+  await s.page.getByTestId("qs-free-sheet").waitFor({ timeout: 4000 });
+  await s.page.waitForTimeout(600);
+  const t = await s.page.getByTestId("qs-free-sheet").innerText();
+  expect(/free plan/i.test(t) && /5 saves or shares/.test(t), "sheet does not say free plan + 5 saves or shares: " + t);
+  expect(/Coach Heh/.test(t), "sheet does not address Coach: " + t);
+  expect(!/weekly plan|\$0\.96|trial|steal/i.test(t), "forbidden copy on sheet: " + t);
+  expect((await s.page.getByTestId("qs-free-sheet-pro").innerText()).trim() === "See Pro plans", "primary CTA label");
+  expect((await s.page.getByTestId("qs-free-sheet-continue").innerText()).trim() === "Continue with Free", "secondary CTA label");
+  const w0 = await where(s.page);
+  expect(!w0.tour && await s.page.getByTestId("qs-paywall").count() === 1, "X exited the paywall instead of opening the sheet: " + JSON.stringify(w0));
+  const box = await s.page.getByTestId("qs-free-sheet").boundingBox();
+  expect(box.y > 0 && Math.abs(box.y + box.height - VH) < 2, "sheet not anchored to bottom: " + JSON.stringify(box));
+  await shot(s.page, "02-paywall-x-free-popup", 300);
+  await s.page.getByTestId("qs-free-sheet-pro").click(); await s.page.waitForTimeout(500);
+  expect(await s.page.getByTestId("qs-free-sheet").count() === 0, "See Pro plans did not close the sheet");
+  const st = await s.page.evaluate(() => ({ onPaywall: !!document.querySelector('[data-testid="qs-paywall"]'), plan: document.querySelector('[data-testid="qs-paywall"]')?.dataset.plan }));
+  expect(st.onPaywall && st.plan === "annual", "not back on paywall with Yearly: " + JSON.stringify(st));
+  // backdrop tap also returns to the paywall
+  await s.page.getByTestId("qs-paywall-close").click();
+  await s.page.getByTestId("qs-free-sheet").waitFor({ timeout: 4000 });
+  await s.page.waitForTimeout(500);
+  await s.page.mouse.click(VW / 2, 120); await s.page.waitForTimeout(500);
+  expect(await s.page.getByTestId("qs-free-sheet").count() === 0 && await s.page.getByTestId("qs-paywall").count() === 1, "backdrop tap did not return to paywall");
+  expect(s.errors.length === 0, "page errors: " + s.errors.join(" | "));
+  await s.ctx.close();
+});
+
+await test("free plan: X -> Continue with Free -> interactive tour on Feed (device had finished a tour before), no purchase/restore posted", async () => {
+  const s = await onboarding("paywall", { priorTourDone: true });
+  await s.page.getByTestId("qs-paywall-close").click();
+  await s.page.getByTestId("qs-free-sheet").waitFor({ timeout: 4000 });
+  await s.page.waitForTimeout(450);
+  await s.page.getByTestId("qs-free-sheet-continue").click();
   await s.page.waitForTimeout(1500);
   const w = await where(s.page);
-  expect(!w.playbookTab && w.tour && w.swipe && w.feedTab, "Free CTA did not start the tour on Feed: " + JSON.stringify(w));
+  expect(!w.playbookTab && w.tour && w.swipe && w.feedTab, "Continue with Free did not start the tour on Feed: " + JSON.stringify(w));
   expect(!w.welcome, "Pro pop-up shown for Free");
+  expect(await s.page.getByTestId("qs-free-sheet").count() === 0, "sheet still open");
   const posts = await s.page.evaluate(() => window.__posts.map(p => p.type));
-  expect(!posts.includes("purchase") && !posts.includes("restore"), "Free CTA posted purchase/restore: " + posts.join(","));
+  expect(!posts.includes("purchase") && !posts.includes("restore"), "Continue with Free posted purchase/restore: " + posts.join(","));
   expect(!(await s.page.evaluate(() => localStorage.getItem("playbook.isPro") === "1")), "Free set Pro");
-  await shot(s.page, "paywall-free-cta-to-tour-start", 200);
+  await shot(s.page, "03-paywall-free-to-tour", 200);
   await s.ctx.close();
 });
 

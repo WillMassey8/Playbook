@@ -7133,6 +7133,7 @@ const QS_CSS = `
 :root { --qs-snappy: ${QS.ease}; --qs-bouncy: cubic-bezier(0.34, 1.56, 0.64, 1); }
 @supports (transition-timing-function: linear(0, 1)) { :root { --qs-snappy: ${QS_SNAPPY}; --qs-bouncy: ${QS_BOUNCY}; } }
 @keyframes qsFade { from { opacity: 0 } to { opacity: 1 } }
+@keyframes qsSheetUp { from { transform: translateY(100%) } to { transform: none } }
 @keyframes qsRise { from { transform: translateY(18px); opacity: 0 } to { transform: none; opacity: 1 } }
 @keyframes qsPop { 0% { transform: scale(.6); opacity: 0 } 100% { transform: scale(1); opacity: 1 } }
 @keyframes qsBump { 0% { transform: scale(1) } 40% { transform: scale(1.045) } 100% { transform: scale(1) } }
@@ -7949,8 +7950,8 @@ function QsPlanCard({ id, name, price, per, badge, selected, onSelect }: {
 }
 
 function QsPlanRow({ id, name, price, detail, badge, selected, onSelect }: {
-  id: "annual" | "weekly" | "free"; name: string; price: string; detail: string; badge?: string;
-  selected: boolean; onSelect: (p: "annual" | "weekly" | "free") => void;
+  id: "annual" | "weekly"; name: string; price: string; detail: string; badge?: string;
+  selected: boolean; onSelect: (p: "annual" | "weekly") => void;
 }) {
   return (
     <button type="button" className="qs-press" role="radio" aria-checked={selected} data-plan={id} data-testid={"qs-plan-" + id}
@@ -7978,10 +7979,13 @@ function QsPlanRow({ id, name, price, detail, badge, selected, onSelect }: {
 }
 
 function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => void; coach: string }) {
-  const [plan, setPlanState] = useState<"annual" | "weekly" | "free">("annual");
+  const [plan, setPlanState] = useState<"annual" | "weekly">("annual");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const setPlan = (p: "annual" | "weekly" | "free") => {
+  // PLA-43: the top X no longer leaves straight away. It opens a free-plan confirmation
+  // sheet (Superwall/RevenueCat "exit drawer" container + Duolingo quit-confirm button order).
+  const [freeAsk, setFreeAsk] = useState(false);
+  const setPlan = (p: "annual" | "weekly") => {
     if (p !== plan) { haptic("selection"); trackPlanSelected(p, "onboarding"); }
     setPlanState(p);
   };
@@ -8005,8 +8009,6 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
   }, []);
   const buy = () => {
     if (busy) return;
-    // Free is an explicit choice: same exit as the X (free plan), never a purchase or restore.
-    if (plan === "free") { haptic("medium"); track("onboarding_free_selected", {}); onDone("free"); return; }
     if (!NativeBridge.available) { setNote("Subscribe from the PlaySave iPhone app."); return; }
     setBusy(true);
     if (deviceSubscribed) { haptic("light"); NativeBridge.restore(); return; }
@@ -8019,11 +8021,11 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
     { t: "Anytime", d: "Cancel in your App Store settings.", icon: qi(<><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.3 2.3 4.7-5"/></>) },
   ];
   const link: React.CSSProperties = { minHeight: 44, padding: "0 6px", background: "none", border: "none", color: QS.sub, fontSize: 13, fontFamily: QS.sans, cursor: "pointer" };
-  const cta = busy ? "Opening App Store…" : plan === "free" ? "Continue with Free" : deviceSubscribed ? "Restore my subscription" : "Continue";
+  const cta = busy ? "Opening App Store…" : deviceSubscribed ? "Restore my subscription" : "Continue";
   return (
-    <div data-testid="qs-paywall" data-plan={plan} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+    <div data-testid="qs-paywall" data-plan={plan} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: "relative" }}>
       <div style={{ padding: "calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 18px 0" }}>
-        <button type="button" aria-label="Close" data-testid="qs-paywall-close" className="qs-press" onClick={() => { haptic("selection"); onDone("free"); }}
+        <button type="button" aria-label="Close" data-testid="qs-paywall-close" className="qs-press" onClick={() => { haptic("selection"); track("onboarding_paywall_close_tapped", {}); setFreeAsk(true); }}
           style={{ width: 36, height: 36, borderRadius: 18, border: "none", background: QS.chip, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: QS.ink, position: "relative" }}>
           <span aria-hidden="true" style={{ position: "absolute", inset: -4 }} />
           <svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M2 2l10 10M12 2 2 12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
@@ -8051,12 +8053,11 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
         <div role="radiogroup" aria-label="Choose a plan" className="qs-in" data-testid="qs-plans" style={{ display: "flex", flexDirection: "column", gap: 8, animationDelay: "140ms" }}>
           <QsPlanRow id="annual" name="Yearly" price={yearly} detail="per year" badge="Save 81%" selected={plan === "annual"} onSelect={setPlan} />
           <QsPlanRow id="weekly" name="Weekly" price={weekly} detail="per week" selected={plan === "weekly"} onSelect={setPlan} />
-          <QsPlanRow id="free" name="Free" price="$0" detail={FREE_ACTION_LIMIT + " saves or shares"} selected={plan === "free"} onSelect={setPlan} />
         </div>
         <div style={{ flex: 0.6, minHeight: 12 }} />
       </div>
       <div style={{ padding: "0 20px calc(2px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }}>
-        {deviceSubscribed && plan !== "free" && (
+        {deviceSubscribed && (
           <div data-testid="qs-already-subscribed" style={{ marginBottom: 8, textAlign: "center", fontSize: 13, lineHeight: 1.35, color: QS.sub }}>
             Your Apple ID already has PlaySave Pro. Restore it to this account.
           </div>
@@ -8064,14 +8065,86 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
         <QsPrimary label={cta} onPress={buy} disabled={busy} testId="qs-subscribe" />
         {note && <div style={{ marginTop: 6, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note}</div>}
         <div data-testid="qs-paywall-disclosure" style={{ marginTop: 8, minHeight: 17, fontSize: 12, lineHeight: 1.4, color: QS.sub, textAlign: "center" }}>
-          {plan === "free" ? "Free plan: " + FREE_ACTION_LIMIT + " saves or shares. Upgrade anytime."
-            : (plan === "annual" ? yearly + " per year. Billed yearly." : weekly + " per week. Billed weekly.") + " Renews until you cancel in the App Store."}
+          {(plan === "annual" ? yearly + " per year. Billed yearly." : weekly + " per week. Billed weekly.") + " Renews until you cancel in the App Store."}
         </div>
         <div style={{ display: "flex", justifyContent: "center", alignItems: "center" }}>
           <button type="button" style={link} onClick={() => openExternal(LEGAL_URLS.terms)}>Terms</button><span aria-hidden="true" style={{ color: QS.faint }}>·</span>
           <button type="button" style={link} onClick={() => openExternal(LEGAL_URLS.privacy)}>Privacy</button><span aria-hidden="true" style={{ color: QS.faint }}>·</span>
           <button type="button" style={link} data-testid="qs-restore" onClick={() => NativeBridge.restore()}>Restore</button>
         </div>
+      </div>
+      {freeAsk && (
+        <QsFreePlanSheet
+          coach={coach}
+          onKeepPro={() => { track("onboarding_free_sheet_kept_pro", {}); setFreeAsk(false); setPlanState("annual"); }}
+          onContinueFree={() => { track("onboarding_free_selected", { from: "paywall_x" }); setFreeAsk(false); onDone("free"); }}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * PLA-43 — free-plan confirmation shown when the coach taps X on the onboarding paywall.
+ * Container: the "exit drawer" pattern (Superwall Exit Offers / RevenueCat Exit Offers):
+ * the X opens a bottom sheet over the dimmed paywall instead of closing it. Content is an
+ * honest free-plan confirmation, NOT a discount exit offer (discount exit offers have drawn
+ * App Review rejections under Guideline 5.6; Bend's "$40 OFF FOREVER" follow-up is the kind
+ * we avoid). Free vs Pro limits in words come from Hevy Pro's "Need to compare?" Free / Pro
+ * table. Button order follows Duolingo's quit confirmation: the keep action ("See Pro plans")
+ * is the prominent pill, the leave action ("Continue with Free") is the quiet text button.
+ */
+function QsFreePlanSheet({ coach, onKeepPro, onContinueFree }: { coach: string; onKeepPro: () => void; onContinueFree: () => void }) {
+  const rows: { label: string; free: string; pro: string }[] = [
+    { label: "Saves and shares", free: FREE_ACTION_LIMIT + " total", pro: "Unlimited" },
+    { label: "Feed and play folders", free: "Free", pro: "Free" },
+  ];
+  const cell: React.CSSProperties = { fontSize: 14, fontWeight: 600, textAlign: "center", lineHeight: 1.25 };
+  return (
+    <div data-testid="qs-free-sheet-backdrop" role="presentation"
+      onClick={() => { haptic("selection"); onKeepPro(); }}
+      style={{ position: "absolute", inset: 0, zIndex: 40, background: "rgba(11,36,20,0.38)", display: "flex", alignItems: "flex-end",
+        animation: "qsFade .22s ease both" }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="qs-free-sheet-title" data-testid="qs-free-sheet"
+        onClick={e => e.stopPropagation()}
+        style={{ width: "100%", background: QS.bg, borderRadius: "24px 24px 0 0", boxShadow: "0 -12px 40px rgba(11,36,20,0.18)",
+          padding: "10px 20px calc(14px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))", boxSizing: "border-box",
+          fontFamily: QS.sans, color: QS.ink, animation: "qsSheetUp .38s " + QS.ease + " both" }}>
+        <div aria-hidden="true" style={{ width: 36, height: 5, borderRadius: 3, background: "rgba(11,36,20,0.18)", margin: "0 auto 16px" }} />
+        <div aria-hidden="true" style={{ width: 52, height: 52, borderRadius: 26, margin: "0 auto 12px", background: QS.fieldWash,
+          display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5V21l-7-4.2L5 21z" stroke={QS.field} strokeWidth="2" strokeLinejoin="round"/></svg>
+        </div>
+        <h2 id="qs-free-sheet-title" data-testid="qs-free-sheet-title" style={{ margin: 0, textAlign: "center", fontSize: 22, lineHeight: 1.2,
+          fontWeight: 700, letterSpacing: "-0.02em" }}>{coach}, you're continuing on the free plan</h2>
+        <p data-testid="qs-free-sheet-body" style={{ margin: "8px 6px 0", textAlign: "center", fontSize: 15, lineHeight: 1.35, color: QS.sub }}>
+          The free plan gives you {FREE_ACTION_LIMIT} saves or shares. PlaySave Pro gives you unlimited saves and shares.
+        </p>
+        <div data-testid="qs-free-sheet-compare" style={{ marginTop: 16, background: "#fff", borderRadius: 16, padding: "10px 14px 6px",
+          boxShadow: "inset 0 0 0 1px " + QS.line }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 92px 84px", alignItems: "end", paddingBottom: 6, borderBottom: "1px solid " + QS.line }}>
+            <span />
+            <span style={{ ...cell, fontSize: 13, color: QS.sub }}>Free plan</span>
+            <span style={{ ...cell, fontSize: 13, color: QS.field, fontWeight: 700 }}>Pro</span>
+          </div>
+          {rows.map((r, k) => (
+            <div key={r.label} style={{ display: "grid", gridTemplateColumns: "1fr 92px 84px", alignItems: "center", minHeight: 38,
+              borderBottom: k < rows.length - 1 ? "1px solid " + QS.line : "none" }}>
+              <span style={{ fontSize: 14, color: QS.ink }}>{r.label}</span>
+              <span style={{ ...cell, color: QS.sub, fontWeight: 500 }}>{r.free}</span>
+              <span style={{ ...cell, color: QS.ink }}>{r.pro}</span>
+            </div>
+          ))}
+        </div>
+        <div style={{ marginTop: 16 }}>
+          <QsPrimary label="See Pro plans" testId="qs-free-sheet-pro" onPress={onKeepPro} />
+        </div>
+        <button type="button" className="qs-press" data-testid="qs-free-sheet-continue"
+          onClick={() => { haptic("medium"); onContinueFree(); }}
+          style={{ display: "block", width: "100%", minHeight: 48, marginTop: 4, background: "none", border: "none", cursor: "pointer",
+            fontFamily: QS.sans, fontSize: 16, fontWeight: 600, color: QS.sub }}>
+          Continue with Free
+        </button>
       </div>
     </div>
   );
