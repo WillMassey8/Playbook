@@ -45,7 +45,7 @@ async function session({ caps = ["haptic", "share", "shareSetup"], shell = true,
 const openProfile = async (page) => { await page.locator('button[aria-label="Profile"]').click(); await page.waitForTimeout(700); };
 const setState = (page, st) => page.evaluate(st => { window.__pbShareSetup = st; window.dispatchEvent(new CustomEvent("pb-share-setup", { detail: st })); }, st);
 
-await test("Get started checklist shows on 1.0.2 shells, asks native for state with Coach first name", async () => {
+await test("Get started checklist shows on 1.0.2 shells, asks native for state with the Coach display name (last name)", async () => {
   const s = await session();
   await openProfile(s.page);
   const group = s.page.getByText("Get started");
@@ -54,7 +54,7 @@ await test("Get started checklist shows on 1.0.2 shells, asks native for state w
   expect(await s.page.getByText("Set up").count() >= 1, "pin row not in Set up state");
   const posts = await s.posts();
   const st = posts.find(p => p.type === "shareSetup" && p.action === "state");
-  expect(st && st.firstName === "Will", "state request missing firstName: " + JSON.stringify(st));
+  expect(st && st.firstName === "Massey", "state request missing display name (last name of Will Massey): " + JSON.stringify(st));
   if (SHOTS) await s.page.screenshot({ path: `${SHOTS}/web-checklist-todo.png` });
   await s.ctx.close();
 });
@@ -93,7 +93,7 @@ await test("leading 'Coach' is stripped from the name", async () => {
   const s = await session({ meta: { name: "Coach Dan Casey" } });
   await openProfile(s.page);
   const st = (await s.posts()).find(p => p.type === "shareSetup" && p.action === "state");
-  expect(st && st.firstName === "Dan", "got " + JSON.stringify(st));
+  expect(st && st.firstName === "Casey", "got " + JSON.stringify(st));
   await s.ctx.close();
 });
 

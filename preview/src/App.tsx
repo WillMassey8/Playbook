@@ -31,7 +31,7 @@ import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT
 import { recordFreeShare } from "./lib/reviewPrompt";
 import ReviewPrompt from "./ReviewPrompt";
 import { signalWebReady, installSplashRelease } from "./lib/splash";
-import { cleanCoachName, coachLabel, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
+import { cleanCoachName, coachLabel, coachDisplayName, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
 import { AuthLanding } from "./AuthLanding";
 import { friendlyEmailAuthError, INITIAL_AUTH_LINK } from "./lib/emailAuth";
 import { cleanClipTitle } from "./lib/clipTitle";
@@ -5345,7 +5345,7 @@ function CoachNameGroup() {
     const before = getCoachName();
     const n = setCoachName(draft);
     setDraft(n);
-    if (n !== before) { void pushCoachNameToAccount(); toast(n ? `We'll call you Coach ${n}` : "We'll call you Coach"); }
+    if (n !== before) { void pushCoachNameToAccount(); toast(n ? `We'll call you ${coachLabel(n)}` : "We'll call you Coach"); }
   };
   return (
     <SettingsGroup label="Your name">
@@ -8814,8 +8814,8 @@ function AuthScreen({ onDone, onExitEmail }: {
       openCheck(addr, pass, false);
       return;
     }
-    // The coach's first name rides along so the confirmation email can say "Hi Coach Dan".
-    const first = getCoachName().split(/\s+/)[0] ?? "";
+    // The coach's display name (last name when they gave 2+ words) rides along so the confirmation email can say "Hi Coach Massey".
+    const first = coachDisplayName(getCoachName());
     const signUp = await supabase.auth.signUp({
       email: addr, password: pass,
       options: { emailRedirectTo: "https://playbook-pink.vercel.app", ...(first ? { data: { coach_name: getCoachName(), coach_first_name: first } } : {}) },

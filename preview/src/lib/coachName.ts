@@ -29,11 +29,36 @@ export function getCoachName(): string {
   try { return cleanCoachName(localStorage.getItem(KEY)); } catch { return ""; }
 }
 
-/** "Coach Will", or just "Coach" when there is no name. */
+/** Name suffixes that are never the surname ("Will Massey Jr." -> Massey). */
+const NAME_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv"]);
+const bare = (w: string) => w.replace(/[.,]+$/g, "").toLowerCase();
+
+/**
+ * The name PlaySave puts after "Coach" when it talks to the coach (display only;
+ * the full name they typed stays stored):
+ *   "Will Massey" / "  will   massey " / "Will J. Massey" / "Will Massey Jr." -> "Massey"
+ *   "Heh" -> "Heh", "dan" -> "Dan", "" -> "".
+ * 2+ words use the last real surname word (skipping Jr/Sr/II/III/IV). Capitalization
+ * is kept as typed, except an all-lowercase word gets its first letter capitalized.
+ */
+export function coachDisplayName(raw: string | null | undefined): string {
+  const n = cleanCoachName(raw);
+  if (!n) return "";
+  const words = n.split(/\s+/).filter(Boolean);
+  if (words.length < 2) return words[0] ?? "";
+  let i = words.length - 1;
+  while (i > 0 && NAME_SUFFIXES.has(bare(words[i]))) i--;
+  const w = words[i].replace(/,+$/g, "");
+  if (NAME_SUFFIXES.has(bare(w)) && i === 0) return words[0];
+  return w === w.toLowerCase() ? w.charAt(0).toUpperCase() + w.slice(1) : w;
+}
+
+/** "Coach Massey" (last name when 2+ words), "Coach Heh" (single name), or just "Coach" when there is no name. */
 export function coachLabel(name: string = getCoachName()): string {
-  const n = cleanCoachName(name);
+  const n = coachDisplayName(name);
   return n ? `Coach ${n}` : "Coach";
 }
+export { coachLabel as coachGreeting, coachLabel as coachName };
 
 export function setCoachName(raw: string): string {
   const n = cleanCoachName(raw);
@@ -51,7 +76,10 @@ export function setCoachName(raw: string): string {
 export function syncCoachNameToShell(): void {
   try {
     if (!NativeBridge.available || !shellCan("shareSetup")) return;
-    NativeBridge.post({ type: "coachName", name: getCoachName() });
+    // Display name only (last name for "Will Massey"): the installed native screens say
+    // "Coach {first word}" of whatever they get, so sending the display name makes them
+    // match the web without a new build. The stored full name is untouched.
+    NativeBridge.post({ type: "coachName", name: coachDisplayName(getCoachName()) });
   } catch { /* not bridged */ }
 }
 
@@ -87,17 +115,17 @@ export function useCoachName(): { name: string; label: string } {
 }
 
 /**
- * First name for the native "Coach {first name}" screens (share-bar prompt,
- * share extension). Prefers the name given in onboarding (device, then
+ * Name for the native "Coach {name}" screens (share-bar prompt, share
+ * extension): the display name (last name when 2+ words). Prefers the name given in onboarding (device, then
  * user_metadata.coach_name), then falls back to sign-in profile names.
  */
 export function coachFirstName(meta: Record<string, unknown> | undefined | null): string | null {
   const own = getCoachName() || cleanCoachName(typeof meta?.coach_name === "string" ? meta.coach_name : "");
-  if (own) return own.split(/\s+/)[0] || null;
+  if (own) return coachDisplayName(own) || null;
   if (!meta) return null;
   const pick = [meta.first_name, meta.given_name, meta.full_name, meta.name]
     .find((v): v is string => typeof v === "string" && v.trim().length > 0);
   if (!pick) return null;
-  const first = cleanCoachName(pick).split(/\s+/)[0];
+  const first = coachDisplayName(pick);
   return first ? first : null;
 }

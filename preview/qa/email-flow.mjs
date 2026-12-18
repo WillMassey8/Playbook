@@ -80,11 +80,11 @@ await test("new email: sign-up shows 'Check your email' (not a red error), passw
   await s.ctx.close();
 });
 
-await test("sign-up sends the coach's first name so the email can say 'Hi Coach Dan'", async () => {
+await test("sign-up sends the coach's display name (last name for 'Dan Smith') so the email says 'Hi Coach Smith'; full name kept in coach_name", async () => {
   const s = await page_({ password: () => err(400, "invalid_credentials", "Invalid login credentials") }, { init: () => localStorage.setItem("playbook.coachName.v1", "Dan Smith") });
   await emailForm(s.page); await submit(s.page, "new.coach@local.test");
   const d = s.bodies.signup?.data;
-  expect(d?.coach_first_name === "Dan" && d?.coach_name === "Dan Smith", "signup metadata: " + JSON.stringify(s.bodies.signup));
+  expect(d?.coach_first_name === "Smith" && d?.coach_name === "Dan Smith", "signup metadata: " + JSON.stringify(s.bodies.signup));
   await s.ctx.close();
 });
 

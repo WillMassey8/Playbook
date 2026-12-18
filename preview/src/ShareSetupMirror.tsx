@@ -7,6 +7,7 @@
  */
 import { useState } from "react";
 import { PinGuideVisual, PinStepList, SocialShareVisual, useStepLoop, PIN_STEPS, PIN_STEP_MS, PlaySaveIcon } from "./firstrun/ShareGuideArt";
+import { coachLabel } from "./lib/coachName";
 
 const C = { chalk: "#F3F8F1", ink: "#0B2414", orange: "#B84400", field: "#1A7338", sub: "#55705E" };
 const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif";
@@ -47,7 +48,7 @@ export default function ShareSetupMirror() {
   const [phase, setPhase] = useState<string>(q.get("phase") || "intro");
   const fixed = q.get("step") != null ? Math.max(0, Math.min(3, Number(q.get("step")))) : undefined;
   const step = useStepLoop(PIN_STEPS.length, PIN_STEP_MS, fixed);
-  const coach = "Coach " + (q.get("name") || "Heh");
+  const coach = coachLabel(q.get("name") || "Heh");
   const closeRow = (
     <div style={{ display: "flex", justifyContent: "flex-end", padding: "10px 16px 0" }}>
       <span aria-label="Close" style={{ width: 30, height: 30, borderRadius: 15, background: "rgba(11,36,20,0.06)", display: "flex", alignItems: "center", justifyContent: "center", color: "rgba(11,36,20,0.55)", fontSize: 14 }}>✕</span>

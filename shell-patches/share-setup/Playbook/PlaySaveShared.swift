@@ -92,13 +92,20 @@ struct ShareSetupState: Codable, Equatable {
 }
 
 enum PlaySaveCoach {
-    /// "Coach Will"; strips a leading "coach"; falls back to "Coach".
+    /// "Coach Massey" for "Will Massey" (last name when 2+ words, skipping Jr/Sr/II/III/IV); strips a leading "coach"; falls back to "Coach".
     static func title(_ raw: String?) -> String {
         var n = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if n.lowercased().hasPrefix("coach ") { n = String(n.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
         else if n.lowercased() == "coach" { n = "" }
-        let first = n.split(separator: " ").first.map(String.init) ?? ""
-        return first.isEmpty ? "Coach" : "Coach \(first.prefix(1).uppercased())\(first.dropFirst())"
+        let suffixes: Set<String> = ["jr", "sr", "ii", "iii", "iv"]
+        func bare(_ w: String) -> String { w.trimmingCharacters(in: CharacterSet(charactersIn: ".,")).lowercased() }
+        var words = n.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if words.count >= 2 {
+            while words.count > 1, let last = words.last, suffixes.contains(bare(last)) { words.removeLast() }
+        }
+        var pick = words.last ?? ""
+        while pick.hasSuffix(",") { pick = String(pick.dropLast()) }
+        return pick.isEmpty ? "Coach" : "Coach \(pick.prefix(1).uppercased())\(pick.dropFirst())"
     }
 }
 

@@ -137,7 +137,13 @@ Deno.serve(async (req) => {
       let coach = "Coach";
       try {
         const { data: u } = await admin.auth.admin.getUserById(play.user_id);
-        const n = String(u?.user?.user_metadata?.coach_name ?? "").replace(/^\s*(head\s+)?coach\b[\s.,:;-]*/i, "").trim().slice(0, 24);
+        const full = String(u?.user?.user_metadata?.coach_name ?? "").replace(/^\s*(head\s+)?coach\b[\s.,:;-]*/i, "").replace(/\s+/g, " ").trim().slice(0, 24);
+        // Same rule as the app (coachDisplayName): 2+ words -> last name, skipping Jr/Sr/II/III/IV.
+        const suffixes = new Set(["jr", "sr", "ii", "iii", "iv"]);
+        const words = full.split(" ").filter(Boolean);
+        if (words.length >= 2) { while (words.length > 1 && suffixes.has(words[words.length - 1].replace(/[.,]+$/, "").toLowerCase())) words.pop(); }
+        let n = words.length >= 2 ? words[words.length - 1].replace(/,+$/, "") : (words[0] ?? "");
+        if (n && n === n.toLowerCase()) n = n.charAt(0).toUpperCase() + n.slice(1);
         if (n) coach = `Coach ${n}`;
       } catch { /* keep the plain greeting */ }
       results.owner = await sendToUsers([play.user_id], {
