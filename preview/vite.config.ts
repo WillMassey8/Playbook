@@ -83,8 +83,25 @@ function xMediaApi(): Plugin {
   }
 }
 
+
+/** PLA-48: dev-server twin of preview/api/fb-media.js (Vercel serves it in production). */
+function facebookMediaApi(): Plugin {
+  return {
+    name: 'facebook-media-api',
+    configureServer(server) {
+      server.middlewares.use('/api/fb-media', async (req, res) => {
+        const mod = await server.ssrLoadModule('/api/fb-media.js')
+        const out: Response = await mod.default(new Request('http://localhost/api/fb-media' + (req.url ?? '')))
+        res.statusCode = out.status
+        out.headers.forEach((v, k) => res.setHeader(k, v))
+        res.end(await out.text())
+      })
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), twitterVideoProxy(), instagramMediaApi(), xMediaApi()],
+  plugins: [react(), twitterVideoProxy(), instagramMediaApi(), xMediaApi(), facebookMediaApi()],
   // Analytics (src/lib/analytics.ts): tell the client which Vercel environment
   // built it (previews never send events) and which commit it is.
   define: {

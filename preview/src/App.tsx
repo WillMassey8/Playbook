@@ -1038,6 +1038,57 @@ function useInstagramMedia(play: FeedPlay | null | undefined, wanted = true): Ig
   return media;
 }
 
+// ─── Facebook direct media (PLA-48) ──────────────────────────────────────────
+// Facebook's video plugin answers "Video Unavailable" for the share links the
+// Facebook app hands out (facebook.com/share/r/..., share/v/...) and for reel
+// links, so those clips fell back to "Open in Facebook". /api/fb-media looks up
+// the clip's own CDN file from Facebook's public pages; the app streams it
+// straight from fbcdn.net into a <video> (never stored, never re-hosted).
+// Unresolvable clips (private, deleted, fb.watch) keep the plugin / "Open in
+// Facebook" fallback.
+type FbMedia = { kind: "video" | "none"; video: string | null; poster: string | null };
+const fbMediaCache = new Map<string, FbMedia>();
+const fbMediaInflight = new Map<string, Promise<FbMedia>>();
+function facebookUrlOf(play: { platform?: string; sourceUrl: string } | null | undefined): string | null {
+  if (!play || !play.sourceUrl) return null;
+  if (play.platform !== "facebook" && !/(^|\/\/|\.)(facebook\.com|fb\.watch|fb\.com)\//i.test(play.sourceUrl)) return null;
+  return play.sourceUrl;
+}
+function resolveFacebookMedia(url: string): Promise<FbMedia> {
+  const hit = fbMediaCache.get(url);
+  if (hit) return Promise.resolve(hit);
+  let p = fbMediaInflight.get(url);
+  if (!p) {
+    p = fetch(`/api/fb-media?url=${encodeURIComponent(url)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then((m: FbMedia | null) => {
+        const out: FbMedia = m && m.kind === "video" && m.video ? { kind: "video", video: m.video, poster: m.poster ?? null } : { kind: "none", video: null, poster: m?.poster ?? null };
+        if (out.kind === "video") fbMediaCache.set(url, out);
+        return out;
+      })
+      .catch((): FbMedia => ({ kind: "none", video: null, poster: null }))
+      .finally(() => { fbMediaInflight.delete(url); });
+    fbMediaInflight.set(url, p);
+  }
+  return p;
+}
+/** undefined while resolving, null when the clip is not from Facebook. */
+function useFacebookMedia(play: FeedPlay | null | undefined, wanted = true): FbMedia | null | undefined {
+  const url = facebookUrlOf(play);
+  const [media, setMedia] = useState<FbMedia | null | undefined>(() => (!url ? null : fbMediaCache.get(url)));
+  useEffect(() => {
+    if (!url) { setMedia(null); return; }
+    const hit = fbMediaCache.get(url);
+    if (hit) { setMedia(hit); return; }
+    setMedia(undefined);
+    if (!wanted) return;
+    let live = true;
+    void resolveFacebookMedia(url).then(m => { if (live) setMedia(m); });
+    return () => { live = false; };
+  }, [url, wanted]);
+  return media;
+}
+
 /** Official embed URL for TikTok / IG / FB. */
 function officialEmbedUrl(play: FeedPlay | null | undefined): string | null {
   if (!play) return null;
@@ -2357,9 +2408,14 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const igPending = ig === undefined;
   const igVideo = ig && ig.kind === "video" && !igFailed ? ig.video : null;
   const igImage = ig && ig.kind === "image" ? ig.poster : null;
-  const baseSrc = userVideo || streamSrc || igVideo;
+  // PLA-48: Facebook plays as a direct <video> from Facebook's CDN.
+  const [fbFailed, setFbFailed] = useState(false);
+  const fb = useFacebookMedia(play as FeedPlay, isActive || warm);
+  const fbPending = fb === undefined;
+  const fbVideo = fb && fb.kind === "video" && !fbFailed ? fb.video : null;
+  const baseSrc = userVideo || streamSrc || igVideo || fbVideo;
   const autoplaySrc = playbackSrc || baseSrc;
-  const embedUrl = !autoplaySrc && !igPending && !igImage ? officialEmbedUrl(play as FeedPlay) : null;
+  const embedUrl = !autoplaySrc && !igPending && !fbPending && !igImage ? officialEmbedUrl(play as FeedPlay) : null;
   const [embedFailed, setEmbedFailed] = useState(false);
   const [poster, setPoster] = useState<string | null>((play as FeedPlay).thumbnailUrl ?? null);
   const hasEmbed = Boolean(embedUrl) && !embedFailed;
@@ -2403,6 +2459,8 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     }
     // PLA-39: Instagram CDN link expired or refused: fall back to the official embed.
     if (igVideo && current === igVideo) { setVideoReady(false); setIgFailed(true); return; }
+    // PLA-48: Facebook CDN link expired or refused: fall back to the official embed.
+    if (fbVideo && current === fbVideo) { setVideoReady(false); setFbFailed(true); return; }
     // On screen: say so and offer Try again / Next. Not yet reached: drop it.
     if (isActiveRef.current) setLoadFailed(true);
     else skipClip();
@@ -3772,8 +3830,13 @@ function PickerClipPreview({ play }: { play: FeedPlay }) {
   const igPending = ig === undefined;
   const igVideo = ig && ig.kind === "video" && !igFailed ? ig.video : null;
   const igImage = ig && ig.kind === "image" ? ig.poster : null;
-  const streamSrc = relay || rawStream || igVideo;
-  const embedUrl = !streamSrc && !igPending && !igImage ? officialEmbedUrl(play) : null;
+  // PLA-48: Facebook plays as a direct <video> from Facebook's CDN.
+  const [fbFailed, setFbFailed] = useState(false);
+  const fb = useFacebookMedia(play, true);
+  const fbPending = fb === undefined;
+  const fbVideo = fb && fb.kind === "video" && !fbFailed ? fb.video : null;
+  const streamSrc = relay || rawStream || igVideo || fbVideo;
+  const embedUrl = !streamSrc && !igPending && !fbPending && !igImage ? officialEmbedUrl(play) : null;
   const videoRef = useRef<HTMLVideoElement>(null);
   const noVideo = streamSrc === "" && !embedUrl && !igImage;
   return (
@@ -3782,7 +3845,7 @@ function PickerClipPreview({ play }: { play: FeedPlay }) {
           (object-fit: contain), never cropped to the top of the post. */}
       <div data-testid="picker-preview-box" style={{ position: "relative", width: "100%", height: "min(44dvh, 400px)", borderRadius: 18,
         overflow: "hidden", background: "#000" }}>
-        <PlaybookClipPreview play={ig && ig.poster ? { ...play, thumbnailUrl: ig.poster } : play} contain />
+        <PlaybookClipPreview play={ig && ig.poster ? { ...play, thumbnailUrl: ig.poster } : fb && fb.poster && !play.thumbnailUrl ? { ...play, thumbnailUrl: fb.poster } : play} contain />
         {igImage && (
           <img src={igImage} alt="" data-testid="picker-ig-photo" draggable={false}
             style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", zIndex: 1 }} />
@@ -3792,6 +3855,7 @@ function PickerClipPreview({ play }: { play: FeedPlay }) {
             videoRef={videoRef} onFailed={() => {
             if (!relay && rawStream && isTwimgDirect(rawStream)) { directBlocked = true; setRelay(proxiedVideoUrl(rawStream)); }
             else if (igVideo && streamSrc === igVideo) setIgFailed(true);
+            else if (fbVideo && streamSrc === fbVideo) setFbFailed(true);
             else setFailed(true);
           }} />
         )}
@@ -4839,7 +4903,12 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
   const igPending = ig === undefined;
   const igVideo = ig && ig.kind === "video" && !igFailed ? ig.video : null;
   const igImage = ig && ig.kind === "image" ? ig.poster : null;
-  const baseSrc = play.videoStoragePath || streamSrc || igVideo;
+  // PLA-48: Facebook plays as a direct <video> from Facebook's CDN.
+  const [fbFailed, setFbFailed] = useState(false);
+  const fb = useFacebookMedia(play, isActive || warm);
+  const fbPending = fb === undefined;
+  const fbVideo = fb && fb.kind === "video" && !fbFailed ? fb.video : null;
+  const baseSrc = play.videoStoragePath || streamSrc || igVideo || fbVideo;
   const autoplaySrc = !videoFailed ? (playbackSrc || baseSrc) : null;
   const hold = useHoldForSpeed(videoRef, isActive && !!autoplaySrc && videoReady && !paused);
   const retryClip = () => {
@@ -4849,7 +4918,7 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
     setVideoFailed(false);
     setAttempt(a => a + 1);
   };
-  const embedUrl = !autoplaySrc && !igPending && !igImage ? officialEmbedUrl(play) : null;
+  const embedUrl = !autoplaySrc && !igPending && !fbPending && !igImage ? officialEmbedUrl(play) : null;
   const hasEmbed = Boolean(embedUrl) && !embedFailed;
   const handleVideoFailed = () => {
     const current = playbackSrc || baseSrc || "";
@@ -4861,6 +4930,8 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
     }
     // PLA-39: Instagram CDN link expired or refused: fall back to the official embed.
     if (igVideo && current === igVideo) { setVideoReady(false); setIgFailed(true); return; }
+    // PLA-48: Facebook CDN link expired or refused: fall back to the official embed.
+    if (fbVideo && current === fbVideo) { setVideoReady(false); setFbFailed(true); return; }
     setVideoFailed(true);
   };
 
