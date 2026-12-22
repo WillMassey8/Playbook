@@ -878,8 +878,10 @@ function fetchTwitterMedia(id: string): Promise<TwitterMedia> {
   if (pending) return pending;
   const lookup = (async (): Promise<TwitterMedia> => {
     try {
-      const endpoint =
-        `/tw-syndication/tweet-result?id=${id}&lang=en&token=${syndicationToken(id)}`;
+      // PLA-46: X's syndication endpoint started answering 403 for every post,
+      // so the lookup goes through our own /api/x-media (same JSON shape),
+      // which falls back to another public source for the same twimg MP4.
+      const endpoint = `/api/x-media?id=${id}`;
       const res = await fetch(endpoint);
       if (!res.ok) return { stream: null, poster: null, failed: true };
       if (!/\bjson\b/i.test(res.headers.get("content-type") ?? "")) return { stream: null, poster: null, failed: true };

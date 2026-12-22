@@ -51,7 +51,7 @@ export function startServer({ dist, upstream, fixtures, profile = "slow4g", port
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, "http://x");
     const send = (code, headers, body) => { res.writeHead(code, headers); res.end(body); };
-    if (u.pathname === "/tw-syndication/tweet-result") {
+    if (u.pathname === "/tw-syndication/tweet-result" || u.pathname === "/api/x-media") {
       const id = u.searchParams.get("id");
       stats.syndication.push({ id, t: Date.now() - t0 });
       const k = clipNo(id);

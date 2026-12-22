@@ -67,8 +67,24 @@ function instagramMediaApi(): Plugin {
   }
 }
 
+/** PLA-46: dev-server twin of preview/api/x-media.js (Vercel serves it in production). */
+function xMediaApi(): Plugin {
+  return {
+    name: 'x-media-api',
+    configureServer(server) {
+      server.middlewares.use('/api/x-media', async (req, res) => {
+        const mod = await server.ssrLoadModule('/api/x-media.js')
+        const out: Response = await mod.default(new Request('http://localhost/api/x-media' + (req.url ?? '')))
+        res.statusCode = out.status
+        out.headers.forEach((v, k) => res.setHeader(k, v))
+        res.end(await out.text())
+      })
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), twitterVideoProxy(), instagramMediaApi()],
+  plugins: [react(), twitterVideoProxy(), instagramMediaApi(), xMediaApi()],
   // Analytics (src/lib/analytics.ts): tell the client which Vercel environment
   // built it (previews never send events) and which commit it is.
   define: {
