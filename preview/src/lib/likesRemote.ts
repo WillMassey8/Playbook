@@ -10,8 +10,7 @@ export async function fetchLikeCounts(urls: string[]): Promise<Map<string, numbe
   const out = new Map<string, number>();
   const unique = [...new Set(urls.map(canonicalLikeUrl).filter(Boolean))];
   if (!unique.length) return out;
-  const { data: sessionData } = await supabase.auth.getSession();
-  if (!sessionData.session) return out;
+  // PLA-52: play_like_counts is aggregate-only (zero PII), readable while logged out.
   const { data, error } = await supabase.rpc("feed_like_counts", { p_urls: unique });
   if (error || !data) return out;
   for (const row of data as { source_url: string; like_count: number }[]) {

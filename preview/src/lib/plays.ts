@@ -124,8 +124,7 @@ export type FeedPlayRow = {
 
 /** Shared feed: every coach's saved clips (de-duped, no user ids). */
 export async function fetchGlobalFeed(limit = 100): Promise<FeedPlayRow[]> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  if (!sessionData.session) return [];
+  // PLA-52: feed_pool & feed_plays are public (zero PII) so logged-out coaches can watch the live feed.
   // PLA-37: the whole candidate pool (the app ranks it per coach); older servers fall back.
   const pool = await supabase.rpc("feed_pool", { max_rows: limit });
   if (!pool.error && Array.isArray(pool.data)) return pool.data as FeedPlayRow[];

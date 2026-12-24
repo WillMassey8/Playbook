@@ -23,8 +23,9 @@ import {
 import LimitPaywallSheet from "./LimitPaywallSheet";
 import ShareSetupGroup from "./ShareSetupGroup";
 import WelcomeAboard from "./firstrun/WelcomeAboard";
-import FirstRunTour from "./firstrun/FirstRunTour";
-import { markTourPending, tourPending } from "./firstrun/flags";
+import { markTourPending } from "./firstrun/flags";
+import TikTokFirstOpen, { hasFinishedTikTokOnboarding } from "./firstrun/TikTokFirstOpen";
+import SignUpGateSheet, { type SignUpTrigger } from "./firstrun/SignUpGateSheet";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
 // PLA-38: recordFreeShare also signals a completed share to the review prompt.
@@ -71,7 +72,7 @@ function readIsPro(): boolean {
 // Counted server-side (lib/freeLimit.ts). After the limit the feed stays
 // browsable; only saving is blocked (sharing, liking and watching still work).
 const FREE_SAVE_LIMIT = FREE_ACTION_LIMIT;
-const SaveGateCtx = createContext<{ tryConsumeSave: () => boolean; isPro?: boolean; savedCount?: number; openUpgrade?: () => void; showLimitPaywall?: () => void }>({ tryConsumeSave: () => true });
+const SaveGateCtx = createContext<{ tryConsumeSave: () => boolean; isPro?: boolean; savedCount?: number; openUpgrade?: () => void; showLimitPaywall?: () => void; authed?: boolean; requireAuth?: (trigger: SignUpTrigger, onAuthed?: () => void) => boolean }>({ tryConsumeSave: () => true });
 function useSaveGate() { return useContext(SaveGateCtx); }
 
 function UpgradeSheet({ onClose }: { onClose: () => void }) {
@@ -2293,7 +2294,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const [savedTo, setSavedTo]           = useState<string|null>(play.savedAt);
   const { openPicker }                  = usePicker();
   const { plays: libraryPlays, addPlay: addLibraryPlay, removePlay: removeLibraryPlay, movePlay: moveLibraryPlay } = usePlays();
-  const { tryConsumeSave: gateSave }    = useSaveGate();
+  const { tryConsumeSave: gateSave, requireAuth } = useSaveGate();
   const ownCopy = libraryPlays.find(p => isOwnLibraryPlay(p) && !isInboxPlay(p) && p.sourceUrl === play.sourceUrl);
   useEffect(() => { setSavedTo(ownCopy?.savedAt ?? (play.id.startsWith("user-") || play.id.startsWith("remote-") ? play.savedAt : null)); },
     [ownCopy?.savedAt, play.savedAt, play.id]);
@@ -2307,9 +2308,10 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         } });
       return;
     }
-    // Over the free limit: show the limit paywall instead of the picker.
-    if (!gateSave()) return;
-    openPicker({ mode: "save", plays: [play as UserPlayItem],
+    const runSavePicker = () => {
+      // Over the free limit: show the limit paywall instead of the picker.
+      if (!gateSave()) return;
+      openPicker({ mode: "save", plays: [play as UserPlayItem],
       onPick: async (_p, cat) => {
         if (!gateSave()) return { ok: false };
         const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, cat.name);
@@ -2322,6 +2324,9 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         trackClipSaved("feed", cat);
         return { ok: true, undo: () => { removeLibraryPlay(created.id); setSavedTo(null); } };
       } });
+    };
+    if (requireAuth && !requireAuth("save", runSavePicker)) return;
+    runSavePicker();
   }
   const { likedIds, toggleLike }        = useLikes();
   const { recordSave }                  = useStreak();
@@ -2632,7 +2637,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         )}
 
         {/* Like */}
-        <button onClick={e => { e.stopPropagation(); if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play), play.sourceUrl); }}
+        <button data-testid="feed-like" onClick={e => { e.stopPropagation(); const run = () => { if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play), play.sourceUrl); }; if (requireAuth && !requireAuth("like", run)) return; run(); }}
           aria-label={liked ? "Unlike" : "Like"}
           style={{ background:"none", border:"none",
             cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
@@ -2649,7 +2654,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         </button>
 
         {/* Share */}
-        <button data-testid="feed-share" onClick={e => { e.stopPropagation(); trackSignal(play.id, "share"); haptic("light"); setShowShareSheet(true); }}
+        <button data-testid="feed-share" onClick={e => { e.stopPropagation(); haptic("light"); const run = () => { trackSignal(play.id, "share"); setShowShareSheet(true); }; if (requireAuth && !requireAuth("share", run)) return; run(); }}
           style={{ background:"none", border:"none", cursor:"pointer",
             display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
           <div style={{ width:48, height:48, borderRadius:"50%",
@@ -5880,7 +5885,9 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
   const [importOpen, setImportOpen] = useState(false);
   const toast = useToast();
   const T = th(isDark);
-  const { isPro = false, savedCount = 0, openUpgrade } = useSaveGate();
+  const { isPro = false, savedCount = 0, openUpgrade, authed = false, requireAuth } = useSaveGate();
+  const [promoOpen, setPromoOpen] = useState(false);
+  const [promoCode, setPromoCode] = useState("");
   const [accountEmail, setAccountEmail] = useState<string>("");
   const { label: coachL } = useCoachName();
   useEffect(() => {
@@ -5974,6 +5981,23 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
 
         <div style={{ padding:"0 16px" }}>
 
+          {!authed && (
+            <div style={{ marginBottom: 18 }}>
+              <button
+                type="button"
+                data-testid="profile-signin-btn"
+                onClick={() => { haptic("medium"); requireAuth?.("profile"); }}
+                style={{
+                  width: "100%", height: 50, borderRadius: 14, border: "none",
+                  background: STEEP.orange, color: "#fff", fontSize: 16, fontWeight: 600,
+                  fontFamily: STEEP.sans, cursor: "pointer",
+                }}
+              >
+                Sign up or log in
+              </button>
+            </div>
+          )}
+
           <CoachNameGroup />
 
           {/* ── Plan ──────────────────────────────────────────────────────── */}
@@ -6013,6 +6037,52 @@ function ProfileScreen({ onSignOut, onDeleteAccount, onHowItWorks }: {
                 )}
               </div>
             </PressRow>
+            <SettingsRow
+              onPress={() => { haptic("selection"); setPromoOpen(v => !v); }}
+              iconBg="rgba(184,68,0,0.14)"
+              label="Redeem promo code"
+              last={!promoOpen}
+              iconEl={<svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <path d="M2 5.5A1.5 1.5 0 013.5 4h7A1.5 1.5 0 0112 5.5v3A1.5 1.5 0 0110.5 10h-7A1.5 1.5 0 012 8.5v-3z" stroke={STEEP.orange} strokeWidth="1.4" />
+                <path d="M5 7h4" stroke={STEEP.orange} strokeWidth="1.4" strokeLinecap="round" />
+              </svg>}
+            />
+            {promoOpen && (
+              <div data-testid="profile-promo-box" style={{ padding: "8px 16px 14px", display: "flex", gap: 8 }}>
+                <input
+                  data-testid="profile-promo-input"
+                  type="text"
+                  value={promoCode}
+                  maxLength={24}
+                  placeholder="Enter code"
+                  onChange={(e) => { typingHaptic(); setPromoCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "")); }}
+                  style={{
+                    flex: 1, height: 44, padding: "0 12px", borderRadius: 10,
+                    border: `1px solid ${T.divider}`, background: T.bg, color: T.text,
+                    fontSize: 16, fontFamily: STEEP.sans, outline: "none",
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="profile-promo-apply"
+                  disabled={!promoCode.trim()}
+                  onClick={() => {
+                    const c = promoCode.trim().toUpperCase();
+                    if (!c) return;
+                    haptic("medium");
+                    track("promo_code_applied", { code: c, source: "profile" });
+                    openExternal(offerCodeRedeemUrl(c));
+                  }}
+                  style={{
+                    height: 44, padding: "0 14px", borderRadius: 10, border: "none",
+                    background: STEEP.ink, color: "#fff", fontSize: 15, fontWeight: 600,
+                    opacity: promoCode.trim() ? 1 : 0.4, cursor: "pointer",
+                  }}
+                >
+                  Apply
+                </button>
+              </div>
+            )}
           </SettingsGroup>
 
           {/* ── Library ───────────────────────────────────────────────────── */}
@@ -9360,13 +9430,19 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
-  // Quick start onboarding: new coaches (never signed in on this device) and
-  // anyone mid-onboarding (signed in at screen 2, not finished yet).
-  const [obActive, setObActive] = useState(() => !skipAuth && onboardingInProgress());
-  // Signed out for ANY reason (new device, log out, deleted account, expired or cleared
-  // session, wiped keychain) always lands on the onboarding welcome, whose "Already have
-  // an account? Sign In" link is the only way back in. There is no separate "Welcome back" screen.
-  const showOnboarding = !skipAuth && (obActive || !authed);
+  // PLA-52: TikTok-style 2-step first open (Choose what you like -> Swipe up -> live Feed).
+  // Shows once on first install; logged-out coaches browse the Feed freely and sign in on first Save/Share.
+  const [firstOpenDone, setFirstOpenDone] = useState(
+    () => skipAuth || hasFinishedTikTokOnboarding() || !!parseStoredSession(readStoredSessionJson())
+  );
+  const [ttStep, setTtStep] = useState<"interests" | "swipe">("interests");
+  const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void } | null>(null);
+  const showOnboarding = !skipAuth && !firstOpenDone;
+  const requireAuth = useCallback((trigger: SignUpTrigger, onAuthed?: () => void) => {
+    if (authed || skipAuth) return true;
+    setAuthGate({ trigger, onAuthed });
+    return false;
+  }, [authed, skipAuth]);
   // Analytics: $pageview + screen_name per in-app screen (no ids, no clip data).
   useEffect(() => {
     if ((authed || skipAuth) && !showOnboarding) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
@@ -9616,7 +9692,8 @@ export default function App() {
     window.dispatchEvent(new Event("pb-feed-loaded"));
   };
   useEffect(() => {
-    if (!authed && !skipAuth) return; // ?skip=1 (dev-only QA bypass) loads it too
+    // PLA-52: load the public football play feed immediately (even when logged out) so
+    // the Feed is warm and ready the instant the coach swipes up into it.
     void loadFeed();
     const onRefresh = () => { void loadFeed(); };
     window.addEventListener("pb-feed-refresh", onRefresh);
@@ -9774,7 +9851,7 @@ export default function App() {
   }, [authed]);
 
   // Shares that arrive mid-onboarding wait until the coach reaches the app.
-  const activeIntake = authed && !obActive ? intakeQueue[0] : null;
+  const activeIntake = authed && !showOnboarding ? intakeQueue[0] : null;
 
   // ── Streak state (persisted to localStorage) ──────────────────────────────
   const [streak, setStreak] = useState<StreakState>(loadStreak);
@@ -10084,7 +10161,12 @@ export default function App() {
   // they need dark status-bar text even though `screen` defaults to the feed.
   // Quick start (incl. the chalk paywall) is light, so it needs dark status-bar text even when the
   // coach already signed in and screen still defaults to the feed.
-  const lightStatusBar = authReady && authed && !showOnboarding && (isDark || screen.id === "feed" || screen.id === "clip");
+  const lightStatusBar =
+    authGate || showLimit || showUpgrade
+      ? false
+      : showOnboarding
+      ? ttStep === "swipe"
+      : authReady && (isDark || screen.id === "feed" || screen.id === "clip");
   const offline = useNativeFeel({ lightStatusBar, isDark });
 
   return (
@@ -10095,7 +10177,7 @@ export default function App() {
       affinity, track: trackSignal, rerankFeed, topCategories, suggestSimilarPlays
     }}>
     <PlaysCtx.Provider value={{ plays: allPlaysList, addPlay, removePlay, movePlay, restorePlay, feed: feedList }}>
-    <SaveGateCtx.Provider value={{ tryConsumeSave, isPro: effectivePro, savedCount, openUpgrade: () => setShowUpgrade(true), showLimitPaywall }}>
+    <SaveGateCtx.Provider value={{ tryConsumeSave, isPro: effectivePro, savedCount, openUpgrade: () => setShowUpgrade(true), showLimitPaywall, authed, requireAuth }}>
     <PickerCtx.Provider value={{ openPicker: (r: PickerRequest) => setPickerReq(r) }}>
     <ToastProvider>
     <IPhoneSimulator lightStatusBar={lightStatusBar}>
@@ -10131,10 +10213,23 @@ export default function App() {
             : !authReady
             ? <SessionRestoreScreen />
             : showOnboarding
-            ? <QuickStartOnboarding authed={authed}
-                onActivate={() => setObActive(true)}
-                onSampleSaved={addPlay}
-                onFinish={(dest) => { setObActive(false); setAuthed(true); setScreen(tourPending() ? { id: "feed" } : dest); }} />
+            ? <TikTokFirstOpen
+                onStepChange={setTtStep}
+                onFinish={(chosenCatIds) => {
+                  // Seed feed affinity with chosen play types
+                  if (chosenCatIds.length > 0) {
+                    const chosen = new Set(chosenCatIds);
+                    for (const p of feedList) {
+                      if (chosen.has(p.categoryId)) trackSignal(p.id, "like");
+                    }
+                  }
+                  setFirstOpenDone(true);
+                  setScreen({ id: "feed" });
+                  // Mirror TikTok Dec 2025 timing: request ATT politely after landing on Feed.
+                  window.setTimeout(() => {
+                    NativeBridge.metaEvent("CompletedRegistration", { method: "first_open" });
+                  }, 450);
+                }} />
             : <>
                 <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
                   <ScreenStack screenKey={screenKey} depth={screenDepth}>
@@ -10157,7 +10252,7 @@ export default function App() {
                           void signOutAccount();
                           USER_PLAYS = []; setUserPlays([]);
                           setLikedIds(new Set());
-                          clearQs(); setObActive(false); setScreen({ id:"feed" });
+                          clearQs(); setScreen({ id:"feed" });
                           setAuthed(false);
                         }}
                         onDeleteAccount={async () => {
@@ -10167,7 +10262,7 @@ export default function App() {
                           }
                           USER_PLAYS = []; setUserPlays([]);
                           setLikedIds(new Set());
-                          clearQs(); setObActive(false); setScreen({ id:"feed" });
+                          clearQs(); setScreen({ id:"feed" });
                           setAuthed(false);
                         }}
                       />
@@ -10185,9 +10280,7 @@ export default function App() {
                       if (id === "feed" && tabId === "feed" && screen.id === "feed") { window.dispatchEvent(new Event("pb-feed-reselect")); return; }
                       if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
                   )}
-                  <FirstRunTour
-                    active={screen.id === "feed" && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
-                    onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }} />
+                  {/* PLA-52: FirstRunTour replaced by TikTok's Screen 2 "Swipe up to start watching" */}
                   {deepImportUrl != null && (
                     <ImportLinkSheet
                       initialUrl={deepImportUrl}
@@ -10228,6 +10321,21 @@ export default function App() {
       />
     )}
 
+    {authGate && (
+      <SignUpGateSheet
+        trigger={authGate.trigger}
+        termsUrl={LEGAL_URLS.terms}
+        privacyUrl={LEGAL_URLS.privacy}
+        onClose={() => setAuthGate(null)}
+        onAuthed={() => {
+          const cb = authGate.onAuthed;
+          setAuthed(true);
+          setFirstOpenDone(true);
+          setAuthGate(null);
+          if (cb) window.setTimeout(() => cb(), 80);
+        }}
+      />
+    )}
     {showUpgrade && !showLimit && <UpgradeSheet onClose={() => setShowUpgrade(false)} />}
     {showLimit && !effectivePro && <LimitPaywall onClose={() => setShowLimit(false)} />}
     </ToastProvider>
