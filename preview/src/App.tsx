@@ -460,7 +460,9 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
           padding: action ? "8px 10px 8px 18px" : "10px 18px", borderRadius:999,
           whiteSpace:"nowrap",
           boxShadow:"0 4px 20px rgba(0,0,0,0.3)",
-          zIndex:9999, pointerEvents: action ? "auto" : "none", maxWidth:"calc(100% - 32px)",
+          // The "Saved to … Undo" toast sits over the feed's Save to Playbook button for 5 s.
+          // Let taps on the toast body pass through to the button underneath; only Undo takes taps.
+          zIndex:9999, pointerEvents: "none", maxWidth:"calc(100% - 32px)",
           animation:"toastIn .2s cubic-bezier(0.34,1.2,0.64,1)",
           fontFamily: STEEP.sans,
           display:"flex", alignItems:"center", gap:10,
@@ -470,7 +472,7 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
             <button type="button" onClick={() => { const fn = action.onPress; setMsg(null); setAction(null); fn(); }}
               style={{ background:STEEP.rust, border:"none", color:"#fff", minHeight:44, minWidth:64,
                 fontWeight:600, fontSize:14, borderRadius:999, padding:"6px 14px",
-                cursor:"pointer", fontFamily: STEEP.sans }}>
+                cursor:"pointer", fontFamily: STEEP.sans, pointerEvents: "auto" }}>
               {action.label}
             </button>
           )}
