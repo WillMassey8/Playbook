@@ -79,6 +79,10 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
   const [rects, setRects] = useState<{ root: R; save: R | null; tab: R | null }>({ root: { x: 0, y: 0, w: 0, h: 0 }, save: null, tab: null });
   const [celebrate, setCelebrate] = useState(false);
   const awaitingPicker = useRef(false);
+  // True once the real save picker (or share sheet) opened after the coach tapped Save/Share.
+  // A logged-out tap opens the sign-up sheet instead; if the coach closes it without signing
+  // in, nothing was saved, so the tour must stay on the same step.
+  const sheetSeen = useRef(false);
   const wasActive = useRef(active);
   const down = useRef<{ y: number; t: number } | null>(null);
   const [swiped, setSwiped] = useState(false);
@@ -135,6 +139,14 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
     setI(i + 1); setSwiped(false);
   }, [steps, i, finish]);
 
+  // While the tour waits for a sheet, note whether the real picker / share sheet appeared.
+  useEffect(() => {
+    if (!step) return;
+    const iv = window.setInterval(() => {
+      if (awaitingPicker.current && document.querySelector('[data-testid="picker-grid"], [data-testid="clip-share-sheet"]')) sheetSeen.current = true;
+    }, 100);
+    return () => window.clearInterval(iv);
+  }, [step]);
   // Save step: the coach taps the real Save → the real category/subcategory
   // picker opens (tour hides) → when it closes, the tour moves on.
   useEffect(() => {
@@ -147,9 +159,13 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
     return () => document.removeEventListener("click", onClick, true);
   }, [step]);
   useEffect(() => {
-    if (ready && !wasActive.current && step === "save" && awaitingPicker.current) {
+    if (ready && !wasActive.current && step === "save" && awaitingPicker.current && sheetSeen.current) {
       awaitingPicker.current = false;
-      window.setTimeout(() => next("medium"), 350);
+      if (sheetSeen.current) {
+        sheetSeen.current = false;
+        window.setTimeout(() => next("medium"), 350);
+      }
+      // else: sign-up sheet closed without signing in → stay on the Save step.
     }
     wasActive.current = ready;
   }, [ready, step, next]);

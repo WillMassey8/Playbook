@@ -23,6 +23,7 @@ import {
 import LimitPaywallSheet from "./LimitPaywallSheet";
 import ShareSetupGroup from "./ShareSetupGroup";
 import WelcomeAboard from "./firstrun/WelcomeAboard";
+import FirstRunTour from "./firstrun/FirstRunTour";
 import { markTourPending } from "./firstrun/flags";
 import TikTokFirstOpen, { hasFinishedTikTokOnboarding } from "./firstrun/TikTokFirstOpen";
 import SignUpGateSheet, { type SignUpTrigger } from "./firstrun/SignUpGateSheet";
@@ -66,6 +67,44 @@ function readIsPro(): boolean {
   if (typeof window === "undefined") return false;
   if ((window as any).__pbPro === true) return true;
   try { return localStorage.getItem("playbook.isPro") === "1"; } catch { return false; }
+}
+
+// ─── Sign-up sheet hero: a still of the play on screen ────────────────────────
+/** Fired by FeedCard whenever the clip on screen has a poster/thumbnail image. */
+export const FEED_HERO_EVENT = "pb-feed-hero";
+let lastFeedPoster: string | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(FEED_HERO_EVENT, (e) => {
+    const url = (e as CustomEvent<{ url?: string | null }>).detail?.url;
+    lastFeedPoster = typeof url === "string" && url ? url : lastFeedPoster;
+  });
+}
+
+/**
+ * A still of the feed clip on screen, for the sign-up sheet's hero card.
+ * Prefers the actual video frame (same-origin / CORS-clean streams); falls back
+ * to the clip's poster/thumbnail; null → the sheet shows the PlaySave mark.
+ */
+function captureFeedHero(): string | null {
+  try {
+    const vids = Array.from(document.querySelectorAll("video")) as HTMLVideoElement[];
+    const mid = window.innerHeight / 2;
+    const onScreen = vids
+      .filter(v => { const b = v.getBoundingClientRect(); return b.height > 120 && b.top < mid && b.bottom > mid && v.videoWidth > 0; })
+      .sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height)[0];
+    if (onScreen) {
+      const c = document.createElement("canvas");
+      const scale = Math.min(1, 480 / onScreen.videoWidth);
+      c.width = Math.round(onScreen.videoWidth * scale);
+      c.height = Math.round(onScreen.videoHeight * scale);
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(onScreen, 0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", 0.82); // throws if the frame is cross-origin tainted
+      }
+    }
+  } catch { /* tainted canvas or no frame: use the poster */ }
+  return lastFeedPoster;
 }
 
 // ─── Free tier gate: 5 free actions (saves + shares), then the paywall ───────
@@ -2423,6 +2462,10 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const embedUrl = !autoplaySrc && !igPending && !fbPending && !igImage ? officialEmbedUrl(play as FeedPlay) : null;
   const [embedFailed, setEmbedFailed] = useState(false);
   const [poster, setPoster] = useState<string | null>((play as FeedPlay).thumbnailUrl ?? null);
+  const heroPoster = poster || (fb && fb.poster) || (ig && ig.poster) || null;
+  useEffect(() => {
+    if (isActive && heroPoster) window.dispatchEvent(new CustomEvent(FEED_HERO_EVENT, { detail: { url: heroPoster } }));
+  }, [isActive, heroPoster]);
   const hasEmbed = Boolean(embedUrl) && !embedFailed;
   const skipped = useRef(false);
 
@@ -9435,12 +9478,11 @@ export default function App() {
   const [firstOpenDone, setFirstOpenDone] = useState(
     () => skipAuth || hasFinishedTikTokOnboarding() || !!parseStoredSession(readStoredSessionJson())
   );
-  const [ttStep, setTtStep] = useState<"interests" | "swipe">("interests");
-  const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void } | null>(null);
+    const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void; hero: string | null } | null>(null);
   const showOnboarding = !skipAuth && !firstOpenDone;
   const requireAuth = useCallback((trigger: SignUpTrigger, onAuthed?: () => void) => {
     if (authed || skipAuth) return true;
-    setAuthGate({ trigger, onAuthed });
+    setAuthGate({ trigger, onAuthed, hero: captureFeedHero() });
     return false;
   }, [authed, skipAuth]);
   // Analytics: $pageview + screen_name per in-app screen (no ids, no clip data).
@@ -10165,7 +10207,7 @@ export default function App() {
     authGate || showLimit || showUpgrade
       ? false
       : showOnboarding
-      ? ttStep === "swipe"
+      ? false
       : authReady && (isDark || screen.id === "feed" || screen.id === "clip");
   const offline = useNativeFeel({ lightStatusBar, isDark });
 
@@ -10214,8 +10256,7 @@ export default function App() {
             ? <SessionRestoreScreen />
             : showOnboarding
             ? <TikTokFirstOpen
-                onStepChange={setTtStep}
-                onFinish={(chosenCatIds) => {
+                                onFinish={(chosenCatIds) => {
                   // Seed feed affinity with chosen play types
                   if (chosenCatIds.length > 0) {
                     const chosen = new Set(chosenCatIds);
@@ -10225,10 +10266,8 @@ export default function App() {
                   }
                   setFirstOpenDone(true);
                   setScreen({ id: "feed" });
-                  // Mirror TikTok Dec 2025 timing: request ATT politely after landing on Feed.
-                  window.setTimeout(() => {
-                    NativeBridge.metaEvent("CompletedRegistration", { method: "first_open" });
-                  }, 450);
+                  // Old first-run tour on Feed, armed once here (later paywalls never arm it).
+                  markTourPending();
                 }} />
             : <>
                 <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
@@ -10280,7 +10319,9 @@ export default function App() {
                       if (id === "feed" && tabId === "feed" && screen.id === "feed") { window.dispatchEvent(new Event("pb-feed-reselect")); return; }
                       if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
                   )}
-                  {/* PLA-52: FirstRunTour replaced by TikTok's Screen 2 "Swipe up to start watching" */}
+                  <FirstRunTour
+                    active={screen.id === "feed" && !authGate && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
+                    onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }} />
                   {deepImportUrl != null && (
                     <ImportLinkSheet
                       initialUrl={deepImportUrl}
@@ -10324,6 +10365,7 @@ export default function App() {
     {authGate && (
       <SignUpGateSheet
         trigger={authGate.trigger}
+        hero={authGate.hero}
         termsUrl={LEGAL_URLS.terms}
         privacyUrl={LEGAL_URLS.privacy}
         onClose={() => setAuthGate(null)}

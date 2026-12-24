@@ -89,17 +89,14 @@ const C = {
 
 export interface TikTokFirstOpenProps {
   /** Called when the step switches so App can sync status-bar light/dark text. */
-  onStepChange?: (step: "interests" | "swipe") => void;
+  onStepChange?: (step: "interests") => void;
   /** Called when the coach swipes up into the live Feed. */
   onFinish: (selectedCategoryIds: string[]) => void;
 }
 
 export default function TikTokFirstOpen({ onStepChange, onFinish }: TikTokFirstOpenProps) {
-  const [step, setStep] = useState<"interests" | "swipe">("interests");
+  const step = "interests" as const;
   const [selected, setSelected] = useState<string[]>([]);
-  const [dragY, setDragY] = useState(0);
-  const [exiting, setExiting] = useState(false);
-  const touchStartY = useRef<number | null>(null);
   const finishedRef = useRef(false);
 
   useEffect(() => {
@@ -119,7 +116,7 @@ export default function TikTokFirstOpen({ onStepChange, onFinish }: TikTokFirstO
     haptic("light");
     track("onboarding_interests_skipped", { flow: "tiktok_v1" });
     saveChosenInterests([]);
-    setStep("swipe");
+    completeFirstOpen("skip");
   };
 
   const handleNext = () => {
@@ -131,24 +128,21 @@ export default function TikTokFirstOpen({ onStepChange, onFinish }: TikTokFirstO
       categories: selected.join(","),
     });
     saveChosenInterests(selected);
-    setStep("swipe");
+    completeFirstOpen("next");
   };
 
-  const completeSwipe = (via: "swipe" | "tap") => {
+  // Follow-up: the "Swipe up to start watching" screen is gone. Skip / Next (N)
+  // finish the first open straight into Feed, where the old FirstRunTour starts once.
+  const completeFirstOpen = (via: "skip" | "next") => {
     if (finishedRef.current) return;
     finishedRef.current = true;
-    haptic("success");
-    setExiting(true);
     markTikTokOnboardingDone();
-    track("onboarding_swipe_completed", { flow: "tiktok_v1", via });
     track("onboarding_completed", {
       flow: "tiktok_v1",
-      interests_count: selected.length,
+      interests_count: via === "skip" ? 0 : selected.length,
       via,
     });
-    window.setTimeout(() => {
-      onFinish(selected);
-    }, 220);
+    onFinish(via === "skip" ? [] : selected);
   };
 
   if (step === "interests") {
@@ -330,176 +324,5 @@ export default function TikTokFirstOpen({ onStepChange, onFinish }: TikTokFirstO
       </div>
     );
   }
-
-  // Screen 2: "Swipe up to start watching" — matches TikTok Dec 2025 full-screen gesture coach
-  return (
-    <div
-      data-testid="tt-swipe-up"
-      onTouchStart={(e) => {
-        touchStartY.current = e.touches[0]?.clientY ?? null;
-      }}
-      onTouchMove={(e) => {
-        if (touchStartY.current == null) return;
-        const dy = (e.touches[0]?.clientY ?? touchStartY.current) - touchStartY.current;
-        if (dy < 0) setDragY(Math.max(dy, -180));
-      }}
-      onTouchEnd={(e) => {
-        const start = touchStartY.current;
-        touchStartY.current = null;
-        if (start == null) return;
-        const end = e.changedTouches[0]?.clientY ?? start;
-        if (end - start < -36) {
-          completeSwipe("swipe");
-        } else {
-          setDragY(0);
-        }
-      }}
-      onWheel={(e) => {
-        if (e.deltaY > 24) completeSwipe("swipe");
-      }}
-      onClick={() => completeSwipe("tap")}
-      style={{
-        flex: 1,
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "flex-start",
-        minHeight: 0,
-        background: C.ink,
-        color: C.chalk,
-        fontFamily: C.sans,
-        position: "relative",
-        userSelect: "none",
-        touchAction: "none",
-        cursor: "pointer",
-        transform: exiting ? "translate3d(0, -100%, 0)" : `translate3d(0, ${dragY}px, 0)`,
-        opacity: exiting ? 0.25 : 1,
-        transition: exiting ? "transform 220ms cubic-bezier(.32,.72,0,1), opacity 220ms ease" : dragY === 0 ? "transform 180ms ease" : "none",
-      }}
-    >
-      <style>{`
-        @keyframes ttSwipeHand {
-          0%   { transform: translate3d(0, 18px, 0); opacity: 0; }
-          14%  { transform: translate3d(0, 18px, 0); opacity: 1; }
-          58%  { transform: translate3d(0, -26px, 0); opacity: 1; }
-          74%  { transform: translate3d(0, -26px, 0); opacity: 0; }
-          100% { transform: translate3d(0, 18px, 0); opacity: 0; }
-        }
-        @keyframes ttSwipeCard {
-          0%   { transform: translate3d(0, 0, 0); opacity: 0.92; }
-          14%  { transform: translate3d(0, 0, 0); opacity: 0.92; }
-          58%  { transform: translate3d(0, -24px, 0); opacity: 0.55; }
-          74%  { transform: translate3d(0, -24px, 0); opacity: 0; }
-          75%  { transform: translate3d(0, 0, 0); opacity: 0; }
-          100% { transform: translate3d(0, 0, 0); opacity: 0.92; }
-        }
-      `}</style>
-
-      <div
-        style={{
-          marginTop: "calc(112px + var(--pb-safe-top, env(safe-area-inset-top, 0px)))",
-          padding: "0 32px",
-          textAlign: "center",
-        }}
-      >
-        <h1
-          data-testid="tt-swipe-title"
-          style={{
-            margin: 0,
-            fontSize: 27,
-            fontWeight: 700,
-            lineHeight: 1.22,
-            letterSpacing: "-0.02em",
-            color: C.chalk,
-          }}
-        >
-          Swipe up to start
-          <br />
-          watching
-        </h1>
-      </div>
-
-      {/* Animated phone + outlined hand — 1.5s repeating loop measured from TikTok Dec 2025 */}
-      <div
-        aria-hidden="true"
-        style={{
-          marginTop: 72,
-          position: "relative",
-          width: 144,
-          height: 170,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        {/* Phone frame */}
-        <div
-          style={{
-            width: 88,
-            height: 156,
-            borderRadius: 16,
-            background: "rgba(243,248,241,0.16)",
-            border: "1.5px solid rgba(243,248,241,0.22)",
-            position: "relative",
-            overflow: "hidden",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          {/* Sliding inner clip card */}
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              background: "rgba(243,248,241,0.26)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              animation: "ttSwipeCard 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite",
-            }}
-          >
-            <svg width="26" height="28" viewBox="0 0 26 28" fill="none">
-              <path d="M6 4.5L22 14L6 23.5V4.5Z" fill={C.ink} fillOpacity="0.65" />
-            </svg>
-          </div>
-          {/* Home bar */}
-          <div
-            style={{
-              position: "absolute",
-              bottom: 8,
-              width: 28,
-              height: 3.5,
-              borderRadius: 2,
-              background: "rgba(243,248,241,0.55)",
-            }}
-          />
-        </div>
-
-        {/* Outlined hand icon */}
-        <svg
-          width="60"
-          height="52"
-          viewBox="0 0 60 52"
-          fill="none"
-          style={{
-            position: "absolute",
-            right: 2,
-            top: 56,
-            animation: "ttSwipeHand 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite",
-            filter: "drop-shadow(0 4px 10px rgba(0,0,0,0.4))",
-          }}
-        >
-          <path
-            d="M27 18L10 13.5C7.8 12.9 5.8 14.3 5.5 16.4C5.2 18.4 6.5 20.2 8.5 20.8L23 25L18.5 30.5C17.2 32.1 17.5 34.5 19.2 35.6C20.5 36.5 22.3 36.4 23.6 35.4L28 32.2H39C45.8 32.2 51 27.1 51 20.4V18.8C51 12.6 46 7.8 39.8 7.8H35.2C32 7.8 29.1 9.5 27.5 12.2L27 18Z"
-            fill={C.ink}
-            stroke={C.chalk}
-            strokeWidth="2.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </div>
-    </div>
-  );
+  return null;
 }
