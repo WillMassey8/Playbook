@@ -24,8 +24,7 @@ import LimitPaywallSheet from "./LimitPaywallSheet";
 import ShareSetupGroup from "./ShareSetupGroup";
 import WelcomeAboard from "./firstrun/WelcomeAboard";
 import FirstRunTour from "./firstrun/FirstRunTour";
-import { markTourPending } from "./firstrun/flags";
-import TikTokFirstOpen, { hasFinishedTikTokOnboarding } from "./firstrun/TikTokFirstOpen";
+import { markTourPending, tourDone } from "./firstrun/flags";
 import SignUpGateSheet, { type SignUpTrigger } from "./firstrun/SignUpGateSheet";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
@@ -9356,6 +9355,29 @@ function SessionRestoreScreen() {
 }
 
 // ─── ROOT ─────────────────────────────────────────────────────────────────────
+const FIRST_OPEN_KEY = "playbook.firstOpenFeed.v1";
+/**
+ * First open with no chips screen: a brand-new coach (no saved session, never signed in on
+ * this device, and never finished the old first-open screens or tour) lands on the Feed and
+ * gets the original first-run tour once. Runs once per device, before the first paint.
+ * Existing coaches (signed in, signed in before, or already through the old first open)
+ * are left alone, so they never see the tour again.
+ */
+function armFirstTourForNewCoach(skipAuth: boolean): void {
+  if (skipAuth) return;
+  try {
+    if (localStorage.getItem(FIRST_OPEN_KEY) === "1") return;
+    localStorage.setItem(FIRST_OPEN_KEY, "1");
+    const existing =
+      !!parseStoredSession(readStoredSessionJson()) ||
+      localStorage.getItem("playbook.hasSignedIn.v1") === "1" ||
+      localStorage.getItem("playbook.tiktok_onboarded.v1") === "1" ||
+      localStorage.getItem("playbook.onboarding.v2") != null ||
+      tourDone();
+    if (!existing) markTourPending();
+  } catch { /* private mode: no tour, Feed still works */ }
+}
+
 export default function App() {
   // ?skip=1 in the URL bypasses the auth screen for quick preview
   const skipAuth = import.meta.env.DEV && new URLSearchParams(window.location.search).get("skip") === "1";
@@ -9475,13 +9497,10 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
-  // PLA-52: TikTok-style 2-step first open (Choose what you like -> Swipe up -> live Feed).
-  // Shows once on first install; logged-out coaches browse the Feed freely and sign in on first Save/Share.
-  const [firstOpenDone, setFirstOpenDone] = useState(
-    () => skipAuth || hasFinishedTikTokOnboarding() || !!parseStoredSession(readStoredSessionJson())
-  );
+  // PLA-52: no first-open screens. A new coach lands straight on the Feed (works signed out),
+  // gets the original FirstRunTour once, and signs in on the first Save/Share.
+  useState(() => { armFirstTourForNewCoach(skipAuth); return true; });
     const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void; hero: string | null } | null>(null);
-  const showOnboarding = !skipAuth && !firstOpenDone;
   const requireAuth = useCallback((trigger: SignUpTrigger, onAuthed?: () => void) => {
     if (authed || skipAuth) return true;
     setAuthGate({ trigger, onAuthed, hero: captureFeedHero() });
@@ -9489,8 +9508,8 @@ export default function App() {
   }, [authed, skipAuth]);
   // Analytics: $pageview + screen_name per in-app screen (no ids, no clip data).
   useEffect(() => {
-    if ((authed || skipAuth) && !showOnboarding) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
-  }, [screen.id, authed, skipAuth, showOnboarding]);
+    if (authed || skipAuth) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
+  }, [screen.id, authed, skipAuth]);
   const [pickerReq, setPickerReq] = useState<PickerRequest | null>(null);
   const [deepImportUrl, setDeepImportUrl] = useState<string | null>(null);
   // Home Screen quick action "Paste a link": sheet opens on the paste step with the clipboard link filled in.
@@ -9663,9 +9682,9 @@ export default function App() {
   // phone's subscription behind the coach's back. It is claimed when they tap
   // Restore on the paywall, or once onboarding finishes.
   useEffect(() => {
-    if ((!authed && !skipAuth) || !NativeBridge.available || showOnboarding) return;
+    if ((!authed && !skipAuth) || !NativeBridge.available) return;
     void syncEntitlement(isPro);
-  }, [authed, skipAuth, isPro, showOnboarding]);
+  }, [authed, skipAuth, isPro]);
   // Tell the iOS shell (build 12+) so the Share Extension can say "open
   // PlaySave to upgrade" instead of "Saved" once the free limit is used up.
   const limitBlocked = (authed || skipAuth) && !effectivePro && savedCount >= FREE_SAVE_LIMIT;
@@ -9895,7 +9914,7 @@ export default function App() {
   }, [authed]);
 
   // Shares that arrive mid-onboarding wait until the coach reaches the app.
-  const activeIntake = authed && !showOnboarding ? intakeQueue[0] : null;
+  const activeIntake = authed ? intakeQueue[0] : null;
 
   // ── Streak state (persisted to localStorage) ──────────────────────────────
   const [streak, setStreak] = useState<StreakState>(loadStreak);
@@ -10208,8 +10227,6 @@ export default function App() {
   const lightStatusBar =
     authGate || showLimit || showUpgrade
       ? false
-      : showOnboarding
-      ? false
       : authReady && (isDark || screen.id === "feed" || screen.id === "clip");
   const offline = useNativeFeel({ lightStatusBar, isDark });
 
@@ -10256,23 +10273,7 @@ export default function App() {
             ? <AuthLanding link={authLink} onDone={() => setAuthLink(null)} />
             : !authReady
             ? <SessionRestoreScreen />
-            : showOnboarding
-            ? <TikTokFirstOpen
-                                onFinish={(chosenCatIds) => {
-                  // Seed feed affinity with chosen play types
-                  if (chosenCatIds.length > 0) {
-                    const chosen = new Set(chosenCatIds);
-                    for (const p of feedList) {
-                      if (chosen.has(p.categoryId)) trackSignal(p.id, "like");
-                    }
-                  }
-                  setFirstOpenDone(true);
-                  setScreen({ id: "feed" });
-                  // Old first-run tour on Feed, armed once here (later paywalls never arm it).
-                  markTourPending();
-                }} />
-            : <>
-                <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
+            : <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
                   <ScreenStack screenKey={screenKey} depth={screenDepth}>
                   {screen.id === "feed"
                     ? <FeedScreen />
@@ -10333,7 +10334,6 @@ export default function App() {
                     />
                   )}
                 </div>
-              </>
           }
         </div>
         <WelcomeAboard onContinue={() => { if (authed) setScreen({ id: "feed" }); }} />
@@ -10374,7 +10374,6 @@ export default function App() {
         onAuthed={() => {
           const cb = authGate.onAuthed;
           setAuthed(true);
-          setFirstOpenDone(true);
           setAuthGate(null);
           if (cb) window.setTimeout(() => cb(), 80);
         }}
