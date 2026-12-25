@@ -912,17 +912,19 @@ function dropXMedia(id: string) { try { localStorage.removeItem(XMEDIA_KEY + id)
  *  MP4 on video.twimg.com (PLA-34), relayed only if direct playback was refused. */
 type TwitterMedia = { stream: string | null; poster: string | null; failed?: boolean };
 const mediaInFlight = new Map<string, Promise<TwitterMedia>>();
-function fetchTwitterMedia(id: string): Promise<TwitterMedia> {
+function fetchTwitterMedia(id: string, mediaRetry = false): Promise<TwitterMedia> {
   const cached = readXMedia(id);
   if (cached) return Promise.resolve({ stream: videoSrcFor(cached.video), poster: cached.poster });
-  const pending = mediaInFlight.get(id);
+  const pending = mediaRetry ? undefined : mediaInFlight.get(id);
   if (pending) return pending;
   const lookup = (async (): Promise<TwitterMedia> => {
     try {
       // PLA-46: X's syndication endpoint started answering 403 for every post,
       // so the lookup goes through our own /api/x-media (same JSON shape),
       // which falls back to another public source for the same twimg MP4.
-      const endpoint = `/api/x-media?id=${id}`;
+      // v=2: earlier "unavailable" answers were cached at some edges for hours;
+      // a new query string skips those stale entries.
+      const endpoint = `/api/x-media?id=${id}&v=2${mediaRetry ? `&r=${Date.now()}` : ""}`;
       const res = await fetch(endpoint);
       if (!res.ok) return { stream: null, poster: null, failed: true };
       if (!/\bjson\b/i.test(res.headers.get("content-type") ?? "")) return { stream: null, poster: null, failed: true };
@@ -938,10 +940,17 @@ function fetchTwitterMedia(id: string): Promise<TwitterMedia> {
         const url = pickMp4Variant(variants);
         if (url) { writeXMedia(id, url, poster); return { stream: videoSrcFor(url), poster }; }
       }
+      // "Unavailable" can be a stale or temporary answer: check once more with a
+      // fresh lookup before the feed skips the clip.
+      if (!mediaRetry) {
+        await new Promise(r => setTimeout(r, 700));
+        const again = await fetchTwitterMedia(id, true);
+        if (again.stream || again.failed) return again;
+      }
       return { stream: null, poster };
     } catch { return { stream: null, poster: null, failed: true }; /* syndication unavailable */ }
-  })().then(m => { mediaInFlight.delete(id); return m; });
-  mediaInFlight.set(id, lookup);
+  })().then(m => { if (!mediaRetry) mediaInFlight.delete(id); return m; });
+  if (!mediaRetry) mediaInFlight.set(id, lookup);
   return lookup;
 }
 

@@ -88,7 +88,11 @@ export async function resolveXMedia(id) {
   if (s && s.kind === "ok") return { status: 200, body: s.body };
   const f = await viaFxTwitter(id);
   if (f && f.kind === "ok") return { status: 200, body: f.body };
-  if ((s && s.kind === "gone") || (f && f.kind === "gone")) return { status: 200, body: { mediaDetails: [], unavailable: true } };
+  // Only FxTwitter can confirm a post is gone. Syndication answers 403 for
+  // every post, and a "gone" from it is not reliable, so if FxTwitter did not
+  // answer, report a temporary failure (502) and let the app retry instead of
+  // telling the app a playable clip is unavailable.
+  if (f && f.kind === "gone") return { status: 200, body: { mediaDetails: [], unavailable: true } };
   return { status: 502, body: { error: "lookup failed" } };
 }
 
@@ -101,7 +105,9 @@ export default async function handler(request) {
       "content-type": "application/json",
       "access-control-allow-origin": "*",
       // X's file paths are stable, so the lookup can be cached at the edge for a while.
-      "cache-control": status === 200 ? "public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400" : "no-store",
+      // Never cache "unavailable": a temporary upstream miss cached at one edge
+      // kept playable clips marked unavailable there for hours.
+      "cache-control": status === 200 && !body.unavailable ? "public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400" : "no-store",
     },
   });
   if (!/^\d{5,25}$/.test(id)) return send(400, { error: "bad id" });
