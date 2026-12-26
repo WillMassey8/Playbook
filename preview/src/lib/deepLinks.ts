@@ -9,7 +9,8 @@ export type DeepLink =
   | { kind: "import"; url: string }
   | { kind: "paste"; url: string }   // Home Screen quick action: open Paste a link, field prefilled
   | { kind: "category"; catId: string }
-  | { kind: "search"; query: string };
+  | { kind: "search"; query: string }
+  | { kind: "join"; token: string };
 
 const SCHEMES = new Set(["playsave", "playbook"]);
 
@@ -49,6 +50,10 @@ function fromPath(path: string, params: URLSearchParams): DeepLink | null {
   if (head === "search") {
     return { kind: "search", query: firstParam(params, ["q", "query"]) };
   }
+  if (head === "join" || head === "staff-invite") {
+    const token = decodeURIComponent(parts[1] || firstParam(params, ["token", "join", "code"]));
+    return token ? { kind: "join", token } : { kind: "playbook" };
+  }
   return null;
 }
 
@@ -68,6 +73,8 @@ export function parsePlaySaveLink(raw: string | null | undefined): DeepLink | nu
 
     if (/^https?:/i.test(trimmed)) {
       const u = new URL(trimmed);
+      const joinTok = u.searchParams.get("join");
+      if (joinTok) return { kind: "join", token: joinTok.trim() };
       const pb = u.searchParams.get("pb") || u.searchParams.get("deep");
       if (pb) return parsePlaySaveLink(pb.startsWith("playsave:") || pb.startsWith("playbook:") ? pb : `playsave://${pb.replace(/^\/+/, "")}`);
       const hash = u.hash.replace(/^#/, "");
@@ -82,6 +89,8 @@ export function parsePlaySaveLink(raw: string | null | undefined): DeepLink | nu
 
     if (trimmed.startsWith("?")) {
       const params = new URLSearchParams(trimmed.slice(1));
+      const joinTok = params.get("join");
+      if (joinTok) return { kind: "join", token: joinTok.trim() };
       const pb = params.get("pb") || params.get("deep");
       if (pb) return parsePlaySaveLink(pb);
       return null;
@@ -114,6 +123,7 @@ export function webHashForDeepLink(link: DeepLink): string {
       return `#/paste${q}`;
     }
     case "category": return `#/category/${encodeURIComponent(link.catId)}`;
+    case "join": return `#/join/${encodeURIComponent(link.token)}`;
     case "search": {
       const q = link.query ? `?q=${encodeURIComponent(link.query)}` : "";
       return `#/search${q}`;

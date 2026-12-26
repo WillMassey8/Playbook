@@ -1,0 +1,375 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { supabase } from "./supabase";
+import { canonicalizeSourceUrl } from "./urls";
+import { coachLabel, getCoachName } from "./coachName";
+import { awaitEntitlementSync, announceFreeLimit, FREE_SAVED_EVENT } from "./freeLimit";
+
+export type Staff = {
+  id: string;
+  name: string;
+  owner_id: string;
+  invite_token: string;
+  created_at: string;
+};
+
+export type StaffMember = {
+  staff_id: string;
+  user_id: string;
+  role: "owner" | "coach";
+  coach_name: string;
+  joined_at: string;
+};
+
+export type StaffPlay = {
+  id: string;
+  staff_id: string;
+  saved_by: string;
+  saved_by_name: string;
+  source_url: string;
+  title: string | null;
+  category_id: string | null;
+  category_name: string;
+  source_platform: string | null;
+  embed_url: string | null;
+  thumbnail_url: string | null;
+  created_at: string;
+};
+
+export type StaffInvitePreview = {
+  found: boolean;
+  id?: string;
+  name?: string;
+  owner_name?: string;
+  member_count?: number;
+  already_member?: boolean;
+};
+
+export type SaveDestination = "personal" | "staff" | "both";
+
+const ACTIVE_STAFF_KEY = "playbook.activeStaffId.v1";
+const LAST_DEST_KEY = "playbook.saveDestination.v1";
+
+export function formatStaffCoachName(raw?: string | null): string {
+  const s = (raw ?? "").trim();
+  if (!s) return "Coach";
+  if (/^coach\b/i.test(s)) return coachLabel(s.replace(/^coach\s+/i, ""));
+  return coachLabel(s);
+}
+
+export function currentCoachDisplayName(): string {
+  return coachLabel(getCoachName());
+}
+
+export function buildStaffInviteUrl(token: string): string {
+  const origin =
+    typeof window !== "undefined" && window.location?.origin && !window.location.origin.startsWith("file:")
+      ? window.location.origin
+      : "https://playbook-pink.vercel.app";
+  return `${origin}/?join=${encodeURIComponent(token)}`;
+}
+
+export function extractJoinToken(raw: string): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    if (/^(https?|playsave|playbook):/i.test(trimmed)) {
+      const u = new URL(trimmed);
+      const q = u.searchParams.get("join") || u.searchParams.get("token");
+      if (q) return q.trim();
+      const parts = [u.hostname, ...u.pathname.split("/")].filter(Boolean);
+      const idx = parts.findIndex(p => p.toLowerCase() === "join");
+      if (idx >= 0 && parts[idx + 1]) return decodeURIComponent(parts[idx + 1]).trim();
+      const hash = u.hash.replace(/^#/, "");
+      if (hash) return extractJoinToken(hash);
+    }
+    const m = trimmed.match(/(?:join[=/])([a-zA-Z0-9_-]{8,128})/i);
+    if (m?.[1]) return m[1];
+  } catch {
+    // fall through
+  }
+  if (/^[a-zA-Z0-9_-]{8,128}$/.test(trimmed)) return trimmed;
+  return "";
+}
+
+export function getSavedDestination(): SaveDestination {
+  try {
+    const v = localStorage.getItem(LAST_DEST_KEY);
+    if (v === "personal" || v === "staff" || v === "both") return v;
+  } catch { /* ignore */ }
+  return "personal";
+}
+
+export function setSavedDestination(dest: SaveDestination): void {
+  try { localStorage.setItem(LAST_DEST_KEY, dest); } catch { /* ignore */ }
+}
+
+export async function previewStaffInvite(token: string): Promise<StaffInvitePreview> {
+  const clean = extractJoinToken(token);
+  if (!clean) return { found: false };
+  const { data, error } = await supabase.rpc("preview_staff_invite", { p_token: clean });
+  if (error || !data || typeof data !== "object") return { found: false };
+  return data as StaffInvitePreview;
+}
+
+export type SaveStaffPlayInput = {
+  staffId: string;
+  sourceUrl: string;
+  title?: string | null;
+  categoryId?: string | null;
+  categoryName: string;
+  sourcePlatform?: string | null;
+  embedUrl?: string | null;
+  thumbnailUrl?: string | null;
+};
+
+export type SaveStaffPlayResult = {
+  ok: boolean;
+  limitReached?: boolean;
+  error?: string;
+  play?: StaffPlay;
+};
+
+type StaffContextValue = {
+  staffs: Staff[];
+  activeStaff: Staff | null;
+  setActiveStaffId: (id: string) => void;
+  members: StaffMember[];
+  staffPlays: StaffPlay[];
+  loading: boolean;
+  currentUserId: string | null;
+  isOwner: boolean;
+  refresh: () => Promise<void>;
+  createNewStaff: (name: string) => Promise<{ ok: boolean; staff?: Staff; error?: string }>;
+  joinByToken: (token: string) => Promise<{ ok: boolean; staff?: Staff; error?: string }>;
+  removeMember: (staffId: string, targetUserId: string) => Promise<{ ok: boolean; error?: string }>;
+  resetInviteLink: (staffId: string) => Promise<{ ok: boolean; token?: string; error?: string }>;
+  saveToStaff: (input: SaveStaffPlayInput) => Promise<SaveStaffPlayResult>;
+  removeStaffPlay: (playId: string) => Promise<{ ok: boolean; error?: string }>;
+};
+
+const StaffCtx = createContext<StaffContextValue>({
+  staffs: [],
+  activeStaff: null,
+  setActiveStaffId: () => {},
+  members: [],
+  staffPlays: [],
+  loading: false,
+  currentUserId: null,
+  isOwner: false,
+  refresh: async () => {},
+  createNewStaff: async () => ({ ok: false, error: "Not ready" }),
+  joinByToken: async () => ({ ok: false, error: "Not ready" }),
+  removeMember: async () => ({ ok: false, error: "Not ready" }),
+  resetInviteLink: async () => ({ ok: false, error: "Not ready" }),
+  saveToStaff: async () => ({ ok: false, error: "Not ready" }),
+  removeStaffPlay: async () => ({ ok: false, error: "Not ready" }),
+});
+
+export function useStaff(): StaffContextValue {
+  return useContext(StaffCtx);
+}
+
+export function StaffProvider({ authed, children }: { authed: boolean; children: React.ReactNode }) {
+  const [staffs, setStaffs] = useState<Staff[]>([]);
+  const [activeId, setActiveId] = useState<string>(() => {
+    try { return localStorage.getItem(ACTIVE_STAFF_KEY) || ""; } catch { return ""; }
+  });
+  const [members, setMembers] = useState<StaffMember[]>([]);
+  const [staffPlays, setStaffPlays] = useState<StaffPlay[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+
+  const activeStaff = staffs.find(s => s.id === activeId) ?? staffs[0] ?? null;
+  const isOwner = !!(activeStaff && currentUserId && activeStaff.owner_id === currentUserId);
+
+  const setActiveStaffId = useCallback((id: string) => {
+    setActiveId(id);
+    try { localStorage.setItem(ACTIVE_STAFF_KEY, id); } catch { /* ignore */ }
+  }, []);
+
+  const loadDetails = useCallback(async (staffId: string | null) => {
+    if (!staffId) {
+      setMembers([]);
+      setStaffPlays([]);
+      return;
+    }
+    const [mRes, pRes] = await Promise.all([
+      supabase
+        .from("staff_members")
+        .select("staff_id, user_id, role, coach_name, joined_at")
+        .eq("staff_id", staffId)
+        .order("joined_at", { ascending: true }),
+      supabase
+        .from("staff_plays")
+        .select("id, staff_id, saved_by, saved_by_name, source_url, title, category_id, category_name, source_platform, embed_url, thumbnail_url, created_at")
+        .eq("staff_id", staffId)
+        .order("created_at", { ascending: false }),
+    ]);
+    if (!mRes.error && mRes.data) setMembers(mRes.data as StaffMember[]);
+    if (!pRes.error && pRes.data) setStaffPlays(pRes.data as StaffPlay[]);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const uid = sessionData.session?.user?.id ?? null;
+    setCurrentUserId(uid);
+    if (!uid) {
+      setStaffs([]);
+      setMembers([]);
+      setStaffPlays([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from("staffs")
+        .select("id, name, owner_id, invite_token, created_at")
+        .order("created_at", { ascending: true });
+      if (error || !data) {
+        setStaffs([]);
+        setMembers([]);
+        setStaffPlays([]);
+        return;
+      }
+      const list = data as Staff[];
+      setStaffs(list);
+      const chosen = list.find(s => s.id === activeId)?.id ?? list[0]?.id ?? null;
+      if (chosen && chosen !== activeId) {
+        setActiveId(chosen);
+        try { localStorage.setItem(ACTIVE_STAFF_KEY, chosen); } catch { /* ignore */ }
+      }
+      await loadDetails(chosen);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeId, loadDetails]);
+
+  useEffect(() => {
+    if (!authed) {
+      setCurrentUserId(null);
+      setStaffs([]);
+      setMembers([]);
+      setStaffPlays([]);
+      return;
+    }
+    void refresh();
+  }, [authed, refresh]);
+
+  useEffect(() => {
+    if (authed && activeStaff?.id) {
+      void loadDetails(activeStaff.id);
+    }
+  }, [authed, activeStaff?.id, loadDetails]);
+
+  const createNewStaff = useCallback(async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return { ok: false, error: "Enter a staff name." };
+    const { data, error } = await supabase.rpc("create_staff", {
+      p_name: trimmed,
+      p_coach_name: currentCoachDisplayName(),
+    });
+    if (error || !data) return { ok: false, error: error?.message || "Couldn't create staff." };
+    const staff = data as Staff;
+    setStaffs(prev => [...prev.filter(s => s.id !== staff.id), staff]);
+    setActiveStaffId(staff.id);
+    await loadDetails(staff.id);
+    return { ok: true, staff };
+  }, [loadDetails, setActiveStaffId]);
+
+  const joinByToken = useCallback(async (token: string) => {
+    const clean = extractJoinToken(token);
+    if (!clean) return { ok: false, error: "That invite link doesn't look right." };
+    const { data, error } = await supabase.rpc("join_staff_by_token", {
+      p_token: clean,
+      p_coach_name: currentCoachDisplayName(),
+    });
+    if (error || !data) return { ok: false, error: error?.message || "Invite link is invalid or expired." };
+    const staff = data as Staff;
+    setStaffs(prev => [...prev.filter(s => s.id !== staff.id), staff]);
+    setActiveStaffId(staff.id);
+    await loadDetails(staff.id);
+    return { ok: true, staff };
+  }, [loadDetails, setActiveStaffId]);
+
+  const removeMember = useCallback(async (staffId: string, targetUserId: string) => {
+    const { error } = await supabase.rpc("remove_staff_member", {
+      p_staff_id: staffId,
+      p_target_user_id: targetUserId,
+    });
+    if (error) return { ok: false, error: error.message || "Couldn't remove coach." };
+    if (targetUserId === currentUserId) {
+      await refresh();
+    } else {
+      setMembers(prev => prev.filter(m => m.user_id !== targetUserId));
+    }
+    return { ok: true };
+  }, [currentUserId, refresh]);
+
+  const resetInviteLink = useCallback(async (staffId: string) => {
+    const { data, error } = await supabase.rpc("regenerate_staff_invite", { p_staff_id: staffId });
+    if (error || typeof data !== "string") return { ok: false, error: error?.message || "Couldn't reset link." };
+    setStaffs(prev => prev.map(s => (s.id === staffId ? { ...s, invite_token: data } : s)));
+    return { ok: true, token: data };
+  }, []);
+
+  const saveToStaff = useCallback(async (input: SaveStaffPlayInput): Promise<SaveStaffPlayResult> => {
+    let normalized = input.sourceUrl;
+    try { normalized = canonicalizeSourceUrl(input.sourceUrl); } catch { /* keep raw */ }
+
+    await awaitEntitlementSync();
+    const { data, error } = await supabase.rpc("save_staff_play", {
+      p_staff_id: input.staffId,
+      p_source_url: normalized,
+      p_title: input.title ?? null,
+      p_category_id: input.categoryId ?? null,
+      p_category_name: input.categoryName || "Offense",
+      p_source_platform: input.sourcePlatform ?? null,
+      p_embed_url: input.embedUrl ?? null,
+      p_thumbnail_url: input.thumbnailUrl ?? null,
+      p_saved_by_name: currentCoachDisplayName(),
+    });
+
+    if (error) return { ok: false, error: error.message || "Couldn't save to staff." };
+    const res = (data ?? {}) as { ok?: boolean; code?: string; play?: StaffPlay };
+    if (res.code === "free_limit_reached" || res.ok === false) {
+      announceFreeLimit("save", normalized);
+      return { ok: false, limitReached: true, error: "free_limit_reached" };
+    }
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(FREE_SAVED_EVENT));
+    if (res.play) {
+      setStaffPlays(prev => [res.play!, ...prev.filter(p => p.id !== res.play!.id)]);
+    }
+    return { ok: true, play: res.play };
+  }, []);
+
+  const removeStaffPlay = useCallback(async (playId: string) => {
+    const { error } = await supabase.from("staff_plays").delete().eq("id", playId);
+    if (error) return { ok: false, error: error.message || "Couldn't remove play." };
+    setStaffPlays(prev => prev.filter(p => p.id !== playId));
+    return { ok: true };
+  }, []);
+
+  return React.createElement(
+    StaffCtx.Provider,
+    {
+      value: {
+        staffs,
+        activeStaff,
+        setActiveStaffId,
+        members,
+        staffPlays,
+        loading,
+        currentUserId,
+        isOwner,
+        refresh,
+        createNewStaff,
+        joinByToken,
+        removeMember,
+        resetInviteLink,
+        saveToStaff,
+        removeStaffPlay,
+      },
+    },
+    children,
+  );
+}

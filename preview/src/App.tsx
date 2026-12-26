@@ -40,6 +40,23 @@ import { friendlyEmailAuthError, INITIAL_AUTH_LINK } from "./lib/emailAuth";
 import { cleanClipTitle } from "./lib/clipTitle";
 import { rankFeed, newSeed, type RankMeta, type FeedKind } from "./lib/feedRank";
 import { clipKey, getSeen, markSeen, syncSeenFromAccount } from "./lib/feedSeen";
+import {
+  StaffProvider,
+  useStaff,
+  getSavedDestination,
+  setSavedDestination,
+  formatStaffCoachName,
+  type SaveDestination,
+  type StaffPlay,
+} from "./lib/staff";
+import {
+  StaffSegmentControl,
+  SaveDestinationBar,
+  StaffPlaybookView,
+  CreateStaffSheet,
+  JoinStaffSheet,
+  StaffMembersSheet,
+} from "./StaffPlaybook";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, typingHaptic, offerCodeRedeemUrl, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 import { PinGuideVisual, PinStepList, SocialShareVisual, useStepLoop, PIN_STEPS, PIN_STEP_MS } from "./firstrun/ShareGuideArt";
 
@@ -737,6 +754,19 @@ function detectPlatform(url: string): SocialPlatform {
 }
 
 /** Build a play from a clip categorized in the Share Extension. */
+function staffPlayToFeedPlay(sp: StaffPlay): FeedPlay {
+  const base = makeCategorizedPlay(sp.source_url, sp.category_id || "offense", sp.category_name || "Offense");
+  return {
+    ...base,
+    id: `staff-${sp.id}`,
+    title: sp.title || base.title,
+    platform: (sp.source_platform || base.platform) as FeedPlay["platform"],
+    embedUrl: sp.embed_url || (base as FeedPlay).embedUrl,
+    thumbnailUrl: sp.thumbnail_url || (base as FeedPlay).thumbnailUrl,
+    savedAt: `${sp.category_name} · Saved by ${formatStaffCoachName(sp.saved_by_name)}`,
+  } as FeedPlay;
+}
+
 function makeCategorizedPlay(url: string, categoryId: string, categoryName?: string): UserPlayItem {
   let sourceUrl = url;
   try { sourceUrl = canonicalizeSourceUrl(url); } catch {}
@@ -2346,6 +2376,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const { openPicker }                  = usePicker();
   const { plays: libraryPlays, addPlay: addLibraryPlay, removePlay: removeLibraryPlay, movePlay: moveLibraryPlay } = usePlays();
   const { tryConsumeSave: gateSave, requireAuth } = useSaveGate();
+  const { activeStaff, saveToStaff } = useStaff();
   const ownCopy = libraryPlays.find(p => isOwnLibraryPlay(p) && !isInboxPlay(p) && p.sourceUrl === play.sourceUrl);
   useEffect(() => { setSavedTo(ownCopy?.savedAt ?? (play.id.startsWith("user-") || play.id.startsWith("remote-") ? play.savedAt : null)); },
     [ownCopy?.savedAt, play.savedAt, play.id]);
@@ -2363,17 +2394,40 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
       // Over the free limit: show the limit paywall instead of the picker.
       if (!gateSave()) return;
       openPicker({ mode: "save", plays: [play as UserPlayItem],
-      onPick: async (_p, cat) => {
+      onPick: async (_p, cat, dest = "personal") => {
         if (!gateSave()) return { ok: false };
-        const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, cat.name);
-        if (remote.limitReached) return { ok: false };
-        if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
-        const created = { ...makeCategorizedPlay(play.sourceUrl, cat.id, cat.name), title: play.title };
-        addLibraryPlay(created);
-        setSavedTo(cat.name);
+        const wantPersonal = dest === "personal" || dest === "both" || !activeStaff;
+        const wantStaff = (dest === "staff" || dest === "both") && !!activeStaff;
+        let created: UserPlayItem | null = null;
+        if (wantPersonal) {
+          const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, cat.name);
+          if (remote.limitReached) return { ok: false };
+          if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
+          created = { ...makeCategorizedPlay(play.sourceUrl, cat.id, cat.name), title: play.title };
+          addLibraryPlay(created);
+          setSavedTo(cat.name);
+        }
+        if (wantStaff && activeStaff) {
+          const staffRes = await saveToStaff({
+            staffId: activeStaff.id,
+            sourceUrl: play.sourceUrl,
+            title: play.title,
+            categoryId: cat.id,
+            categoryName: cat.name,
+            sourcePlatform: play.platform,
+            embedUrl: (play as { embedUrl?: string }).embedUrl ?? null,
+            thumbnailUrl: (play as { thumbnailUrl?: string }).thumbnailUrl ?? null,
+          });
+          if (staffRes.limitReached) return { ok: false };
+          if (!staffRes.ok) return { ok: false, error: saveErrorMessage(staffRes.error) };
+          if (!wantPersonal) setSavedTo(`Staff · ${cat.name}`);
+        }
         recordSave();
         trackClipSaved("feed", cat);
-        return { ok: true, undo: () => { removeLibraryPlay(created.id); setSavedTo(null); } };
+        return {
+          ok: true,
+          undo: created ? () => { removeLibraryPlay(created!.id); setSavedTo(null); } : undefined,
+        };
       } });
     };
     if (requireAuth && !requireAuth("save", runSavePicker)) return;
@@ -3851,7 +3905,7 @@ type PickerRequest = {
   currentCatId?: string;
   title?: string;
   subtitle?: string;
-  onPick: (play: UserPlayItem, cat: Cat) => Promise<PickResult>;
+  onPick: (play: UserPlayItem, cat: Cat, destination?: SaveDestination) => Promise<PickResult>;
   /** Intake only: drop this clip from the queue (filed or skipped). */
   onAdvance?: (play: UserPlayItem) => void;
   onClosed?: () => void;
@@ -3945,6 +3999,9 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
   const { isDark } = useTheme();
   const T = th(isDark);
   const toast = useToast();
+  const { activeStaff } = useStaff();
+  const [destination, setDestination] = useState<SaveDestination>(() => (activeStaff ? getSavedDestination() : "personal"));
+  const showDestBar = req.mode === "save" && !!activeStaff && !req.inline;
   const reduced = useReducedMotion();
   const [level, setLevel] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -3994,13 +4051,19 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
     if (cat.id === req.currentCatId) return;
     setBusyId(cat.id); setErr(null);
     let res: PickResult;
-    try { res = await req.onPick(play, cat); }
+    const effDest: SaveDestination = showDestBar ? destination : "personal";
+    try { res = await req.onPick(play, cat, effDest); }
     catch { res = { ok: false, error: "Couldn't save — try again." }; }
     if (!res.ok) { setBusyId(null); if (res.error) setErr(res.error); return; }
     pushRecentCat(cat.id);
     haptic("success");
     setFlashId(cat.id);
-    if (!req.silent) toast(`${verb} ${cat.name}`, res.undo ? { action: { label: "Undo", onPress: res.undo }, duration: 5000 } : { duration: 2600 });
+    const toastMsg = effDest === "staff"
+      ? `Saved to Staff · ${cat.name}`
+      : effDest === "both"
+      ? `Saved to My Playbook & Staff`
+      : `${verb} ${cat.name}`;
+    if (!req.silent) toast(toastMsg, res.undo ? { action: { label: "Undo", onPress: res.undo }, duration: 5000 } : { duration: 2600 });
     await wait(reduced ? 0 : 280);
     setBusyId(null); setFlashId(null); setCreating(false); setNewName(""); setQuery("");
     if (req.mode === "intake" && req.plays.length > 1) {
@@ -4194,6 +4257,13 @@ function FilePlaySheet({ req, onClose }: { req: PickerRequest; onClose: () => vo
       {() => (
         <>
           {req.mode === "intake" && !req.inline && <PickerClipPreview key={play.id} play={play as FeedPlay} />}
+          {showDestBar && activeStaff && (
+            <SaveDestinationBar
+              value={destination}
+              staffName={activeStaff.name}
+              onChange={d => { setDestination(d); setSavedDestination(d); }}
+            />
+          )}
           {level && !q && (
             <div style={{ padding: "2px 12px 6px", display: "flex", alignItems: "center", flexShrink: 0 }}>
               <button type="button" onClick={() => drill(null)} aria-label="Back to all categories" data-testid="picker-back" className="pb-tile"
@@ -4510,14 +4580,26 @@ function greetingFor(d: Date): string {
   return h < 5 ? "Late night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
-function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
+function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:(s:Screen)=>void; initialSpace?: "personal" | "staff"; onSpaceConsumed?: () => void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
   const { plays, feed } = usePlays();
+  const { staffPlays, activeStaff } = useStaff();
+  const toast = useToast();
   const T = th(isDark);
+  const [space, setSpace] = useState<"personal" | "staff">(initialSpace ?? "personal");
+  const [showCreateStaff, setShowCreateStaff] = useState(false);
+  const [showJoinStaff, setShowJoinStaff] = useState(false);
+  const [showStaffMembers, setShowStaffMembers] = useState(false);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
   const [newCat, setNewCat] = useState(false);
+  useEffect(() => {
+    if (initialSpace) {
+      setSpace(initialSpace);
+      onSpaceConsumed?.();
+    }
+  }, [initialSpace, onSpaceConsumed]);
   const ownPlays = plays.filter(p => !SAMPLE_IDS.has(p.id));
   const inbox = ownPlays.filter(isInboxPlay);
   const totalSaved = ownPlays.filter(p => !isInboxPlay(p)).length;
@@ -4551,16 +4633,40 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
           </button>
           </div>
         </div>
-        <div style={{ fontSize:13, color:T.textFaint, margin:"4px 0 12px", fontVariantNumeric:"tabular-nums" }}>
-          <span style={{ color: T.accent }}>{plural(totalSaved, "play")}</span>
-          <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
-          {plural(tops.length, "category", "categories")}
+        <div style={{ fontSize:13, color:T.textFaint, margin:"4px 0 10px", fontVariantNumeric:"tabular-nums" }}>
+          {space === "staff" ? (
+            <>
+              <span style={{ color: T.accent }}>{activeStaff ? activeStaff.name : "Shared staff playbook"}</span>
+              {activeStaff && <>
+                <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
+                {plural(staffPlays.length, "play")}
+              </>}
+            </>
+          ) : (
+            <>
+              <span style={{ color: T.accent }}>{plural(totalSaved, "play")}</span>
+              <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
+              {plural(tops.length, "category", "categories")}
+            </>
+          )}
         </div>
+        <StaffSegmentControl value={space} onChange={setSpace} isDark={isDark} staffCount={staffPlays.length} />
         <SearchField value={query} onChange={setQuery} />
       </div>
 
       <div style={{ flex:1, overflowY:"auto", padding:"4px 16px 110px" }} className="hide-scrollbar">
-        {query.trim() ? (
+        {space === "staff" ? (
+          <StaffPlaybookView
+            isDark={isDark}
+            query={query}
+            onOpenPlay={sp => navigate({ id: "clip", playId: `staff-${sp.id}`, from: { id: "playbook" } })}
+            renderThumb={sp => <PlaybookClipPreview play={staffPlayToFeedPlay(sp)} />}
+            onToast={msg => toast(msg)}
+            onCreateClick={() => setShowCreateStaff(true)}
+            onJoinClick={() => setShowJoinStaff(true)}
+            onMembersClick={() => setShowStaffMembers(true)}
+          />
+        ) : query.trim() ? (
           <SearchResults query={query}
             onOpen={p => navigate({ id:"clip", playId:p.id, from:{ id:"playbook" } })}
             onActions={p => setMenu({ play:p, from:{ id:"playbook" } })} />
@@ -4639,6 +4745,27 @@ function PlaybookScreen({ navigate }: { navigate:(s:Screen)=>void }) {
       {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
       {newCat && <NewCategorySheet parentId={null} onClose={() => setNewCat(false)}
         onCreated={c => window.setTimeout(() => navigate({ id:"category", catId:c.id }), 380)} />}
+      {showCreateStaff && (
+        <CreateStaffSheet
+          isDark={isDark}
+          onClose={() => setShowCreateStaff(false)}
+          onCreated={name => { toast(`Created ${name}`); setSpace("staff"); }}
+        />
+      )}
+      {showJoinStaff && (
+        <JoinStaffSheet
+          isDark={isDark}
+          onClose={() => setShowJoinStaff(false)}
+          onJoined={name => { toast(`Joined ${name}`); setSpace("staff"); }}
+        />
+      )}
+      {showStaffMembers && (
+        <StaffMembersSheet
+          isDark={isDark}
+          onClose={() => setShowStaffMembers(false)}
+          onToast={msg => toast(msg)}
+        />
+      )}
     </div>
   );
 }
@@ -5087,7 +5214,9 @@ function ClipPlayerScreen({ playId, from, navigate }:
   const T = th(isDark);
   // Imported plays live alongside the seeded ones, so look through both.
   const { plays: libraryPlays, feed } = usePlays();
-  const plays = useMemo(() => likablePool(libraryPlays, feed), [libraryPlays, feed]);
+  const { staffPlays } = useStaff();
+  const staffFeedPlays = useMemo(() => staffPlays.map(staffPlayToFeedPlay), [staffPlays]);
+  const plays = useMemo(() => [...staffFeedPlays, ...likablePool(libraryPlays, feed)], [staffFeedPlays, libraryPlays, feed]);
   const { likedIds } = useLikes();
 
   // Opening a clip enters the whole set it came from, so a coach can keep
@@ -5673,6 +5802,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, prefillUrl, mandator
   const selectedId = subId !== "" ? subId : parentId;
   const { tryConsumeSave } = useSaveGate();
   const { plays: library } = usePlays();
+  const { activeStaff, saveToStaff } = useStaff();
   const toast = useToast();
   const { openPicker } = usePicker();
   const handedOff = useRef(false);
@@ -5689,16 +5819,32 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, prefillUrl, mandator
     }
     const preview = { ...makeUncategorizedPlay(sourceUrl), title: title.trim() || "New shared clip" };
     openPicker({ mode: "save", plays: [preview],
-      onPick: async (_p, cat) => {
+      onPick: async (_p, cat, dest = "personal") => {
         if (!tryConsumeSave()) return { ok: false };
+        const wantPersonal = dest === "personal" || dest === "both" || !activeStaff;
+        const wantStaff = (dest === "staff" || dest === "both") && !!activeStaff;
         const play: UserPlayItem = { ...makeCategorizedPlay(sourceUrl, cat.id, cat.name),
           title: (title.trim() || `${cat.name} clip`).slice(0, 120) };
-        const remote = await ingestPlayToAccount(sourceUrl, null, play.title, cat.name);
-        if (remote.limitReached) return { ok: false };
-        if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
-        onImported(play);
+        if (wantPersonal) {
+          const remote = await ingestPlayToAccount(sourceUrl, null, play.title, cat.name);
+          if (remote.limitReached) return { ok: false };
+          if (!remote.ok && remote.error !== "Not signed in") return { ok: false, error: saveErrorMessage(remote.error) };
+          onImported(play);
+        }
+        if (wantStaff && activeStaff) {
+          const staffRes = await saveToStaff({
+            staffId: activeStaff.id,
+            sourceUrl,
+            title: play.title,
+            categoryId: cat.id,
+            categoryName: cat.name,
+            sourcePlatform: play.platform,
+          });
+          if (staffRes.limitReached) return { ok: false };
+          if (!staffRes.ok) return { ok: false, error: saveErrorMessage(staffRes.error) };
+        }
         trackClipSaved("paste_link", cat);
-        return { ok: true, undo: () => window.dispatchEvent(new CustomEvent("pb-remove-play", { detail: { id: play.id } })) };
+        return { ok: true, undo: wantPersonal ? () => window.dispatchEvent(new CustomEvent("pb-remove-play", { detail: { id: play.id } })) : undefined };
       } });
     onClose();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -10176,7 +10322,31 @@ export default function App() {
     return () => window.removeEventListener("pb-open-search", openSearch);
   }, []);
 
+  const [pendingJoinToken, setPendingJoinToken] = useState<string | null>(null);
+  const [playbookInitialSpace, setPlaybookInitialSpace] = useState<"personal" | "staff" | undefined>(undefined);
   const appliedDeepLink = useRef<string | null>(null);
+
+  // Detect ?join=<token> even before sign-in so an invite link prompts sign-in and then joins.
+  useEffect(() => {
+    if (!authReady) return;
+    const parsed = parsePlaySaveLink(window.location.href) ?? (window.location.hash ? parsePlaySaveLink(window.location.hash) : null);
+    if (parsed?.kind === "join" && parsed.token) {
+      if (!authed) {
+        const tok = parsed.token;
+        requireAuth("save", () => setPendingJoinToken(tok));
+      } else {
+        setPendingJoinToken(parsed.token);
+      }
+      try {
+        const u = new URL(window.location.href);
+        if (u.searchParams.has("join")) {
+          u.searchParams.delete("join");
+          window.history.replaceState({}, "", u.pathname + u.search + u.hash);
+        }
+      } catch { /* ignore */ }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, authed]);
   useEffect(() => {
     if (!authReady || !authed) return;
 
@@ -10190,6 +10360,7 @@ export default function App() {
       else if (link.kind === "profile") navigate({ id: "profile" });
       else if (link.kind === "search") navigate({ id: "search", query: link.query });
       else if (link.kind === "category") navigate({ id: "category", catId: link.catId });
+      else if (link.kind === "join") { setPendingJoinToken(link.token); }
       else if (link.kind === "import") { setDeepPrefill(""); setDeepImportUrl(link.url); }
       else if (link.kind === "paste") { setDeepPrefill(link.url); setDeepImportUrl(""); }
       else if (link.kind === "clip") {
@@ -10250,6 +10421,7 @@ export default function App() {
       affinity, track: trackSignal, rerankFeed, topCategories, suggestSimilarPlays
     }}>
     <PlaysCtx.Provider value={{ plays: allPlaysList, addPlay, removePlay, movePlay, restorePlay, feed: feedList }}>
+    <StaffProvider authed={authed}>
     <SaveGateCtx.Provider value={{ tryConsumeSave, isPro: effectivePro, savedCount, openUpgrade: () => setShowUpgrade(true), showLimitPaywall, authed, requireAuth }}>
     <PickerCtx.Provider value={{ openPicker: (r: PickerRequest) => setPickerReq(r) }}>
     <ToastProvider>
@@ -10290,7 +10462,7 @@ export default function App() {
                   {screen.id === "feed"
                     ? <FeedScreen />
                     : screen.id === "playbook"
-                    ? <PlaybookScreen navigate={navigate} />
+                    ? <PlaybookScreen navigate={navigate} initialSpace={playbookInitialSpace} onSpaceConsumed={() => setPlaybookInitialSpace(undefined)} />
                     : screen.id === "category"
                     ? <CategoryScreen catId={(screen as any).catId} highlightId={(screen as any).highlightId} navigate={navigate} from={{ id:"category", catId:(screen as any).catId }} />
                     : screen.id === "grid"
@@ -10393,11 +10565,24 @@ export default function App() {
         }}
       />
     )}
+    {pendingJoinToken && authed && (
+      <JoinStaffSheet
+        initialToken={pendingJoinToken}
+        isDark={isDark}
+        onClose={() => setPendingJoinToken(null)}
+        onJoined={() => {
+          setPendingJoinToken(null);
+          setPlaybookInitialSpace("staff");
+          navigate({ id: "playbook" });
+        }}
+      />
+    )}
     {showUpgrade && !showLimit && <UpgradeSheet onClose={() => setShowUpgrade(false)} />}
     {showLimit && !effectivePro && <LimitPaywall onClose={() => setShowLimit(false)} />}
     </ToastProvider>
     </PickerCtx.Provider>
     </SaveGateCtx.Provider>
+    </StaffProvider>
     </PlaysCtx.Provider>
     </AffinityCtx.Provider>
     </StreakCtx.Provider>
