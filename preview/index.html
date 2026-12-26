@@ -13,6 +13,10 @@
     <meta name="apple-mobile-web-app-title" content="PlaySave" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>PlaySave</title>
+    <!-- Preconnect to Supabase + X video/poster CDNs so DNS + TLS finish before first clip -->
+    <link rel="preconnect" href="https://riwjijzjqfdsfocnzria.supabase.co" crossorigin />
+    <link rel="preconnect" href="https://video.twimg.com" />
+    <link rel="preconnect" href="https://pbs.twimg.com" />
     <!-- Self-hosted fonts (no Google Fonts round-trip, no fallback-font flash, works offline). -->
     <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/playfair-display-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />

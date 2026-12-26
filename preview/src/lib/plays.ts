@@ -122,15 +122,56 @@ export type FeedPlayRow = {
   likes?: number | null;
 };
 
-/** Shared feed: every coach's saved clips (de-duped, no user ids). */
-export async function fetchGlobalFeed(limit = 100): Promise<FeedPlayRow[]> {
+const FEED_POOL_CACHE_KEY = "pb.feedPoolCache.v1";
+const FEED_POOL_CACHE_TTL_MS = 12 * 3600e3;
+let pendingFeedPool: Promise<FeedPlayRow[]> | null = null;
+
+/** Synchronous read of cached feed rows for instant t=0 first render on return opens. */
+export function readCachedFeedPool(): FeedPlayRow[] {
+  try {
+    const raw = localStorage.getItem(FEED_POOL_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { t?: number; rows?: FeedPlayRow[] };
+    if (!parsed || !Array.isArray(parsed.rows) || !parsed.t || Date.now() - parsed.t > FEED_POOL_CACHE_TTL_MS) return [];
+    return parsed.rows;
+  } catch { return []; }
+}
+
+/** Save top feed rows locally so the next open starts playing with zero RPC wait. */
+export function writeCachedFeedPool(rows: FeedPlayRow[]): void {
+  if (!rows.length) return;
+  try {
+    localStorage.setItem(FEED_POOL_CACHE_KEY, JSON.stringify({ t: Date.now(), rows: rows.slice(0, 80) }));
+  } catch { /* storage full or private mode */ }
+}
+
+async function fetchGlobalFeedRaw(limit = 1000): Promise<FeedPlayRow[]> {
   // PLA-52: feed_pool & feed_plays are public (zero PII) so logged-out coaches can watch the live feed.
   // PLA-37: the whole candidate pool (the app ranks it per coach); older servers fall back.
   const pool = await supabase.rpc("feed_pool", { max_rows: limit });
-  if (!pool.error && Array.isArray(pool.data)) return pool.data as FeedPlayRow[];
+  if (!pool.error && Array.isArray(pool.data)) {
+    const rows = pool.data as FeedPlayRow[];
+    writeCachedFeedPool(rows);
+    return rows;
+  }
   const { data, error } = await supabase.rpc("feed_plays", { max_rows: Math.min(limit, 200) });
   if (error || !data) return [];
-  return data as FeedPlayRow[];
+  const rows = data as FeedPlayRow[];
+  writeCachedFeedPool(rows);
+  return rows;
+}
+
+/** Kick off feed_pool before React mounts so cold opens don't wait for mount. */
+export function warmFeedPool(limit = 1000): void {
+  if (!pendingFeedPool) {
+    pendingFeedPool = fetchGlobalFeedRaw(limit).finally(() => { pendingFeedPool = null; });
+  }
+}
+
+/** Shared feed: every coach's saved clips (de-duped, no user ids). */
+export async function fetchGlobalFeed(limit = 100): Promise<FeedPlayRow[]> {
+  if (pendingFeedPool) return pendingFeedPool;
+  return fetchGlobalFeedRaw(limit);
 }
 
 /** Update the signed-in coach's play category by canonical source URL. */

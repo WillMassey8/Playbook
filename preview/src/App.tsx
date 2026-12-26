@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext
 import { createPortal } from "react-dom";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
-import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, saveErrorMessage, type FeedPlayRow, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
+import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, readCachedFeedPool, saveErrorMessage, type FeedPlayRow, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
 import { searchPlays } from "./lib/searchPlays";
 import { parsePlaySaveLink, type DeepLink } from "./lib/deepLinks";
 import { canonicalLikeUrl, fetchLikeCounts, fetchOwnLikedUrls, setRemoteLike } from "./lib/likesRemote";
@@ -901,6 +901,10 @@ function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null
     })
     .sort((a, b) => b.bitrate - a.bitrate);
   if (mp4s.length === 0) return null;
+  // PLA-59: on iPhone (390pt viewport), the ~832k-1.2M tier (360p-540p) is sharp
+  // and 2.6x smaller than 720p, cutting mobile time-to-first-frame dramatically.
+  const mobileFast = mp4s.find(v => v.bitrate >= 500_000 && v.bitrate <= 1_250_000);
+  if (mobileFast) return mobileFast.url;
   const within720 = mp4s.find(v => v.shortSide > 0 ? v.shortSide <= 736 : v.bitrate > 0 && v.bitrate <= 2_500_000);
   return (within720 ?? mp4s[mp4s.length - 1]).url;
 }
@@ -963,7 +967,7 @@ function fetchTwitterMedia(id: string, mediaRetry = false): Promise<TwitterMedia
       // which falls back to another public source for the same twimg MP4.
       // v=2: earlier "unavailable" answers were cached at some edges for hours;
       // a new query string skips those stale entries.
-      const endpoint = `/api/x-media?id=${id}&v=2${mediaRetry ? `&r=${Date.now()}` : ""}`;
+      const endpoint = `/api/x-media?id=${id}&v=3${mediaRetry ? `&r=${Date.now()}` : ""}`;
       const res = await fetch(endpoint);
       if (!res.ok) return { stream: null, poster: null, failed: true };
       if (!/\bjson\b/i.test(res.headers.get("content-type") ?? "")) return { stream: null, poster: null, failed: true };
@@ -993,6 +997,60 @@ function fetchTwitterMedia(id: string, mediaRetry = false): Promise<TwitterMedia
   return lookup;
 }
 
+
+/** Resolve up to 4 uncached X clips in a single edge round trip for instant cold opens. */
+const batchInFlight = new Set<string>();
+function prefetchTwitterMediaBatch(urls: string[]) {
+  const ids: string[] = [];
+  for (const u of urls) {
+    const id = extractTweetId(u);
+    if (!id || PREVIEW_LOCAL_STREAM[id] || streamCache.has(id) || readXMedia(id) || mediaInFlight.has(id) || batchInFlight.has(id)) continue;
+    ids.push(id);
+    if (ids.length >= 4) break;
+  }
+  if (ids.length < 2) return;
+  for (const id of ids) batchInFlight.add(id);
+  const req = fetch(`/api/x-media?ids=${ids.join(",")}&v=3`)
+    .then(r => (r.ok && /\bjson\b/i.test(r.headers.get("content-type") ?? "") ? r.json() : null))
+    .then((payload: { items?: Record<string, { mediaDetails?: Array<Record<string, unknown>> }> } | null) => {
+      const items = payload?.items;
+      if (!items || typeof items !== "object") return;
+      for (const id of ids) {
+        const entry = items[id];
+        if (!entry || !Array.isArray(entry.mediaDetails)) continue;
+        const posterMedia = entry.mediaDetails.find(x => typeof x.media_url_https === "string");
+        const poster = (posterMedia?.media_url_https as string | undefined) ?? null;
+        if (poster) { posterCache.set(id, poster); preloadImage(poster); }
+        let foundUrl: string | null = null;
+        for (const media of entry.mediaDetails) {
+          const type = media.type as string | undefined;
+          if (type !== "video" && type !== "animated_gif") continue;
+          const variants = (media.video_info as { variants?: Array<Record<string, unknown>> })?.variants ?? [];
+          const url = pickMp4Variant(variants);
+          if (url) { foundUrl = url; break; }
+        }
+        if (foundUrl) {
+          writeXMedia(id, foundUrl, poster);
+          streamCache.set(id, videoSrcFor(foundUrl));
+        }
+      }
+    })
+    .catch(() => { /* individual fetchTwitterMedia will still resolve */ })
+    .finally(() => { for (const id of ids) batchInFlight.delete(id); });
+  // Let any concurrent single-clip fetch reuse this batch result if it resolves first.
+  for (const id of ids) {
+    if (!mediaInFlight.has(id)) {
+      const p: Promise<TwitterMedia> = req.then(() => {
+        if (mediaInFlight.get(id) === p) mediaInFlight.delete(id);
+        const hit = readXMedia(id);
+        if (hit) return { stream: videoSrcFor(hit.video), poster: hit.poster };
+        return fetchTwitterMedia(id);
+      });
+      mediaInFlight.set(id, p);
+      p.finally(() => { if (mediaInFlight.get(id) === p) mediaInFlight.delete(id); });
+    }
+  }
+}
 
 const posterCache = new Map<string, string | null>();
 /** Poster image for an X video (for playbook thumbnails) — not stored. */
@@ -1518,7 +1576,7 @@ function primeVideo(v: HTMLVideoElement) {
   if (v.dataset.pbPrimed === "1" || v.dataset.pbPrimed === "q") return;
   v.dataset.pbPrimed = "q";
   primeQueue.push(() => {
-    if (!v.isConnected) { delete v.dataset.pbPrimed; primeNext(); return; }
+    if (!v.isConnected || v.dataset.pbWant === "1") { delete v.dataset.pbPrimed; primeNext(); return; }
     v.dataset.pbPrimed = "1";
     let done = false;
     let cap = 0;
@@ -1543,10 +1601,10 @@ function primeVideo(v: HTMLVideoElement) {
 }
 
 /** Coach-owned uploads and temporary X streams — never stored social files. */
-function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, onAudio, failAfterMs = 6000, rate = 1 }: {
+function NativeClipVideo({ src, poster, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, onAudio, failAfterMs = 6000, rate = 1 }: {
   /** Whether the file has an audio track (null = this browser can't tell). */
   onAudio?: (hasAudio: boolean | null) => void;
-  src: string; isActive: boolean; paused: boolean;
+  src: string; poster?: string | null; isActive: boolean; paused: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   warm?: boolean;
   /** How long a preloaded neighbour waits before it starts buffering, so the
@@ -1649,11 +1707,18 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
     v.dataset.pbWant = shouldPlay ? "1" : "0";
     gestureVideos.add(v);
     const blockedPlay = () => { noteAutoplayBlocked(); markBlocked(true); };
+    let abortRetry = 0;
     const kick = () => {
       if (!shouldPlay || !v.paused) return;
       const p = v.play();
       p?.catch?.((e: unknown) => {
-        if ((e as { name?: string })?.name !== "NotAllowedError") return;
+        const name = (e as { name?: string })?.name ?? "";
+        if (name === "AbortError") {
+          // Interrupted by primeVideo pause or rapid swipe: retry cleanly.
+          if (!abortRetry) abortRetry = window.setTimeout(() => { abortRetry = 0; kick(); }, 80);
+          return;
+        }
+        if (name !== "NotAllowedError") return;
         if (!v.muted) {
           // Sound needs a tap in this browser: keep autoplaying muted, unmute on the next touch.
           v.muted = true;
@@ -1723,8 +1788,9 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
     window.addEventListener("pageshow", kick);
     // Silent retry: a clip that should be playing but isn't (autoplay refused,
     // iOS paused it) is nudged again every second. No overlay, no label.
-    const retry = shouldPlay ? window.setInterval(() => { if (v.paused && v.readyState >= 2) kick(); }, 1000) : 0;
+    const retry = shouldPlay ? window.setInterval(() => { if (v.paused && v.readyState >= 1) kick(); }, 400) : 0;
     return () => {
+      if (abortRetry) window.clearTimeout(abortRetry);
       if (retry) window.clearInterval(retry);
       if (stallTimer) window.clearTimeout(stallTimer);
       window.clearTimeout(audioTimer);
@@ -1809,6 +1875,8 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
     <>
       <video
         ref={setVideoEl}
+        autoPlay={isActive}
+        poster={poster || undefined}
         loop muted playsInline
         controls={false}
         disablePictureInPicture
@@ -2506,6 +2574,8 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const tapTimer    = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const togglePause = () => setPaused(p => !p);
+  // PLA-59: every swipe onto a clip must autoplay immediately — never inherit a stale paused state.
+  useEffect(() => { setPaused(false); }, [isActive, play.id]);
 
   // ── Sound (PLA-37) ──
   const soundOn = useFeedSound();
@@ -2555,6 +2625,15 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
       setDoubleTapHeart(true);
       setTimeout(() => setDoubleTapHeart(false), 900);
     } else {
+      // If the video is still loading or paused, tapping starts playback immediately
+      // instead of toggling paused=true (prevents rage-click trap).
+      const v = videoRef.current;
+      if (!videoReady || paused || (v && v.paused)) {
+        setPaused(false);
+        unlockVideos();
+        if (v && v.paused) v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+        return;
+      }
       tapTimer.current = setTimeout(() => {
         tapTimer.current = null;
         togglePause();
@@ -2587,7 +2666,16 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const autoplaySrc = playbackSrc || baseSrc;
   const embedUrl = !autoplaySrc && !igPending && !fbPending && !igImage ? officialEmbedUrl(play as FeedPlay) : null;
   const [embedFailed, setEmbedFailed] = useState(false);
-  const [poster, setPoster] = useState<string | null>((play as FeedPlay).thumbnailUrl ?? null);
+  const initialPoster = () => {
+    const t = (play as FeedPlay).thumbnailUrl;
+    if (t) return t;
+    if (play.platform === "twitter") {
+      const id = extractTweetId(play.sourceUrl);
+      if (id) return posterCache.get(id) ?? readXMedia(id)?.poster ?? null;
+    }
+    return null;
+  };
+  const [poster, setPoster] = useState<string | null>(initialPoster);
   const heroPoster = poster || (fb && fb.poster) || (ig && ig.poster) || null;
   useEffect(() => {
     if (isActive && heroPoster) window.dispatchEvent(new CustomEvent(FEED_HERO_EVENT, { detail: { url: heroPoster } }));
@@ -2602,7 +2690,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     setEmbedFailed(false);
     setLoadFailed(false);
     setTapToPlay(false);
-    setPoster((play as FeedPlay).thumbnailUrl ?? null);
+    setPoster(initialPoster());
   }, [play.id]);
 
   // Only clips on or next to the screen look the poster up themselves; FeedScreen
@@ -2695,11 +2783,12 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         <NativeClipVideo
           key={attempt}
           src={autoplaySrc}
+          poster={heroPoster}
           isActive={isActive}
           paused={paused}
           videoRef={videoRef}
           warm={warm}
-          warmDelayMs={warmRank >= 2 ? 1200 * (warmRank - 1) : 0}
+          warmDelayMs={warmRank === 1 ? 650 : 1400}
           rate={hold.speed}
           onPlaying={() => setVideoReady(true)}
           onBlocked={setTapToPlay}
@@ -2915,9 +3004,9 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
 /** Clips kept mounted + buffered with their first frame decoded: 1 back, 3 ahead.
  *  Anything further is unmounted (decoder and buffer released). */
 const FEED_WARM_BEHIND = 1;
-const FEED_WARM_AHEAD = 3;
+const FEED_WARM_AHEAD = 1;
 /** Clips further ahead only get their stream address and poster fetched. */
-const FEED_PREFETCH_AHEAD = 6;
+const FEED_PREFETCH_AHEAD = 3;
 const preloadedImages = new Map<string, HTMLImageElement>();
 /** Download + decode a poster so it paints the frame the card arrives. */
 function preloadImage(url: string | null | undefined) {
@@ -3006,7 +3095,24 @@ function FeedScreen() {
       if (max > 0) { const m = new Map(top.map(t => [t.catId, t.score / max])); boost = c => m.get(c) ?? 0; }
     } catch { /* no affinity yet */ }
     const src = (playsRef.current ?? []).filter(p => p?.id && !hiddenIds.current.has(p.id) && !exclude?.has(p.id));
-    try { return rankFeed(src, p => feedRankMeta(p, now), getSeen(), { seed, now, categoryBoost: boost }); }
+    try {
+      const ranked = rankFeed(src, p => feedRankMeta(p, now), getSeen(), { seed, now, categoryBoost: boost });
+      // PLA-59: on return opens, promote up to 2 already-resolved clips (still fresh/unseen)
+      // to the top so clip 0 & clip 1 start with 0ms API wait while keeping every open fresh.
+      if (!exclude && ranked.length > 2) {
+        const seen = getSeen();
+        const hot: FeedPlay[] = [];
+        const rest: FeedPlay[] = [];
+        for (const p of ranked) {
+          const id = p.platform === "twitter" ? extractTweetId(p.sourceUrl) : null;
+          const cached = id ? (streamCache.has(id) || !!readXMedia(id)) : false;
+          if (hot.length < 2 && cached && !seen.has(clipKey(p.sourceUrl))) hot.push(p);
+          else rest.push(p);
+        }
+        if (hot.length) return [...hot, ...rest];
+      }
+      return ranked;
+    }
     catch { return src; }
   };
   const buildInitial = (): FeedPlay[] => {
@@ -3058,13 +3164,24 @@ function FeedScreen() {
     if (more.length) setFeedOrder(o => [...o, ...more]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeIdx, feedOrder.length]);
-  // Look ahead: stream address + poster for the next few clips (and the previous one).
+  // Look ahead: batch-resolve upcoming uncached X clips in 1 edge round trip, then warm posters/streams.
   useEffect(() => {
+    const batchUrls: string[] = [];
+    for (let d = 0; d <= FEED_PREFETCH_AHEAD; d++) {
+      const p = feedOrder[activeIdx + d];
+      if (p && p.platform === "twitter" && !p.videoStoragePath) batchUrls.push(p.sourceUrl);
+    }
+    if (batchUrls.length >= 2) prefetchTwitterMediaBatch(batchUrls);
     for (let d = -FEED_WARM_BEHIND; d <= FEED_PREFETCH_AHEAD; d++) {
       const p = feedOrder[activeIdx + d];
       if (p) prefetchClipAssets(p);
     }
   }, [activeIdx, feedOrder]);
+  // Nudge playback immediately whenever the active index advances on swipe.
+  useEffect(() => {
+    const t = window.setTimeout(() => unlockVideos(), 30);
+    return () => window.clearTimeout(t);
+  }, [activeIdx]);
   // Keep a fresh session on the first clip. Overflow anchoring otherwise
   // holds the placeholder card when the signed-in library is prepended.
   const firstId = feedOrder[0]?.id;
@@ -3157,24 +3274,54 @@ function FeedScreen() {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    let width = el.clientWidth;
     let height = el.clientHeight;
-    const onScroll = () => {
-      // Mid-rotation the page height changes before scrollTop does; ignore
-      // those frames so the active clip isn't recomputed from a stale offset.
-      if (!el.clientHeight || el.clientHeight !== height) return;
-      const idx = Math.round(el.scrollTop / el.clientHeight);
-      setActiveIdx(Math.max(0, idx));
+    let rotating = false;
+    let rotTimer = 0;
+    let settleTimer = 0;
+    const syncIdx = () => {
+      if (!el.clientHeight || rotating) return;
+      const raw = Math.round(el.scrollTop / el.clientHeight);
+      const clamped = Math.max(0, Math.min(Math.max(0, orderRef.current.length - 1), raw));
+      setActiveIdx(prev => (prev === clamped ? prev : clamped));
     };
-    // Rotating the phone (or any resize) left the feed parked between two
-    // clips. Re-snap to the clip that was playing.
+    const onScroll = () => {
+      syncIdx();
+      if (settleTimer) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(syncIdx, 120);
+    };
+    const onTouchEnd = () => {
+      window.setTimeout(syncIdx, 80);
+      window.setTimeout(syncIdx, 260);
+    };
+    // Only re-snap on real orientation/width changes (never drop scroll on small iOS bar height shifts).
     const ro = new ResizeObserver(() => {
-      if (!el.clientHeight || el.clientHeight === height) return;
-      height = el.clientHeight;
-      el.scrollTop = activeIdxRef.current * height;
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (!h) return;
+      if (w !== width) {
+        width = w;
+        height = h;
+        rotating = true;
+        el.scrollTop = activeIdxRef.current * height;
+        if (rotTimer) window.clearTimeout(rotTimer);
+        rotTimer = window.setTimeout(() => { rotating = false; }, 180);
+      } else {
+        height = h;
+      }
     });
     ro.observe(el);
-    el.addEventListener("scroll", onScroll, { passive:true });
-    return () => { el.removeEventListener("scroll", onScroll); ro.disconnect(); };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("scrollend", syncIdx, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    return () => {
+      if (rotTimer) window.clearTimeout(rotTimer);
+      if (settleTimer) window.clearTimeout(settleTimer);
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("scrollend", syncIdx);
+      el.removeEventListener("touchend", onTouchEnd);
+      ro.disconnect();
+    };
   }, [feedOrder.length]);
 
   // ── Pull-to-refresh touch handlers ───────────────────────────────────────
@@ -10093,17 +10240,9 @@ export default function App() {
   };
 
   // ── Shared feed: clips every coach has saved (feed_plays RPC) ──────────────
-  const [globalFeed, setGlobalFeed] = useState<UserPlayItem[]>([]);
-  // PLA-58: until the shared pool has answered, don't open on a starter clip that
-  // the pool would immediately replace.
-  const [feedSettled, setFeedSettled] = useState(false);
-  const loadFeed = async () => {
-    let rows: FeedPlayRow[] = [];
-    try { rows = sanitizeFeedRows(await fetchGlobalFeed(1000)); }
-    catch { rows = []; }
-    setFeedSettled(true);
+  const mapFeedRows = (rows: FeedPlayRow[]): UserPlayItem[] => {
     const idByName = new Map(CATEGORIES.map(c => [c.name.toLowerCase(), c.id]));
-    setGlobalFeed(rows.filter(r => r.source_url).map(r => ({
+    return rows.filter(r => r.source_url).map(r => ({
       id: `global-${r.id}`,
       // Auto-pulled X clips with no matching category show as General (no category), not Pass Plays.
       categoryId: (r.category_name && idByName.get(r.category_name.toLowerCase())) || (r.source_kind === "x_auto" ? "" : "1"),
@@ -10123,7 +10262,21 @@ export default function App() {
         saves: r.saves ?? 0,
         likes: r.likes ?? 0,
       } satisfies FeedMetaInfo,
-    } as UserPlayItem)));
+    } as UserPlayItem));
+  };
+  const [globalFeed, setGlobalFeed] = useState<UserPlayItem[]>(() => {
+    const cached = sanitizeFeedRows(readCachedFeedPool());
+    return cached.length ? mapFeedRows(cached) : [];
+  });
+  // PLA-58 / PLA-59: hydrate immediately from local cache when available so return opens
+  // start playing at t=0ms; on a first-ever cold open, still wait for feed_pool.
+  const [feedSettled, setFeedSettled] = useState(() => readCachedFeedPool().length > 0);
+  const loadFeed = async () => {
+    let rows: FeedPlayRow[] = [];
+    try { rows = sanitizeFeedRows(await fetchGlobalFeed(1000)); }
+    catch { rows = []; }
+    setFeedSettled(true);
+    if (rows.length) setGlobalFeed(mapFeedRows(rows));
     window.dispatchEvent(new Event("pb-feed-loaded"));
   };
   useEffect(() => {

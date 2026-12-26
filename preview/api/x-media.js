@@ -1,20 +1,19 @@
 /**
- * PLA-46: resolves an X post to its own video file on video.twimg.com.
+ * PLA-46 / PLA-59: resolves an X post to its own video file on video.twimg.com.
  *
- * The app used to ask X's public syndication endpoint
- * (cdn.syndication.twimg.com/tweet-result) for the MP4 variants. Around
- * Dec 18-21, 2026 that endpoint started answering 403 {"error":"Forbidden."}
- * for every post, so no X clip could find its video and the feed showed
- * blank cards. This lookup asks syndication first (in case it comes back)
- * and otherwise the public FxTwitter API, which returns the same variant
- * list. The answer is shaped like syndication's tweet-result JSON, so the
- * app reads it the same way. Nothing is stored or re-hosted: the app streams
- * the MP4 straight from video.twimg.com.
+ * Calls FxTwitter first (since X's syndication endpoint returns 403 for every post,
+ * calling syndication first added 150ms-2.3s of wasted sequential latency). Falls
+ * back to syndication only if FxTwitter fails. Also supports batch resolution via
+ * ?ids=id1,id2,id3 (up to 8 IDs in parallel at the edge) for instant cold opens.
+ * Nothing is stored or re-hosted: the app streams the MP4 straight from video.twimg.com.
  *
  * GET /api/x-media?id=<tweet id>
- *   200 { mediaDetails: [...] }          same shape as tweet-result
- *   200 { mediaDetails: [], unavailable: true }   post deleted / private / not found
+ *   200 { mediaDetails: [...] }
+ *   200 { mediaDetails: [], unavailable: true }
  *   502 lookup failed (temporary) -> the app retries
+ *
+ * GET /api/x-media?ids=<id1,id2,...> (max 8)
+ *   200 { items: { [id]: { mediaDetails: [...], unavailable?: true } } }
  */
 export const config = { runtime: "edge" };
 
@@ -26,7 +25,7 @@ function syndicationToken(id) {
 
 async function get(url, headers = {}) {
   const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 7000);
+  const t = setTimeout(() => ctl.abort(), 5000);
   try {
     return await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json", ...headers }, redirect: "follow", signal: ctl.signal });
   } finally { clearTimeout(t); }
@@ -84,33 +83,57 @@ async function viaFxTwitter(id) {
 }
 
 export async function resolveXMedia(id) {
-  const s = await viaSyndication(id);
-  if (s && s.kind === "ok") return { status: 200, body: s.body };
+  // FxTwitter first: syndication has been answering 403 for every post since Dec 18-21.
   const f = await viaFxTwitter(id);
   if (f && f.kind === "ok") return { status: 200, body: f.body };
-  // Only FxTwitter can confirm a post is gone. Syndication answers 403 for
-  // every post, and a "gone" from it is not reliable, so if FxTwitter did not
-  // answer, report a temporary failure (502) and let the app retry instead of
-  // telling the app a playable clip is unavailable.
   if (f && f.kind === "gone") return { status: 200, body: { mediaDetails: [], unavailable: true } };
+  // Only fall back to syndication if FxTwitter failed transiently.
+  const s = await viaSyndication(id);
+  if (s && s.kind === "ok") return { status: 200, body: s.body };
   return { status: 502, body: { error: "lookup failed" } };
 }
 
 export default async function handler(request) {
   const url = new URL(request.url, "https://playbook.local");
-  const id = url.searchParams.get("id") || "";
-  const send = (status, body) => new Response(JSON.stringify(body), {
+  const send = (status, body, cacheable = false) => new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json",
       "access-control-allow-origin": "*",
-      // X's file paths are stable, so the lookup can be cached at the edge for a while.
-      // Never cache "unavailable": a temporary upstream miss cached at one edge
-      // kept playable clips marked unavailable there for hours.
-      "cache-control": status === 200 && !body.unavailable ? "public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400" : "no-store",
+      "cache-control": cacheable ? "public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400" : "no-store",
     },
   });
+
+  // Batch lookup: /api/x-media?ids=id1,id2,id3 (max 8)
+  const idsParam = url.searchParams.get("ids");
+  if (idsParam) {
+    const ids = [...new Set(idsParam.split(",").map(s => s.trim()).filter(s => /^\d{5,25}$/.test(s)))].slice(0, 8);
+    if (!ids.length) return send(400, { error: "bad ids" });
+    const settled = await Promise.all(ids.map(async id => {
+      try { return [id, await resolveXMedia(id)]; }
+      catch { return [id, { status: 502, body: { error: "lookup failed" } }]; }
+    }));
+    const items = {};
+    let anyOk = false;
+    let allCacheable = true;
+    for (const [id, r] of settled) {
+      if (r.status === 200) {
+        items[id] = r.body;
+        if (!r.body.unavailable) anyOk = true;
+        else allCacheable = false;
+      } else {
+        allCacheable = false;
+      }
+    }
+    return send(200, { items }, anyOk && allCacheable);
+  }
+
+  const id = url.searchParams.get("id") || "";
   if (!/^\d{5,25}$/.test(id)) return send(400, { error: "bad id" });
-  try { const r = await resolveXMedia(id); return send(r.status, r.body); }
-  catch { return send(502, { error: "lookup failed" }); }
+  try {
+    const r = await resolveXMedia(id);
+    return send(r.status, r.body, r.status === 200 && !r.body.unavailable);
+  } catch {
+    return send(502, { error: "lookup failed" });
+  }
 }

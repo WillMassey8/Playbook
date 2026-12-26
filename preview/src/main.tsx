@@ -5,12 +5,15 @@ import "./simulator.css";
 import App from "./App";
 import ShareSetupMirror from "./ShareSetupMirror";
 import { supabase } from "./lib/supabase";
+import { warmFeedPool } from "./lib/plays";
 import { initAnalytics } from "./lib/analytics";
 import { initTextSize } from "./lib/textSize";
 import { installGlobalHaptics } from "./lib/haptics";
 import { installInputGuard } from "./lib/inputGuard";
 
 // PostHog: skipped on dev / preview / automated runs (see lib/analytics.ts).
+// Start fetching the public play feed immediately in parallel with React boot.
+warmFeedPool(1000);
 initAnalytics(supabase);
 // Follow the iPhone Text Size setting (ease-of-use item 10).
 initTextSize();
