@@ -901,12 +901,14 @@ function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null
     })
     .sort((a, b) => b.bitrate - a.bitrate);
   if (mp4s.length === 0) return null;
-  // PLA-59: on iPhone (390pt viewport), the ~832k-1.2M tier (360p-540p) is sharp
-  // and 2.6x smaller than 720p, cutting mobile time-to-first-frame dramatically.
-  const mobileFast = mp4s.find(v => v.bitrate >= 500_000 && v.bitrate <= 1_250_000);
-  if (mobileFast) return mobileFast.url;
-  const within720 = mp4s.find(v => v.shortSide > 0 ? v.shortSide <= 736 : v.bitrate > 0 && v.bitrate <= 2_500_000);
-  return (within720 ?? mp4s[mp4s.length - 1]).url;
+  // PLA-59: 720p hard minimum — pick 720p MP4 (closest variant >= 720p, capped at 1080p).
+  // Never drop below 720p when a 720p-1080p variant exists.
+  const hd = mp4s
+    .filter(v => (v.shortSide > 0 ? v.shortSide >= 700 && v.shortSide <= 1088 : v.bitrate >= 1_500_000 && v.bitrate <= 11_000_000))
+    .sort((a, b) => (a.shortSide || a.bitrate) - (b.shortSide || b.bitrate));
+  if (hd.length > 0) return hd[0].url;
+  // Fallback only if the source post has no >=720p variant at all: highest MP4 available.
+  return mp4s[0].url;
 }
 
 /** Same-origin relay. Nothing is stored — the edge function streams the temporary CDN URL.
@@ -933,7 +935,7 @@ const streamInFlight = new Map<string, Promise<string | null>>();
 // Resolved X media is remembered on the device so a repeat visit starts without
 // the lookup. X's file paths are stable (no signature), so a long TTL is fine;
 // a clip that fails is dropped (forgetTwitterStream) and looked up again.
-const XMEDIA_KEY = "pb.xmedia.v1.";
+const XMEDIA_KEY = "pb.xmedia.v2.";
 const XMEDIA_TTL_MS = 12 * 3600e3;
 function readXMedia(id: string): { video: string; poster: string | null } | null {
   try {
