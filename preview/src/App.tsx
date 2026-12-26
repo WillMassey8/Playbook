@@ -1840,23 +1840,45 @@ const HOLD_SLOW_Y_TO_FALLBACK = 0.74;
 function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, enabled: boolean) {
   const [speed, setSpeed] = useState<1 | 2 | 0.5>(1);
   const fastRef = useRef(false);
-  const timer = useRef<number | null>(null);
-  const origin = useRef<{ x: number; y: number; mode: 2 | 0.5 } | null>(null);
   const swallowClick = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  // PLA-58: every finger is tracked on its own, so lifting one of two fingers
+  // hands the speed to the finger that is still down.
+  type HoldFinger = { x: number; y: number; mode: 2 | 0.5; timer: number | null; active: boolean; order: number };
+  const fingers = useRef(new Map<number, HoldFinger>());
+  const orderSeq = useRef(0);
+  // Set when the app goes to the background mid-hold: fingers still down are
+  // ignored until they lift, so the speed stays 1x on return.
+  const blocked = useRef(new Set<number>());
 
-  const cancelTimer = () => {
-    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+  const clearFinger = (f: HoldFinger) => {
+    if (f.timer) { window.clearTimeout(f.timer); f.timer = null; }
+  };
+  const applySpeed = () => {
+    let pick: HoldFinger | null = null;
+    for (const f of fingers.current.values()) if (f.active && (!pick || f.order > pick.order)) pick = f;
+    const next: 1 | 2 | 0.5 = pick ? pick.mode : 1;
+    fastRef.current = next !== 1;
+    setSpeed(next);
+    const v = videoRef.current;
+    if (v && v.playbackRate !== next) v.playbackRate = next;
+  };
+  const dropFinger = (id: number) => {
+    blocked.current.delete(id);
+    const f = fingers.current.get(id);
+    if (!f) return;
+    clearFinger(f);
+    fingers.current.delete(id);
+    applySpeed();
   };
   const release = () => {
-    cancelTimer();
-    origin.current = null;
-    if (!fastRef.current) return;
-    fastRef.current = false;
-    setSpeed(1);
-    const v = videoRef.current;
-    if (v) v.playbackRate = 1;
+    for (const f of fingers.current.values()) clearFinger(f);
+    fingers.current.clear();
+    blocked.current.clear();
+    applySpeed();
   };
+  const releaseRef = useRef(release);
+  releaseRef.current = release;
 
   // While a speed hold is active the feed must not scroll (React touch listeners are passive).
   useEffect(() => {
@@ -1864,13 +1886,31 @@ function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, ena
     if (!el) return;
     const onMove = (e: TouchEvent) => { if (fastRef.current && e.cancelable) e.preventDefault(); };
     el.addEventListener("touchmove", onMove, { passive: false });
-    return () => el.removeEventListener("touchmove", onMove);
+    // A finger that lifts outside the card still ends its hold.
+    const onUp = (e: PointerEvent) => { if (fingers.current.has(e.pointerId) || blocked.current.has(e.pointerId)) dropFinger(e.pointerId); };
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    // Backgrounded mid-hold (app switch, screen lock): back to 1x.
+    const onHide = () => {
+      if (document.visibilityState !== "hidden") return;
+      for (const id of fingers.current.keys()) blocked.current.add(id);
+      releaseRef.current();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", () => releaseRef.current());
+    return () => {
+      el.removeEventListener("touchmove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     if (!enabled) release();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
-  useEffect(() => () => cancelTimer(), []);
+  useEffect(() => () => { for (const f of fingers.current.values()) clearFinger(f); }, []);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     swallowClick.current = false;
@@ -1891,25 +1931,27 @@ function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, ena
       if (relY < limit && (!noHold || noHold.hasAttribute("data-hold-info"))) mode = 0.5;
     }
     if (!mode) return;
-    origin.current = { x: e.clientX, y: e.clientY, mode };
-    cancelTimer();
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
+    const id = e.pointerId;
+    const f: HoldFinger = { x: e.clientX, y: e.clientY, mode, timer: null, active: false, order: 0 };
+    fingers.current.set(id, f);
+    f.timer = window.setTimeout(() => {
+      f.timer = null;
       const v = videoRef.current;
-      const o = origin.current;
-      if (!v || v.paused || !o) return;
-      v.playbackRate = o.mode;
-      fastRef.current = true;
+      if (!v || v.paused || fingers.current.get(id) !== f || blocked.current.has(id)) return;
+      f.active = true;
+      f.order = ++orderSeq.current;
       swallowClick.current = true;   // the release is not a pause tap
-      setSpeed(o.mode);
+      applySpeed();
+      v.playbackRate = f.mode;
       haptic("light");
     }, HOLD_FOR_SPEED_MS);
   };
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const o = origin.current;
-    if (!o || fastRef.current) return;
-    if (Math.hypot(e.clientX - o.x, e.clientY - o.y) > 10) { cancelTimer(); origin.current = null; }
+    const f = fingers.current.get(e.pointerId);
+    if (!f || f.active) return;
+    if (Math.hypot(e.clientX - f.x, e.clientY - f.y) > 10) dropFinger(e.pointerId);
   };
+  const onPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => { dropFinger(e.pointerId); };
   const onClickCapture = (e: React.MouseEvent) => {
     if (!swallowClick.current) return;
     swallowClick.current = false;
@@ -1924,9 +1966,9 @@ function useHoldForSpeed(videoRef: React.RefObject<HTMLVideoElement | null>, ena
     rootRef,
     holdHandlers: {
       onPointerDown, onPointerMove,
-      onPointerUp: release, onPointerCancel: release,
+      onPointerUp: onPointerEnd, onPointerCancel: onPointerEnd,
       onClickCapture,
-      onContextMenu: (e: React.MouseEvent) => { if (fastRef.current || timer.current) e.preventDefault(); },
+      onContextMenu: (e: React.MouseEvent) => { if (fastRef.current || [...fingers.current.values()].some(f => f.timer)) e.preventDefault(); },
     },
   };
 }

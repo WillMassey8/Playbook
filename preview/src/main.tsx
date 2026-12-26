@@ -25,3 +25,11 @@ createRoot(document.getElementById("root")!).render(
     {mirror ? <ShareSetupMirror /> : <App />}
   </StrictMode>
 );
+
+// PLA-58: offline fallback page only (see public/sw.js). Page loads stay network-first.
+if (typeof window !== "undefined" && "serviceWorker" in navigator
+    && (window.location.protocol === "https:" || /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname))) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => { /* offline fallback is optional */ });
+  });
+}
