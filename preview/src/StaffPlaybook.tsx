@@ -1016,6 +1016,60 @@ export function StaffMembersSheet({
 }
 
 // ─── 7. Staff Playbook View (inside PlaybookScreen when segment === "staff") ─
+/**
+ * Slim staff controls shown above the shared category grid. The Staff view reuses the
+ * My Playbook layout, so staff name, switching and Members/Invite live in one thin row.
+ */
+export function StaffLibraryBar({
+  isDark,
+  staffs,
+  activeStaff,
+  membersCount,
+  onPickStaff,
+  onMembersClick,
+}: {
+  isDark: boolean;
+  staffs: { id: string; name: string }[];
+  activeStaff: { id: string; name: string };
+  membersCount: number;
+  onPickStaff: (id: string) => void;
+  onMembersClick: () => void;
+}) {
+  const text = isDark ? "#FFFFFF" : PALETTE.ink;
+  const sec = isDark ? "rgba(255,255,255,0.62)" : PALETTE.ash;
+  return (
+    <div data-testid="staff-library-bar" style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, fontFamily: PALETTE.sans }}>
+      {staffs.length > 1 ? (
+        <div className="hide-scrollbar" style={{ display: "flex", gap: 6, overflowX: "auto", flex: 1, minWidth: 0 }}>
+          {staffs.map(st => {
+            const active = st.id === activeStaff.id;
+            return (
+              <button key={st.id} type="button" data-testid={active ? "staff-active-name" : undefined}
+                onClick={() => { haptic("selection"); onPickStaff(st.id); }}
+                style={{ minHeight: 32, padding: "0 12px", borderRadius: 999, border: "none", cursor: "pointer", whiteSpace: "nowrap",
+                  background: active ? PALETTE.ink : (isDark ? "rgba(255,255,255,0.08)" : "rgba(11,36,20,0.07)"),
+                  color: active ? "#FFFFFF" : sec, fontSize: 13, fontWeight: 600 }}>
+                {st.name}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div data-testid="staff-active-name" style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: text,
+          whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          {activeStaff.name}
+        </div>
+      )}
+      <button type="button" data-testid="staff-members-pill" onClick={() => { haptic("light"); onMembersClick(); }}
+        style={{ minHeight: 32, padding: "0 12px", borderRadius: 999, border: "none", cursor: "pointer", flexShrink: 0,
+          background: isDark ? "rgba(255,255,255,0.10)" : PALETTE.white, boxShadow: isDark ? "none" : "0 1px 3px rgba(0,0,0,0.08)",
+          color: text, fontSize: 13, fontWeight: 700, whiteSpace: "nowrap" }}>
+        {membersCount} {membersCount === 1 ? "coach" : "coaches"} · Members
+      </button>
+    </div>
+  );
+}
+
 export function StaffPlaybookView({
   isDark,
   query,

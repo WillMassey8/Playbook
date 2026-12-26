@@ -51,6 +51,7 @@ import {
 } from "./lib/staff";
 import {
   StaffSegmentControl,
+  StaffLibraryBar,
   SaveDestinationBar,
   StaffPlaybookView,
   CreateStaffSheet,
@@ -763,6 +764,7 @@ function staffPlayToFeedPlay(sp: StaffPlay): FeedPlay {
     platform: (sp.source_platform || base.platform) as FeedPlay["platform"],
     embedUrl: sp.embed_url || (base as FeedPlay).embedUrl,
     thumbnailUrl: sp.thumbnail_url || (base as FeedPlay).thumbnailUrl,
+    addedAt: sp.created_at ? new Date(sp.created_at) : (base as UserPlayItem).addedAt,
     savedAt: `${sp.category_name} · Saved by ${formatStaffCoachName(sp.saved_by_name)}`,
   } as FeedPlay;
 }
@@ -2050,7 +2052,7 @@ function TileCaption({ play }: { play: FeedPlay }) {
 type Screen =
   | { id:"feed" }
   | { id:"playbook" }
-  | { id:"category"; catId:string; highlightId?:string }
+  | { id:"category"; catId:string; highlightId?:string; staff?:boolean }
   | { id:"grid"; catId:string; label:string }
   | { id:"clip"; playId:string; from:Screen }
   | { id:"liked" }
@@ -3572,15 +3574,17 @@ function SearchField({ value, onChange, placeholder, autoFocus }: {
   );
 }
 
-function SearchResults({ query, onOpen, onActions }: {
+function SearchResults({ query, onOpen, onActions, plays: playsOverride }: {
   query: string;
   onOpen: (play: UserPlayItem) => void;
   onActions: (play: UserPlayItem) => void;
+  /** Staff space: search the shared staff plays instead of the coach's own. */
+  plays?: UserPlayItem[];
 }) {
   const { isDark } = useTheme();
   const T = th(isDark);
   const { plays } = usePlays();
-  const own = plays.filter(p => isOwnLibraryPlay(p) && !isInboxPlay(p));
+  const own = playsOverride ?? plays.filter(p => isOwnLibraryPlay(p) && !isInboxPlay(p));
   const hits = searchPlays(own, query, CATEGORIES);
   if (!query.trim()) return null;
   if (hits.length === 0) {
@@ -4580,14 +4584,26 @@ function greetingFor(d: Date): string {
   return h < 5 ? "Late night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
+let playbookSpaceMemory: "personal" | "staff" = "personal";
+
 function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:(s:Screen)=>void; initialSpace?: "personal" | "staff"; onSpaceConsumed?: () => void }) {
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
   const { plays, feed } = usePlays();
-  const { staffPlays, activeStaff } = useStaff();
+  const { staffPlays, activeStaff, staffs: staffsList, members: staffMembers, setActiveStaffId } = useStaff();
+  const staffLibraryPlays = useMemo(() => staffPlays.map(staffPlayToFeedPlay) as UserPlayItem[], [staffPlays]);
+  const staffInCat = (catId: string) => { const ids = descendantIds(catId); return staffLibraryPlays.filter(p => ids.has(p.categoryId)); };
+  const staffRecentIn = (catId: string, n: number) => staffInCat(catId)
+    .sort((a, b) => b.addedAt.getTime() - a.addedAt.getTime()).slice(0, n);
+  const staffCatMeta = (catId: string) => {
+    const n = staffInCat(catId).length;
+    const k = children(catId).length;
+    return k ? `${plural(n, "play")} · ${plural(k, "subcategory", "subcategories")}` : plural(n, "play");
+  };
   const toast = useToast();
   const T = th(isDark);
-  const [space, setSpace] = useState<"personal" | "staff">(initialSpace ?? "personal");
+  const [space, setSpaceState] = useState<"personal" | "staff">(initialSpace ?? playbookSpaceMemory);
+  const setSpace = (next: "personal" | "staff") => { playbookSpaceMemory = next; setSpaceState(next); };
   const [showCreateStaff, setShowCreateStaff] = useState(false);
   const [showJoinStaff, setShowJoinStaff] = useState(false);
   const [showStaffMembers, setShowStaffMembers] = useState(false);
@@ -4596,7 +4612,8 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
   const [newCat, setNewCat] = useState(false);
   useEffect(() => {
     if (initialSpace) {
-      setSpace(initialSpace);
+      playbookSpaceMemory = initialSpace;
+      setSpaceState(initialSpace);
       onSpaceConsumed?.();
     }
   }, [initialSpace, onSpaceConsumed]);
@@ -4634,14 +4651,14 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
           </div>
         </div>
         <div style={{ fontSize:13, color:T.textFaint, margin:"4px 0 10px", fontVariantNumeric:"tabular-nums" }}>
-          {space === "staff" ? (
+          {space === "staff" && activeStaff ? (
             <>
-              <span style={{ color: T.accent }}>{activeStaff ? activeStaff.name : "Shared staff playbook"}</span>
-              {activeStaff && <>
-                <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
-                {plural(staffPlays.length, "play")}
-              </>}
+              <span style={{ color: T.accent }}>{plural(staffPlays.length, "play")}</span>
+              <span style={{ margin:"0 6px", opacity:0.4 }}>·</span>
+              {plural(tops.length, "category", "categories")}
             </>
+          ) : space === "staff" ? (
+            <span style={{ color: T.accent }}>Shared staff playbook</span>
           ) : (
             <>
               <span style={{ color: T.accent }}>{plural(totalSaved, "play")}</span>
@@ -4655,7 +4672,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
       </div>
 
       <div style={{ flex:1, overflowY:"auto", padding:"4px 16px 110px" }} className="hide-scrollbar">
-        {space === "staff" ? (
+        {space === "staff" && !activeStaff ? (
           <StaffPlaybookView
             isDark={isDark}
             query={query}
@@ -4666,6 +4683,61 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
             onJoinClick={() => setShowJoinStaff(true)}
             onMembersClick={() => setShowStaffMembers(true)}
           />
+        ) : space === "staff" && activeStaff && query.trim() ? (
+          <SearchResults query={query} plays={staffLibraryPlays}
+            onOpen={p => navigate({ id:"clip", playId:p.id, from:{ id:"playbook" } })}
+            onActions={() => {}} />
+        ) : space === "staff" && activeStaff ? (
+          <div data-testid="staff-playbook-view">
+          <StaffLibraryBar isDark={isDark} staffs={staffsList} activeStaff={activeStaff} membersCount={staffMembers.length}
+            onPickStaff={setActiveStaffId} onMembersClick={() => setShowStaffMembers(true)} />
+          <StreakCard />
+
+          <div data-testid="category-grid" style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"18px 12px", marginTop:16 }}>
+            <PressCard testId="category-card" ariaLabel={`Liked Plays, ${plural(liked.length, "play")}`} onClick={() => navigate({ id:"liked" })}>
+              <div style={{ aspectRatio:"1 / 1", width:"100%", borderRadius:16, overflow:"hidden",
+                background: isDark ? "rgba(255,77,77,0.14)" : "#fde8e8", position:"relative" }}>
+                {liked.length ? (
+                  <div style={{ display:"grid", gridTemplateColumns:"2fr 1fr", gridTemplateRows:"1fr 1fr", gap:2, height:"100%" }}>
+                    {[0,1,2].map(i => (
+                      <div key={i} style={{ gridRow: i === 0 ? "1 / span 2" : undefined, position:"relative", background:"#2a1214", overflow:"hidden" }}>
+                        {liked[i] && <PlaybookClipPreview play={liked[i] as FeedPlay} />}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <svg width="40" height="36" viewBox="0 0 20 18" aria-hidden="true" style={{ position:"absolute", left:"50%", top:"50%", transform:"translate(-50%,-50%)" }}>
+                    <path d="M10 16.5S1 11 1 5.5a4.5 4.5 0 018.54-1.97L10 4l.46-.47A4.5 4.5 0 0119 5.5C19 11 10 16.5 10 16.5z" fill="#c0392b" />
+                  </svg>
+                )}
+              </div>
+              <div style={{ fontSize:15, fontWeight:600, color:T.text, marginTop:8, letterSpacing:"-0.01em" }}>Liked Plays</div>
+              <div style={{ fontSize:12.5, color:T.textFaint, marginTop:1 }}>{plural(liked.length, "play")}</div>
+            </PressCard>
+
+            {tops.map(cat => (
+              <PressCard key={cat.id} testId="category-card" ariaLabel={`${cat.name}, ${staffCatMeta(cat.id)}`}
+                onClick={() => navigate({ id:"category", catId:cat.id, staff:true })}>
+                <div style={{ aspectRatio:"1 / 1", width:"100%" }}><CategoryCollage catId={cat.id} plays={staffRecentIn(cat.id, 3)} /></div>
+                <div style={{ display:"flex", alignItems:"center", gap:7, marginTop:8, minWidth:0 }}>
+                  <span style={{ width:8, height:8, borderRadius:"50%", flexShrink:0, background:catColor(cat.id) }} />
+                  <span style={{ fontSize:15, fontWeight:600, color:T.text, letterSpacing:"-0.01em",
+                    whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{cat.name}</span>
+                </div>
+                <div style={{ fontSize:15, color:T.textSec, marginTop:2 }}>{staffCatMeta(cat.id)}</div>
+              </PressCard>
+            ))}
+
+            <PressCard testId="category-card-new" ariaLabel="New category" onClick={() => setNewCat(true)}>
+              <div style={{ aspectRatio:"1 / 1", width:"100%", borderRadius:16, boxSizing:"border-box",
+                border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : STEEP.dove}`,
+                display:"flex", alignItems:"center", justifyContent:"center" }}>
+                <svg width="22" height="22" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.6" strokeLinecap="round" /></svg>
+              </div>
+              <div style={{ fontSize:15, fontWeight:600, color:T.textSec, marginTop:8 }}>New category</div>
+            </PressCard>
+          </div>
+          </div>
         ) : query.trim() ? (
           <SearchResults query={query}
             onOpen={p => navigate({ id:"clip", playId:p.id, from:{ id:"playbook" } })}
@@ -4771,13 +4843,15 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
 }
 
 // ─── CATEGORY SCREEN (Pinterest board: sections row, then all plays) ─────────
-function CategoryScreen({ catId, navigate, highlightId }: { catId:string; navigate:(s:Screen)=>void; from?:Screen; highlightId?:string }) {
+function CategoryScreen({ catId, navigate, highlightId, staff = false }: { catId:string; navigate:(s:Screen)=>void; from?:Screen; highlightId?:string; staff?:boolean }) {
   const highlightRef = useRef<HTMLDivElement>(null);
   const { isDark } = useTheme();
   const T = th(isDark);
   const toast = useToast();
   const { openPicker } = usePicker();
   const { plays, removePlay, restorePlay, movePlay } = usePlays();
+  const { staffPlays } = useStaff();
+  const staffLibraryPlays = useMemo(() => staffPlays.map(staffPlayToFeedPlay) as UserPlayItem[], [staffPlays]);
   const [query, setQuery] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -4793,11 +4867,19 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
   const parent = cat.parentId ? CATEGORIES.find(c => c.id === cat.parentId) : null;
   const kids = children(cat.id);
   void plays; // re-render when the library changes
-  const all = playsInCat(cat.id).filter(p => !isInboxPlay(p))
+  const staffIds = descendantIds(cat.id);
+  const all = (staff ? staffLibraryPlays.filter(p => staffIds.has(p.categoryId)) : playsInCat(cat.id).filter(p => !isInboxPlay(p)))
     .sort((a, b) => b.addedAt.getTime() - a.addedAt.getTime());
   const q = query.trim();
   const shown = q ? searchPlays(all, q, CATEGORIES) : all;
-  const thisScreen: Screen = { id:"category", catId };
+  const thisScreen: Screen = { id:"category", catId, staff };
+  const catLink = (id: string): Screen => ({ id:"category", catId: id, staff });
+  const staffCountIn = (id: string) => { const ids = descendantIds(id); return staffLibraryPlays.filter(p => ids.has(p.categoryId)).length; };
+  const staffRecent = (id: string, n: number) => staffLibraryPlays.filter(p => descendantIds(id).has(p.categoryId))
+    .sort((a, b) => b.addedAt.getTime() - a.addedAt.getTime()).slice(0, n);
+  const metaText = staff
+    ? (children(cat.id).length ? `${plural(all.length, "play")} · ${plural(children(cat.id).length, "subcategory", "subcategories")}` : plural(all.length, "play"))
+    : catMeta(cat.id);
 
   function toggle(id: string) {
     setSelected(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -4836,13 +4918,13 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
       <div style={{ padding:"calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 8px 0", flexShrink:0,
         display:"flex", alignItems:"center", justifyContent:"space-between" }}>
         <button type="button" data-testid="nav-back" aria-label={`Back to ${backLabel}`}
-          onClick={() => navigate(parent ? { id:"category", catId: parent.id } : { id:"playbook" })}
+          onClick={() => navigate(parent ? catLink(parent.id) : { id:"playbook" })}
           style={{ height:44, minWidth:44, padding:"0 8px", border:"none", background:"none", cursor:"pointer",
             display:"flex", alignItems:"center", gap:6, color:T.text, fontSize:16, fontFamily:STEEP.sans }}>
           <svg width="9" height="16" viewBox="0 0 8 14" aria-hidden="true"><path d="M7 1L1 7l6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
           {backLabel}
         </button>
-        {all.length > 0 && (
+        {all.length > 0 && !staff && (
           <button type="button" data-testid="select-toggle" onClick={() => selecting ? endSelect() : setSelecting(true)}
             style={{ height:44, padding:"0 12px", border:"none", background:"none", cursor:"pointer",
               color:T.text, fontSize:16, fontWeight:600, fontFamily:STEEP.sans }}>
@@ -4856,7 +4938,7 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
           <h1 style={{ margin:0, fontSize:30, fontWeight:400, color:T.text, fontFamily:STEEP.serif,
             letterSpacing:"-0.03em", lineHeight:1.1 }}>{cat.name}</h1>
           <div style={{ fontSize:13, color:T.textFaint, marginTop:4 }}>
-            {selecting ? (selected.size ? `${selected.size} selected` : "Tap plays to select") : catMeta(cat.id)}
+            {selecting ? (selected.size ? `${selected.size} selected` : "Tap plays to select") : metaText}
           </div>
         </div>
 
@@ -4866,12 +4948,12 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
             <div className="hide-scrollbar" data-testid="subcategory-row"
               style={{ display:"flex", gap:10, overflowX:"auto", padding:"0 20px 4px", scrollSnapType:"x proximity" }}>
               {kids.map(k => {
-                const n = playsInCat(k.id).filter(p => !isInboxPlay(p)).length;
+                const n = staff ? staffCountIn(k.id) : playsInCat(k.id).filter(p => !isInboxPlay(p)).length;
                 return (
                   <PressCard key={k.id} testId="subcategory-card" ariaLabel={`${k.name}, ${plural(n, "play")}`}
-                    onClick={() => navigate({ id:"category", catId:k.id })}
+                    onClick={() => navigate(catLink(k.id))}
                     style={{ width:120, flexShrink:0, scrollSnapAlign:"start" }}>
-                    <div style={{ width:120, aspectRatio:"3 / 4", opacity: n ? 1 : 0.85 }}><CategoryCollage catId={k.id} radius={14} /></div>
+                    <div style={{ width:120, aspectRatio:"3 / 4", opacity: n ? 1 : 0.85 }}><CategoryCollage catId={k.id} radius={14} plays={staff ? staffRecent(k.id, 3) : undefined} /></div>
                     <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:6, minWidth:0 }}>
                       <span style={{ width:7, height:7, borderRadius:"50%", flexShrink:0, background:catColor(k.id) }} />
                       <span style={{ fontSize:14, fontWeight:600, color:T.text, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{k.name}</span>
@@ -4880,7 +4962,7 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
                   </PressCard>
                 );
               })}
-              <PressCard testId="subcategory-new" ariaLabel={`New subcategory in ${cat.name}`} onClick={() => setNewSub(true)}
+              {!staff && <PressCard testId="subcategory-new" ariaLabel={`New subcategory in ${cat.name}`} onClick={() => setNewSub(true)}
                 style={{ width:120, flexShrink:0 }}>
                 <div style={{ width:120, aspectRatio:"3 / 4", borderRadius:14, boxSizing:"border-box",
                   border:`1.5px dashed ${isDark ? "rgba(255,255,255,0.22)" : STEEP.dove}`,
@@ -4888,7 +4970,7 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
                   <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke={T.textSec} strokeWidth="1.6" strokeLinecap="round" /></svg>
                 </div>
                 <div style={{ fontSize:14, fontWeight:600, color:T.textSec, marginTop:6 }}>New</div>
-              </PressCard>
+              </PressCard>}
             </div>
           </div>
         )}
@@ -4921,11 +5003,18 @@ function CategoryScreen({ catId, navigate, highlightId }: { catId:string; naviga
                   className={p.id === highlightId ? "pb-just-saved" : undefined} style={{ position:"relative" }}>
                   <LibraryTile play={p} from={thisScreen}
                     navigate={selecting ? () => toggle(p.id) : navigate}
-                    onActions={!selecting && isOwnLibraryPlay(p) ? (play => setMenu({ play, from: thisScreen })) : undefined}
+                    onActions={!selecting && !staff && isOwnLibraryPlay(p) ? (play => setMenu({ play, from: thisScreen })) : undefined}
                     ariaLabel={selecting ? `${isSel ? "Deselect" : "Select"} ${p.title}` : `Play ${p.title}`}
                     selected={selecting ? isSel : undefined}>
                     <PlaybookClipPreview play={p as FeedPlay} />
                     <TileCaption play={p as FeedPlay} />
+                    {staff && p.id.startsWith("staff-") && (
+                      <div data-testid="staff-play-attribution" style={{ position:"absolute", left:6, right:6, bottom:5, fontSize:9.5, fontWeight:600,
+                        color:"rgba(255,255,255,0.92)", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis", pointerEvents:"none",
+                        textShadow:"0 1px 2px rgba(0,0,0,0.6)" }}>
+                        {(p.savedAt ?? "").split(" · ").slice(1).join(" · ")}
+                      </div>
+                    )}
                     {sub && !selecting && (
                       <div style={{ position:"absolute", top:6, left:6, maxWidth:"70%", fontSize:9.5, fontWeight:600,
                         color:"#fff", background:"rgba(0,0,0,0.5)", backdropFilter:"blur(6px)", borderRadius:999,
@@ -10464,7 +10553,7 @@ export default function App() {
                     : screen.id === "playbook"
                     ? <PlaybookScreen navigate={navigate} initialSpace={playbookInitialSpace} onSpaceConsumed={() => setPlaybookInitialSpace(undefined)} />
                     : screen.id === "category"
-                    ? <CategoryScreen catId={(screen as any).catId} highlightId={(screen as any).highlightId} navigate={navigate} from={{ id:"category", catId:(screen as any).catId }} />
+                    ? <CategoryScreen catId={(screen as any).catId} highlightId={(screen as any).highlightId} staff={!!(screen as any).staff} navigate={navigate} from={{ id:"category", catId:(screen as any).catId }} />
                     : screen.id === "grid"
                     ? <CategoryScreen catId={screenCatId ?? ""} navigate={navigate} />
                     : screen.id === "clip"
