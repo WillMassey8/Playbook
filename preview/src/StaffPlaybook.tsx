@@ -305,7 +305,7 @@ function StaffModalSheet({
       style={{
         position: "absolute",
         inset: 0,
-        zIndex: 140,
+        zIndex: 960,
         background: "rgba(11,36,20,0.48)",
         backdropFilter: "blur(6px)",
         WebkitBackdropFilter: "blur(6px)",

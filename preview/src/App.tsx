@@ -756,10 +756,14 @@ function detectPlatform(url: string): SocialPlatform {
 
 /** Build a play from a clip categorized in the Share Extension. */
 function staffPlayToFeedPlay(sp: StaffPlay): FeedPlay {
-  const base = makeCategorizedPlay(sp.source_url, sp.category_id || "offense", sp.category_name || "Offense");
+  // File by category name so staff plays land in the same tile as the coach's own copy,
+  // even when the stored id came from another coach's custom category.
+  const byName = sp.category_name ? findCatByName(sp.category_name) : undefined;
+  const base = makeCategorizedPlay(sp.source_url, byName?.id || sp.category_id || "offense", sp.category_name || "Offense");
   return {
     ...base,
     id: `staff-${sp.id}`,
+    categoryId: byName?.id || base.categoryId,
     title: sp.title || base.title,
     platform: (sp.source_platform || base.platform) as FeedPlay["platform"],
     embedUrl: sp.embed_url || (base as FeedPlay).embedUrl,
@@ -10517,15 +10521,27 @@ export default function App() {
   const appliedDeepLink = useRef<string | null>(null);
 
   // Detect ?join=<token> even before sign-in so an invite link prompts sign-in and then joins.
+  // The token is kept in localStorage because sign-in can leave the page (Apple/Google redirect
+  // back to the bare origin, email confirmation links) and the ?join= is stripped from the URL.
   useEffect(() => {
     if (!authReady) return;
     const parsed = parsePlaySaveLink(window.location.href) ?? (window.location.hash ? parsePlaySaveLink(window.location.hash) : null);
+    let stored: string | null = null;
+    try {
+      const raw = localStorage.getItem("playbook.pendingJoin.v1");
+      if (raw) {
+        const j = JSON.parse(raw) as { token?: string; at?: number };
+        if (j?.token && Date.now() - (j.at ?? 0) < 24 * 3600 * 1000) stored = j.token;
+        else localStorage.removeItem("playbook.pendingJoin.v1");
+      }
+    } catch { /* ignore */ }
     if (parsed?.kind === "join" && parsed.token) {
+      const tok = parsed.token;
+      try { localStorage.setItem("playbook.pendingJoin.v1", JSON.stringify({ token: tok, at: Date.now() })); } catch { /* ignore */ }
       if (!authed) {
-        const tok = parsed.token;
         requireAuth("save", () => setPendingJoinToken(tok));
       } else {
-        setPendingJoinToken(parsed.token);
+        setPendingJoinToken(tok);
       }
       try {
         const u = new URL(window.location.href);
@@ -10534,6 +10550,9 @@ export default function App() {
           window.history.replaceState({}, "", u.pathname + u.search + u.hash);
         }
       } catch { /* ignore */ }
+    } else if (stored && authed) {
+      // Came back from sign-in without the invite in the URL: finish the join.
+      setPendingJoinToken(stored);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, authed]);
@@ -10759,8 +10778,9 @@ export default function App() {
       <JoinStaffSheet
         initialToken={pendingJoinToken}
         isDark={isDark}
-        onClose={() => setPendingJoinToken(null)}
+        onClose={() => { try { localStorage.removeItem("playbook.pendingJoin.v1"); } catch { /* ignore */ } setPendingJoinToken(null); }}
         onJoined={() => {
+          try { localStorage.removeItem("playbook.pendingJoin.v1"); } catch { /* ignore */ }
           setPendingJoinToken(null);
           setPlaybookInitialSpace("staff");
           navigate({ id: "playbook" });
