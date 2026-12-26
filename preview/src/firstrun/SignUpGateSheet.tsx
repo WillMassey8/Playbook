@@ -31,7 +31,7 @@ import {
   setCoachName,
 } from "../lib/coachName";
 import { friendlyEmailAuthError } from "../lib/emailAuth";
-import { track } from "../lib/analytics";
+import { tagExperiment, track } from "../lib/analytics";
 
 export type SignUpTrigger = "save" | "share" | "like" | "playbook" | "profile";
 
@@ -51,7 +51,7 @@ const C = {
 const META_PENDING_KEY = "playbook.metaRegPending.v1";
 
 const COPY: Record<SignUpTrigger, { title: string; sub: string }> = {
-  save: { title: "Save this play", sub: "Sign up free to keep it in your playbook." },
+  save: { title: "Keep this play", sub: "One tap to sign in free — this play saves straight to your playbook." },
   share: { title: "Share this play", sub: "Sign up free to share plays with your staff." },
   like: { title: "Like this play", sub: "Sign up free to like plays and tune your feed." },
   playbook: { title: "Your playbook", sub: "Sign up free to build and sync your playbook." },
@@ -134,6 +134,9 @@ export default function SignUpGateSheet({
 
   useEffect(() => {
     track("signup_gate_viewed", { trigger });
+    if (trigger === "save") {
+      tagExperiment("experiment_exp03_signin_copy", "continuity_v1");
+    }
   }, [trigger]);
 
   /**

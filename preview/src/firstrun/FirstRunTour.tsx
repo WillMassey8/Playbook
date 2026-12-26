@@ -24,7 +24,7 @@ import { tap } from "./haptics";
 import { burstConfetti } from "./confetti";
 import { markTourDone, tourPending } from "./flags";
 import { useWelcomeOpen } from "./welcomeState";
-import { track } from "../lib/analytics";
+import { tagExperiment, track } from "../lib/analytics";
 import { haptic } from "../lib/nativeBridge";
 import { SocialShareVisual } from "./ShareGuideArt";
 
@@ -86,6 +86,9 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
   const wasActive = useRef(active);
   const down = useRef<{ y: number; t: number } | null>(null);
   const [swiped, setSwiped] = useState(false);
+  // EXP-02: reveal the Save-step Next button after 3.5 s (Skip stays reachable immediately).
+  const [saveNextVisible, setSaveNextVisible] = useState(false);
+  const saveStepShownAt = useRef<number>(0);
 
   const ready = active && !welcomeOpen;
   const step: Step | null = steps ? steps[i] ?? null : null;
@@ -125,6 +128,16 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
   }, [step, ready, measure]);
 
   useEffect(() => { if (step) track("tour_step", { step, index: i + 1 }); }, [step, i]);
+
+  // EXP-02: tag coach on Save step and delay the quiet Next button by 3.5 s.
+  useEffect(() => {
+    if (step !== "save" || !ready) { setSaveNextVisible(false); return; }
+    saveStepShownAt.current = Date.now();
+    tagExperiment("experiment_exp02_tour_save_step", "delayed_next_v1");
+    setSaveNextVisible(false);
+    const timer = window.setTimeout(() => setSaveNextVisible(true), 3500);
+    return () => window.clearTimeout(timer);
+  }, [step, ready]);
 
   const finish = useCallback((how: "completed" | "skipped") => {
     markTourDone();
@@ -268,8 +281,8 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
         <div aria-hidden="true" className="frt-glow" style={{ position: "absolute", left: hole.x, top: hole.y, width: hole.w, height: hole.h, borderRadius: 20,
           boxShadow: "0 0 0 9999px rgba(0,0,0,0.7)", pointerEvents: "none" }} />
         <Card k={k} n={n} bottom={cardBottom} left={(root.w - cardW) / 2} width={cardW} arrowX={hole.x + hole.w / 2 - (root.w - cardW) / 2}
-          title="Tap Save to Playbook" body="Pick a category, then a subcategory. The play lands right in your playbook."
-          action={<button type="button" data-testid="tour-next" onClick={() => { track("tour_save_next_tapped", { saved: !!document.querySelector('[data-testid="feed-saved-pill"]') }); next("light"); }} style={quietBtn}>Next</button>} />
+          title="Save your first play" body="Tap the glowing Save button below. It goes straight to your playbook."
+          action={saveNextVisible ? <button type="button" data-testid="tour-next" className="frt-fade" onClick={() => { track("tour_save_next_tapped", { saved: !!document.querySelector('[data-testid="feed-saved-pill"]'), elapsed_ms: Math.max(0, Date.now() - saveStepShownAt.current) }); next("light"); }} style={quietBtn}>Next</button> : null} />
         {skip}
       </div>
     );
