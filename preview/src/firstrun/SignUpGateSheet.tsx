@@ -108,6 +108,17 @@ const AppleLogo = ({ fill }: { fill: string }) => (
   </svg>
 );
 
+/** PLA-58: a double tap on Save opens this sheet under the finger; the second tap
+ *  landed on "Continue with Apple" while the sheet slid up and left the app.
+ *  Ignore taps that arrive in the first moments after the sheet opens. */
+const SG_GHOST_TAP_MS = 450;
+function useGhostTapGuard() {
+  const openedAt = useRef(performance.now());
+  return (e: React.MouseEvent) => {
+    if (performance.now() - openedAt.current < SG_GHOST_TAP_MS) { e.preventDefault(); e.stopPropagation(); }
+  };
+}
+
 export default function SignUpGateSheet({
   trigger,
   hero = null,
@@ -116,6 +127,7 @@ export default function SignUpGateSheet({
   onClose,
   onAuthed,
 }: SignUpGateSheetProps) {
+  const swallowGhostTap = useGhostTapGuard();
   const [mode, setMode] = useState<"signup" | "login">("signup");
   const [view, setView] = useState<"options" | "email" | "checkEmail">("options");
   const [name, setName] = useState(() => getCoachName());
@@ -411,6 +423,7 @@ export default function SignUpGateSheet({
   return (
     <div
       data-testid="signup-gate"
+      onClickCapture={swallowGhostTap}
       role="dialog"
       aria-modal="true"
       aria-labelledby="sg-title"

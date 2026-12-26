@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext
 import { createPortal } from "react-dom";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
-import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, saveErrorMessage, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
+import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, saveErrorMessage, type FeedPlayRow, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
 import { searchPlays } from "./lib/searchPlays";
 import { parsePlaySaveLink, type DeepLink } from "./lib/deepLinks";
 import { canonicalLikeUrl, fetchLikeCounts, fetchOwnLikedUrls, setRemoteLike } from "./lib/likesRemote";
@@ -263,7 +263,7 @@ function saveLikes(ids: Set<string>) {
  * saved to the playbook.
  */
 function likeKey(p: { id: string; sourceUrl?: string }): string {
-  if (!p.sourceUrl) return p.id;
+  if (!p.sourceUrl || typeof p.sourceUrl !== "string") return p.id;
   let u = p.sourceUrl;
   try { u = canonicalizeSourceUrl(u); } catch { /* keep raw */ }
   return "url:" + u.toLowerCase();
@@ -2152,7 +2152,18 @@ function IconCheck() {
 
 // ─── Add to Playbook bottom sheet ─────────────────────────────────────────────
 // ─── iOS-style share sheet for a clip ─────────────────────────────────────────
+/** PLA-58: a double/triple tap on Share opens this sheet under the finger, and the
+ *  next tap of the same burst landed on "Share as Card". Ignore taps that arrive
+ *  in the first moments after the sheet opens. */
+const SHEET_GHOST_TAP_MS = 450;
+function useGhostTapGuard() {
+  const openedAt = useRef(performance.now());
+  return (e: React.MouseEvent) => {
+    if (performance.now() - openedAt.current < SHEET_GHOST_TAP_MS) { e.preventDefault(); e.stopPropagation(); }
+  };
+}
 function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () => void }) {
+  const swallowGhostTap = useGhostTapGuard();
   const { isDark } = useTheme();
   const T = th(isDark);
   const [copied, setCopied] = useState(false);
@@ -2265,7 +2276,7 @@ function ClipShareSheet({ play, onClose }: { play: typeof FEED[0]; onClose: () =
   // floating tab bar covered the Cancel button.
   const host = typeof document !== "undefined" ? document.getElementById("pb-sheet-host") : null;
   const node = (
-    <div data-testid="clip-share-sheet" style={{ position:"absolute", inset:0, pointerEvents:"auto", zIndex:1 }}>
+    <div data-testid="clip-share-sheet" onClickCapture={swallowGhostTap} style={{ position:"absolute", inset:0, pointerEvents:"auto", zIndex:1 }}>
       {/* Dim overlay */}
       <div onClick={onClose} style={{ position:"absolute", inset:0,
         background: isDark ? "rgba(0,0,0,0.55)" : "rgba(23,25,28,0.35)", zIndex:10 }} />
@@ -3249,14 +3260,25 @@ function FeedScreen() {
               Share it to PlaySave, pick a category, and it shows up here to install with your team.
             </div>
           </div>
-        ) : feedOrder.slice(0, Math.max(activeIdx + 15, 25)).map((play, i, arr) => (
-          <div key={play.id + "#" + arr.slice(0, i).filter(q => q.id === play.id).length} style={{ height:"100%", scrollSnapAlign:"start",
+        ) : (() => {
+          // PLA-58: keep only a window of cards mounted. Earlier cards stay as one
+          // spacer of the same height, so long sessions don't pile up DOM nodes.
+          const end = Math.max(activeIdx + 15, 25);
+          const start = Math.max(0, Math.min(activeIdx - 6, end));
+          const occ = new Map<string, number>();
+          const keys = feedOrder.map(p => { const n = occ.get(p.id) ?? 0; occ.set(p.id, n + 1); return p.id + "#" + n; });
+          return (<>
+          {start > 0 && <div aria-hidden="true" data-feed-spacer={start} style={{ height: `${start * 100}%`, flexShrink: 0 }} />}
+          {feedOrder.slice(start, end).map((play, j) => { const i = start + j; return (
+          <div key={keys[i]} style={{ height:"100%", scrollSnapAlign:"start",
             scrollSnapStop:"always", flexShrink:0 }}>
             <FeedCard play={play} isActive={activeIdx === i}
               warm={i >= activeIdx - FEED_WARM_BEHIND && i <= activeIdx + FEED_WARM_AHEAD && i !== activeIdx}
               warmRank={i - activeIdx} />
           </div>
-        ))}
+        ); })}
+          </>);
+        })()}
       </div>
     </div>
     </div>
@@ -9973,10 +9995,47 @@ export default function App() {
     };
   }, []);
 
+  // PLA-58: a malformed feed row (null row, non-text link or title, a link that is
+  // not a real http(s) address) must never blank the Feed or put a dead card in it.
+  // Drop what can't be a play and coerce the text fields.
+  const sanitizeFeedRows = (rows: unknown): FeedPlayRow[] => {
+    if (!Array.isArray(rows)) return [];
+    const out: FeedPlayRow[] = [];
+    for (const raw of rows) {
+      if (!raw || typeof raw !== "object") continue;
+      const r = raw as Record<string, unknown>;
+      const url = typeof r.source_url === "string" ? r.source_url.trim() : "";
+      if (!/^https?:\/\/(?:[a-z0-9-]+\.)*(?:x\.com|twitter\.com|instagram\.com|tiktok\.com|facebook\.com|fb\.watch|fb\.com)(?:[\/:?#]|$)/i.test(url)) continue;
+      const str = (v: unknown) => (typeof v === "string" ? v : null);
+      const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+      out.push({
+        ...(r as unknown as FeedPlayRow),
+        id: typeof r.id === "string" || typeof r.id === "number" ? String(r.id) : url,
+        source_url: url,
+        title: typeof r.title === "number" ? String(r.title) : str(r.title),
+        source_platform: str(r.source_platform),
+        thumbnail_url: str(r.thumbnail_url),
+        embed_url: str(r.embed_url),
+        category_name: str(r.category_name),
+        created_at: typeof r.created_at === "string" ? r.created_at : "",
+        account_handle: str(r.account_handle),
+        saves: num(r.saves),
+        likes: num(r.likes),
+      });
+    }
+    return out;
+  };
+
   // ── Shared feed: clips every coach has saved (feed_plays RPC) ──────────────
   const [globalFeed, setGlobalFeed] = useState<UserPlayItem[]>([]);
+  // PLA-58: until the shared pool has answered, don't open on a starter clip that
+  // the pool would immediately replace.
+  const [feedSettled, setFeedSettled] = useState(false);
   const loadFeed = async () => {
-    const rows = await fetchGlobalFeed(1000);
+    let rows: FeedPlayRow[] = [];
+    try { rows = sanitizeFeedRows(await fetchGlobalFeed(1000)); }
+    catch { rows = []; }
+    setFeedSettled(true);
     const idByName = new Map(CATEGORIES.map(c => [c.name.toLowerCase(), c.id]));
     setGlobalFeed(rows.filter(r => r.source_url).map(r => ({
       id: `global-${r.id}`,
@@ -10038,13 +10097,13 @@ export default function App() {
   const feedList = useMemo(() => {
     const seen = new Set<string>();
     // Only real, playable starter clips — placeholder sample URLs never play.
-    const starter = FEED.filter(p => !/CoachSample|\/p\/(ghi789|jkl012)/.test(p.sourceUrl));
+    const starter = feedSettled ? FEED.filter(p => !/CoachSample|\/p\/(ghi789|jkl012)/.test(p.sourceUrl)) : [];
     return [...userPlays, ...globalFeed, ...starter].filter(p => {
       if (seen.has(p.sourceUrl)) return false;
       seen.add(p.sourceUrl);
       return true;
     });
-  }, [userPlays, globalFeed]);
+  }, [userPlays, globalFeed, feedSettled]);
 
   useEffect(() => {
     if (!authed) return;
