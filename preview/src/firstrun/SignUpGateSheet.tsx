@@ -147,6 +147,7 @@ export default function SignUpGateSheet({
     haptic("success");
     const isNew = newUser || confirmedLater || (await isNewAccount());
     track("signup_gate_completed", { trigger, method, new_account: isNew });
+    track("signin_completed", { method, trigger });
     if (isNew) NativeBridge.metaEvent("CompletedRegistration", { method });
     if (confirmedLater || isNew) metaPending(false);
     void pushCoachNameToAccount();
@@ -330,6 +331,7 @@ export default function SignUpGateSheet({
     if (leaving) return;
     haptic("selection");
     track("signup_gate_dismissed", { trigger });
+    track("signin_sheet_closed", { trigger });
     setLeaving(true);
     window.setTimeout(onClose, 240);
   };

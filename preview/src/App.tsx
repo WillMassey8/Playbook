@@ -24,6 +24,8 @@ import LimitPaywallSheet from "./LimitPaywallSheet";
 import ShareSetupGroup from "./ShareSetupGroup";
 import WelcomeAboard from "./firstrun/WelcomeAboard";
 import FirstRunTour from "./firstrun/FirstRunTour";
+import SaveNudge from "./firstrun/SaveNudge";
+import { consumeNudgeSaveTap } from "./firstrun/saveNudgeState";
 import { markTourPending, tourDone } from "./firstrun/flags";
 import SignUpGateSheet, { type SignUpTrigger } from "./firstrun/SignUpGateSheet";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
@@ -9512,6 +9514,7 @@ export default function App() {
     const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void; hero: string | null } | null>(null);
   const requireAuth = useCallback((trigger: SignUpTrigger, onAuthed?: () => void) => {
     if (authed || skipAuth) return true;
+    track("signin_sheet_opened", { source: trigger === "save" && consumeNudgeSaveTap() ? "nudge" : trigger });
     setAuthGate({ trigger, onAuthed, hero: captureFeedHero() });
     return false;
   }, [authed, skipAuth]);
@@ -10334,6 +10337,8 @@ export default function App() {
                   <FirstRunTour
                     active={screen.id === "feed" && !authGate && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
                     onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }} />
+                  <SaveNudge
+                    active={screen.id === "feed" && !authGate && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null} />
                   {deepImportUrl != null && (
                     <ImportLinkSheet
                       initialUrl={deepImportUrl}

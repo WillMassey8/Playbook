@@ -269,7 +269,7 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
           boxShadow: "0 0 0 9999px rgba(0,0,0,0.7)", pointerEvents: "none" }} />
         <Card k={k} n={n} bottom={cardBottom} left={(root.w - cardW) / 2} width={cardW} arrowX={hole.x + hole.w / 2 - (root.w - cardW) / 2}
           title="Tap Save to Playbook" body="Pick a category, then a subcategory. The play lands right in your playbook."
-          action={<button type="button" data-testid="tour-next" onClick={() => next("light")} style={quietBtn}>Next</button>} />
+          action={<button type="button" data-testid="tour-next" onClick={() => { track("tour_save_next_tapped", { saved: !!document.querySelector('[data-testid="feed-saved-pill"]') }); next("light"); }} style={quietBtn}>Next</button>} />
         {skip}
       </div>
     );

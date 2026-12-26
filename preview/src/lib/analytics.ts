@@ -321,6 +321,8 @@ export function resetAnalytics() {
 
 /** Capture a custom event. Properties must stay minimal and non-PII. */
 export function track(event: string, props?: Props) {
+  // Mirror every event on window so QA can confirm events fire even where capture is off (headless).
+  try { if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("pb-track", { detail: { event, props } })); } catch { /* ignore */ }
   run(p => { p.capture(event, props); });
 }
 
@@ -407,4 +409,13 @@ function onPurchaseResult(e: Event) {
   const p = d.plan || lastPurchasePlan;
   if (d.success) track("purchase_completed", { plan: p });
   else track("purchase_failed", { plan: p });
+}
+
+/** EXP-01: tag a coach who saw the save nudge (super property on every later event + person property). */
+export function tagExperiment(key: string, value: string) {
+  try { if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("pb-track", { detail: { event: "$experiment_tag", props: { [key]: value } } })); } catch { /* ignore */ }
+  run(p => {
+    p.register({ [key]: value });
+    p.setPersonProperties?.({ [key]: value });
+  });
 }
