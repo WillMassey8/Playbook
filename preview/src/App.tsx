@@ -25,6 +25,7 @@ import ShareSetupGroup from "./ShareSetupGroup";
 import WelcomeAboard from "./firstrun/WelcomeAboard";
 import FirstRunTour from "./firstrun/FirstRunTour";
 import SaveNudge from "./firstrun/SaveNudge";
+import { CategoryArt } from "./CategoryArt";
 import { consumeNudgeSaveTap } from "./firstrun/saveNudgeState";
 import { markTourPending, tourDone } from "./firstrun/flags";
 import SignUpGateSheet, { type SignUpTrigger } from "./firstrun/SignUpGateSheet";
@@ -3928,6 +3929,15 @@ function BottomSheet({ label, onClose, detent: initialDetent = "medium", dismiss
 // ─── Category covers (Pinterest board collage / Photos album cover) ───────────
 function CoverTile({ play, catId, radius = 0, glyph = true }: { play?: UserPlayItem; catId: string; radius?: number; glyph?: boolean }) {
   const col = catColor(catId);
+  // Empty cover slot: this category's own play diagram, same on My Playbook and Staff.
+  if (!play && glyph) {
+    const parentId = CATEGORIES.find(c => c.id === catId)?.parentId ?? null;
+    return (
+      <div style={{ position: "relative", overflow: "hidden", borderRadius: radius, width: "100%", height: "100%" }}>
+        <CategoryArt catId={catId} parentId={parentId} radius={radius} />
+      </div>
+    );
+  }
   return (
     <div style={{ position: "relative", overflow: "hidden", borderRadius: radius, width: "100%", height: "100%",
       background: play ? "#111" : `linear-gradient(150deg, ${col}38 0%, ${col}14 100%)` }}>
@@ -3951,6 +3961,16 @@ function recentPlaysIn(catId: string, n: number): UserPlayItem[] {
 /** One large tile + two stacked (Pinterest board cover). */
 function CategoryCollage({ catId, plays, radius = 16 }: { catId: string; plays?: UserPlayItem[]; radius?: number }) {
   const ps = plays ?? recentPlaysIn(catId, 3);
+  const parentId = CATEGORIES.find(c => c.id === catId)?.parentId ?? null;
+  // MaxPreps-style covers (chosen by Will): an empty category gets its own play diagram;
+  // a category with clips keeps the clip collage.
+  if (!ps.length) {
+    return (
+      <div style={{ position: "relative", width: "100%", height: "100%", borderRadius: radius, overflow: "hidden" }}>
+        <CategoryArt catId={catId} parentId={parentId} radius={radius} />
+      </div>
+    );
+  }
   return (
     <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gridTemplateRows: "1fr 1fr", gap: 2,
       width: "100%", height: "100%", borderRadius: radius, overflow: "hidden" }}>

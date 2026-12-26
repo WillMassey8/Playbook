@@ -10,6 +10,11 @@ export type Staff = {
   owner_id: string;
   invite_token: string;
   created_at: string;
+  /** Optional team branding: logo image (path or URL), colors, and a school line under the name. */
+  logo_url?: string | null;
+  primary_color?: string | null;
+  secondary_color?: string | null;
+  subtitle?: string | null;
 };
 
 export type StaffMember = {
@@ -223,7 +228,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     try {
       const { data, error } = await supabase
         .from("staffs")
-        .select("id, name, owner_id, invite_token, created_at")
+        .select("id, name, owner_id, invite_token, created_at, logo_url, primary_color, secondary_color, subtitle")
         .order("created_at", { ascending: true });
       if (error || !data) {
         setStaffs([]);

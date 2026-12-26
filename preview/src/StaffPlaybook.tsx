@@ -78,7 +78,10 @@ function platformLabel(p: string | null): string {
   return "Clip";
 }
 
-// ─── 1. Google Drive iOS-style Segmented Control ("My Playbook" | "Staff") ───
+// ─── 1. My Playbook | Staff toggle ───────────────────────────────────────────
+// Copied from the iOS UISegmentedControl: a rounded track with one raised thumb that
+// slides to the selected half. The thumb uses the brand forest ink so the selected
+// side is obvious. Each half is a full-height tap target of at least 44pt.
 export function StaffSegmentControl({
   value,
   onChange,
@@ -90,10 +93,14 @@ export function StaffSegmentControl({
   isDark: boolean;
   staffCount: number;
 }) {
-  const trackBg = isDark ? "rgba(255,255,255,0.08)" : "rgba(11,36,20,0.07)";
-  const activeBg = isDark ? "rgba(255,255,255,0.16)" : PALETTE.white;
-  const activeText = isDark ? "#FFFFFF" : PALETTE.ink;
-  const idleText = isDark ? "rgba(255,255,255,0.62)" : PALETTE.ash;
+  const staff = value === "staff";
+  const trackBg = isDark ? "rgba(255,255,255,0.10)" : "rgba(11,36,20,0.08)";
+  const thumbBg = isDark ? PALETTE.chalk : PALETTE.ink;
+  const activeText = isDark ? PALETTE.ink : PALETTE.chalk;
+  const idleText = isDark ? "rgba(255,255,255,0.70)" : "rgba(11,36,20,0.62)";
+  const reduceMotion = (() => {
+    try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; }
+  })();
 
   return (
     <div
@@ -101,15 +108,33 @@ export function StaffSegmentControl({
       aria-label="Playbook space"
       data-testid="playbook-space-segment"
       style={{
+        position: "relative",
         display: "grid",
         gridTemplateColumns: "1fr 1fr",
-        gap: 4,
-        padding: 4,
+        minHeight: 48,
         borderRadius: 14,
         background: trackBg,
         marginBottom: 12,
+        padding: 0,
       }}
     >
+      <div
+        aria-hidden="true"
+        data-testid="segment-thumb"
+        style={{
+          position: "absolute",
+          top: 3,
+          bottom: 3,
+          left: 3,
+          width: "calc(50% - 3px)",
+          borderRadius: 11,
+          background: thumbBg,
+          boxShadow: isDark ? "none" : "0 1px 4px rgba(11,36,20,0.22)",
+          transform: staff ? "translateX(100%)" : "translateX(0)",
+          transition: reduceMotion ? "none" : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+          pointerEvents: "none",
+        }}
+      />
       {(["personal", "staff"] as const).map(key => {
         const active = value === key;
         return (
@@ -126,36 +151,42 @@ export function StaffSegmentControl({
               }
             }}
             style={{
-              minHeight: 38,
-              borderRadius: 10,
+              position: "relative",
+              zIndex: 1,
+              minHeight: 48,
+              height: "100%",
+              width: "100%",
+              borderRadius: 14,
               border: "none",
               cursor: "pointer",
-              background: active ? activeBg : "transparent",
+              background: "transparent",
               color: active ? activeText : idleText,
               fontFamily: PALETTE.sans,
-              fontSize: 14,
+              fontSize: 15,
               fontWeight: active ? 700 : 600,
               letterSpacing: "-0.01em",
-              boxShadow: active && !isDark ? "0 1px 3px rgba(11,36,20,0.10)" : "none",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               gap: 6,
-              transition: "background 160ms ease, color 160ms ease",
+              padding: 0,
+              WebkitTapHighlightColor: "transparent",
+              transition: reduceMotion ? "none" : "color 220ms ease",
             }}
           >
             <span>{key === "personal" ? "My Playbook" : "Staff"}</span>
             {key === "staff" && staffCount > 0 && (
               <span
+                data-testid="segment-staff-count"
                 style={{
                   fontSize: 11,
                   fontWeight: 700,
                   padding: "1px 6px",
                   borderRadius: 999,
                   background: active
-                    ? (isDark ? "rgba(26,115,56,0.35)" : PALETTE.fieldTint)
-                    : (isDark ? "rgba(255,255,255,0.10)" : "rgba(11,36,20,0.08)"),
-                  color: active ? (isDark ? "#9BE3B3" : PALETTE.field) : idleText,
+                    ? (isDark ? "rgba(11,36,20,0.12)" : "rgba(243,248,241,0.18)")
+                    : (isDark ? "rgba(255,255,255,0.12)" : "rgba(11,36,20,0.08)"),
+                  color: active ? activeText : idleText,
                   fontVariantNumeric: "tabular-nums",
                 }}
               >
@@ -1020,6 +1051,7 @@ export function StaffMembersSheet({
  * Slim staff controls shown above the shared category grid. The Staff view reuses the
  * My Playbook layout, so staff name, switching and Members/Invite live in one thin row.
  */
+
 export function StaffLibraryBar({
   isDark,
   staffs,
@@ -1030,15 +1062,78 @@ export function StaffLibraryBar({
 }: {
   isDark: boolean;
   staffs: { id: string; name: string }[];
-  activeStaff: { id: string; name: string };
+  activeStaff: { id: string; name: string; logo_url?: string | null; primary_color?: string | null; secondary_color?: string | null; subtitle?: string | null };
   membersCount: number;
   onPickStaff: (id: string) => void;
   onMembersClick: () => void;
 }) {
   const text = isDark ? "#FFFFFF" : PALETTE.ink;
   const sec = isDark ? "rgba(255,255,255,0.62)" : PALETTE.ash;
+  const switcher = staffs.length > 1 && (
+    <div className="hide-scrollbar" style={{ display: "flex", gap: 6, overflowX: "auto", marginTop: 10 }}>
+      {staffs.map(st => {
+        const active = st.id === activeStaff.id;
+        return (
+          <button key={st.id} type="button"
+            onClick={() => { haptic("selection"); onPickStaff(st.id); }}
+            style={{ minHeight: 32, padding: "0 12px", borderRadius: 999, border: "none", cursor: "pointer", whiteSpace: "nowrap",
+              background: active ? PALETTE.ink : (isDark ? "rgba(255,255,255,0.08)" : "rgba(11,36,20,0.07)"),
+              color: active ? "#FFFFFF" : sec, fontSize: 13, fontWeight: 600 }}>
+            {st.name}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  // Team header, copied from the MaxPreps team page header (logo badge left, team name,
+  // school line under it, record strip) and GameChanger team header (member count pill).
+  if (activeStaff.logo_url) {
+    const primary = activeStaff.primary_color || "#0B2414";
+    const accent = activeStaff.secondary_color || "#B84400";
+    return (
+      <div data-testid="staff-library-bar" style={{ marginTop: 10, fontFamily: PALETTE.sans }}>
+        <div data-testid="staff-team-header" style={{ borderRadius: 18, overflow: "hidden", background: primary,
+          boxShadow: isDark ? "none" : "0 6px 18px -8px rgba(0,0,0,0.35)", borderBottom: `3px solid ${accent}` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "14px 14px 12px" }}>
+            <div style={{ width: 64, height: 64, borderRadius: 32, background: "#FFFFFF", flexShrink: 0,
+              display: "flex", alignItems: "center", justifyContent: "center", boxShadow: `0 0 0 2px ${accent}` }}>
+              <img data-testid="staff-logo" src={activeStaff.logo_url} alt={`${activeStaff.name} logo`}
+                style={{ width: 48, height: 42, objectFit: "contain", display: "block" }} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {activeStaff.subtitle && (
+                <div data-testid="staff-subtitle" style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase",
+                  color: "rgba(255,255,255,0.82)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {activeStaff.subtitle}
+                </div>
+              )}
+              <div data-testid="staff-active-name" style={{ fontFamily: PALETTE.serif, fontSize: 22, lineHeight: 1.15, color: "#FFFFFF",
+                marginTop: 2, letterSpacing: "-0.01em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {activeStaff.name}
+              </div>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "stretch", borderTop: "1px solid rgba(255,255,255,0.14)" }}>
+            <div style={{ flex: 1, padding: "8px 14px", color: "#FFFFFF" }}>
+              <div style={{ fontSize: 11, color: "rgba(255,255,255,0.72)" }}>Coaches</div>
+              <div data-testid="staff-coach-count" style={{ fontSize: 15, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{membersCount}</div>
+            </div>
+            <button type="button" data-testid="staff-members-pill" onClick={() => { haptic("light"); onMembersClick(); }}
+              style={{ border: "none", borderLeft: "1px solid rgba(255,255,255,0.14)", background: "rgba(255,255,255,0.08)",
+                color: "#FFFFFF", padding: "0 16px", minHeight: 44, cursor: "pointer", fontSize: 14, fontWeight: 700, fontFamily: PALETTE.sans }}>
+              Members & Invite
+            </button>
+          </div>
+        </div>
+        {switcher}
+      </div>
+    );
+  }
+
   return (
-    <div data-testid="staff-library-bar" style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, fontFamily: PALETTE.sans }}>
+    <div data-testid="staff-library-bar" style={{ fontFamily: PALETTE.sans }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10 }}>
       {staffs.length > 1 ? (
         <div className="hide-scrollbar" style={{ display: "flex", gap: 6, overflowX: "auto", flex: 1, minWidth: 0 }}>
           {staffs.map(st => {
@@ -1066,6 +1161,7 @@ export function StaffLibraryBar({
           color: text, fontSize: 13, fontWeight: 700, whiteSpace: "nowrap" }}>
         {membersCount} {membersCount === 1 ? "coach" : "coaches"} · Members
       </button>
+    </div>
     </div>
   );
 }
