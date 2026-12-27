@@ -3506,9 +3506,12 @@ function PressRow({ onClick, children, indent = 0, ariaLabel }:
 }
 
 
+type MenuAnchor = { left: number; top: number; width: number; height: number };
+type OpenActions = (p: UserPlayItem, anchor?: MenuAnchor) => void;
+
 function LibraryTile({ play, from, navigate, onActions, children, ariaLabel, selected }: {
   play: UserPlayItem; from: Screen; navigate: (s: Screen) => void;
-  onActions?: (p: UserPlayItem) => void;
+  onActions?: OpenActions;
   children: React.ReactNode;
   ariaLabel?: string;
   /** Defined while the grid is in Select mode. */
@@ -3516,20 +3519,45 @@ function LibraryTile({ play, from, navigate, onActions, children, ariaLabel, sel
 }) {
   const hold = useRef<number | null>(null);
   const fired = useRef(false);
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const clear = () => { if (hold.current != null) { window.clearTimeout(hold.current); hold.current = null; } };
+  const anchor = (): MenuAnchor | undefined => {
+    const r = rootRef.current?.getBoundingClientRect();
+    return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : undefined;
+  };
+  // Touch and hold (iOS context-menu gesture, ~500 ms). Moving the finger means a scroll, so cancel.
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (!onActions || e.pointerType === "mouse" && e.button !== 0) return;
+    fired.current = false;
+    start.current = { x: e.clientX, y: e.clientY };
+    clear();
+    hold.current = window.setTimeout(() => {
+      hold.current = null;
+      fired.current = true;
+      haptic("medium");
+      onActions(play, anchor());
+    }, 480);
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const s0 = start.current;
+    if (s0 && Math.hypot(e.clientX - s0.x, e.clientY - s0.y) > 10) clear();
+  };
   return (
-    <div role="button" tabIndex={0} data-testid="pb-clip-tile" aria-label={ariaLabel ?? `Play ${play.title}`}
+    <div ref={rootRef} role="button" tabIndex={0} data-testid="pb-clip-tile" data-play-id={play.id} aria-label={ariaLabel ?? "Play " + play.title}
       aria-pressed={selected === undefined ? undefined : selected}
       onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate({ id:"clip", playId: play.id, from }); } }}
       onClick={() => { if (fired.current) { fired.current = false; return; } navigate({ id:"clip", playId: play.id, from }); }}
-      onContextMenu={onActions ? (e) => { e.preventDefault(); onActions(play); } : undefined}
-      onTouchStart={onActions ? () => { fired.current = false; hold.current = window.setTimeout(() => { fired.current = true; onActions(play); }, 480); } : undefined}
-      onTouchEnd={clear}
-      onTouchMove={clear}
-      onTouchCancel={clear}
+      onContextMenu={onActions ? (e) => { e.preventDefault(); if (fired.current) return; fired.current = true; window.setTimeout(() => { fired.current = false; }, 700); haptic("medium"); onActions(play, anchor()); } : undefined}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={clear}
+      onPointerLeave={clear}
+      onPointerCancel={clear}
       style={{ aspectRatio:"3/4",
-        background:`linear-gradient(160deg, ${play.gradient[0]} 0%, #111114 100%)`,
-        cursor:"pointer", position:"relative", overflow:"hidden" }}
+        background:"linear-gradient(160deg, " + play.gradient[0] + " 0%, #111114 100%)",
+        cursor:"pointer", position:"relative", overflow:"hidden",
+        WebkitTouchCallout:"none", WebkitUserSelect:"none", userSelect:"none" }}
     >
       {children}
       {selected !== undefined && (
@@ -3544,8 +3572,9 @@ function LibraryTile({ play, from, navigate, onActions, children, ariaLabel, sel
         </div>
       )}
       {onActions && (
-        <button type="button" aria-label="Clip actions"
-          onClick={e => { e.stopPropagation(); onActions(play); }}
+        <button type="button" aria-label="Clip actions" data-testid="clip-actions"
+          onPointerDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); haptic("light"); onActions(play, anchor()); }}
           style={{ position:"absolute", top:0, right:0, zIndex:4, width:44, height:44,
             border:"none", background:"none", padding:0, cursor:"pointer",
             display:"flex", alignItems:"flex-start", justifyContent:"flex-end" }}>
@@ -3569,190 +3598,176 @@ function platformSearchLabel(platform: string): string {
   return platform;
 }
 
-type ClipMenuTarget = { play: UserPlayItem; from: Screen };
+type ClipMenuTarget = { play: UserPlayItem; from: Screen; anchor?: MenuAnchor; staff?: boolean };
 
-function ClipActionsSheet({ target, onClose, onDeleted }: {
+/**
+ * PLA-60: iOS-style context menu (Apple HIG "Context menus"): touch and hold lifts the play,
+ * the rest of the screen dims, and a short menu appears beside it. The destructive item
+ * ("Remove from Playbook") is last and red. Removing happens at once and an Undo toast
+ * stays up for 5 s, so a mistaken remove is one tap to fix.
+ */
+function ClipActionsSheet({ target, onClose, onDeleted, onSelect }: {
   target: ClipMenuTarget; onClose: () => void; onDeleted?: () => void;
+  /** Shown as "Select" when the grid can enter Select mode. */
+  onSelect?: (p: UserPlayItem) => void;
 }) {
   const { isDark } = useTheme();
-  const T = th(isDark);
   const toast = useToast();
-  const { movePlay, removePlay, restorePlay } = usePlays();
+  const { removePlay, restorePlay } = usePlays();
   const { openPicker } = usePicker();
-  const [step, setStep] = useState<"menu" | "confirm" | "move">("menu");
-  const [parentId, setParentId] = useState("");
-  const [subId, setSubId] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { movePlay } = usePlays();
+  const { staffPlays, removeStaffPlay, restoreStaffPlays } = useStaff();
   const play = target.play;
-  const parents = CATEGORIES.filter(c => c.parentId === null);
-  const subs = parentId ? CATEGORIES.filter(c => c.parentId === parentId) : [];
-  const selectedId = subs.length > 0 ? subId : parentId;
-  const canMove = parentId !== "" && (subs.length === 0 || subId !== "");
-
-  const sheetBg = isDark ? "#111114" : STEEP.white;
-
-  function doDelete() {
-    if (busy) return;
-    setBusy(true);
-    const snapshot = removePlay(play.id);
+  const staff = !!target.staff || play.id.startsWith("staff-");
+  const [lift, setLift] = useState<string | null>(null);
+  // The finger that opened the menu is still down; its release must not count as a tap on the backdrop.
+  const openedAt = useRef(Date.now());
+  const released = useRef(false);
+  useEffect(() => {
+    const up = () => { window.setTimeout(() => { released.current = true; }, 60); };
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("touchend", up, true);
+    const t = window.setTimeout(() => { released.current = true; }, 1500);
+    return () => { window.removeEventListener("pointerup", up, true); window.removeEventListener("touchend", up, true); window.clearTimeout(t); };
+  }, []);
+  const backdropClose = () => {
+    if (!released.current || Date.now() - openedAt.current < 250) return;
     onClose();
+  };
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const host = document.getElementById("pb-sheet-host");
+    const hr = host?.getBoundingClientRect();
+    if (!hr) return;
+    let a = target.anchor;
+    if (!a) {
+      const el = document.querySelector('[data-play-id="' + CSS.escape(play.id) + '"]');
+      const r = el?.getBoundingClientRect();
+      if (r) a = { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+    if (!a) {
+      // Viewer / search row: anchor under the ··· button at the top right.
+      a = { left: hr.right - 64, top: hr.top + 58, width: 40, height: 0 };
+    }
+    const left = a.left - hr.left, top = a.top - hr.top;
+    setLift(JSON.stringify({ left, top, width: a.width, height: a.height, hw: hr.width, hh: hr.height }));
+  }, [target, play.id]);
+
+  function doRemove() {
+    haptic("warning");
+    onClose();
+    if (staff) {
+      const raw = staffPlays.find(sp => "staff-" + sp.id === play.id);
+      void removeStaffPlay(play.id.replace(/^staff-/, "")).then(r => {
+        if (!r.ok) { toast("Couldn't remove this play. Try again."); return; }
+        onDeleted?.();
+        toast("Removed from Staff Playbook", {
+          duration: 5000,
+          action: raw ? { label: "Undo", onPress: () => { haptic("light"); void restoreStaffPlays([raw]).then(ok => { if (!ok) toast("Couldn't undo. Try again."); }); } } : undefined,
+        });
+      });
+      return;
+    }
+    const snapshot = removePlay(play.id);
     onDeleted?.();
-    toast("Clip removed", {
+    toast("Removed from Playbook", {
       duration: 5000,
-      action: snapshot ? {
-        label: "Undo",
-        onPress: () => { restorePlay(snapshot); },
-      } : undefined,
+      action: snapshot ? { label: "Undo", onPress: () => { haptic("light"); restorePlay(snapshot); } } : undefined,
     });
   }
 
   function doMove() {
-    if (!canMove || busy) return;
-    const cat = CATEGORIES.find(c => c.id === selectedId);
-    const name = cat?.name ?? "Playbook";
-    movePlay(play.id, selectedId, name);
-    toast(`Moved to ${name}`);
+    const prev = { id: play.categoryId, name: play.savedAt ?? "" };
     onClose();
+    openPicker({ mode: "move", plays: [play], currentCatId: play.categoryId,
+      onPick: async (p, cat) => {
+        movePlay(p.id, cat.id, cat.name);
+        return { ok: true, undo: () => movePlay(p.id, prev.id, prev.name || (CATEGORIES.find(c => c.id === prev.id)?.name ?? "Playbook")) };
+      } });
   }
 
-  const rowStyle: React.CSSProperties = {
-    width: "100%", background: "none", border: "none", cursor: "pointer",
-    padding: "14px 20px", textAlign: "left", fontFamily: STEEP.sans,
-    fontSize: 16, letterSpacing: "-0.01em",
-  };
+  const host = typeof document !== "undefined" ? document.getElementById("pb-sheet-host") : null;
+  if (!lift) {
+    // First paint: measure only.
+    const probe = <div style={{ display: "none" }} />;
+    return host ? createPortal(probe, host) : probe;
+  }
+  const L = JSON.parse(lift) as { left: number; top: number; width: number; height: number; hw: number; hh: number };
+  const MENU_W = 272;
+  const rows = 1 + (!staff && isOwnLibraryPlay(play) ? 1 : 0) + (onSelect ? 1 : 0);
+  const MENU_H = rows * 46 + 2;
+  const safeTop = 54, safeBottom = 96;
+  const hasTile = L.width > 60 && L.height > 60;
+  let menuTop: number;
+  if (!hasTile) menuTop = L.top + 8;
+  else if (L.top + L.height + 12 + MENU_H < L.hh - safeBottom) menuTop = L.top + L.height + 12;
+  else if (L.top - 12 - MENU_H > safeTop) menuTop = L.top - 12 - MENU_H;
+  else menuTop = Math.max(safeTop, L.hh - safeBottom - MENU_H);
+  let menuLeft = L.left + L.width / 2 - MENU_W / 2;
+  menuLeft = Math.max(12, Math.min(menuLeft, L.hw - MENU_W - 12));
+  // Keep the lifted tile on screen.
+  let tileTop = L.top;
+  if (hasTile && menuTop > L.top) tileTop = Math.max(safeTop, Math.min(L.top, menuTop - 12 - L.height));
+  if (hasTile && menuTop < L.top) tileTop = Math.min(L.hh - safeBottom - L.height, Math.max(L.top, menuTop + MENU_H + 12));
 
-  return (
-    <>
-      <div onClick={onClose} style={{ position: "absolute", inset: 0, zIndex: 40,
-        background: isDark ? "rgba(0,0,0,0.55)" : "rgba(23,25,28,0.35)",
-        backdropFilter: "blur(4px)" }} />
-      <div role="dialog" aria-label="Clip actions"
-        style={{ position: "absolute", bottom: 0, left: 0, right: 0, zIndex: 41,
-          background: sheetBg, borderRadius: "22px 22px 0 0",
-          boxShadow: isDark ? "0 -4px 32px rgba(0,0,0,0.55)" : STEEP.cardShadow,
-          padding: "0 0 36px", fontFamily: STEEP.sans }}>
-        <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 6px" }}>
-          <div style={{ width: 32, height: 4, borderRadius: 99,
-            background: isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.13)" }} />
+  const rowStyle: React.CSSProperties = {
+    width: "100%", height: 46, background: "none", border: "none", cursor: "pointer",
+    padding: "0 16px", display: "flex", alignItems: "center", justifyContent: "space-between",
+    fontFamily: STEEP.sans, fontSize: 17, letterSpacing: "-0.02em", textAlign: "left",
+  };
+  const sep = isDark ? "rgba(255,255,255,0.14)" : "rgba(11,36,20,0.12)";
+  const text = isDark ? "#fff" : STEEP.ink;
+  const RED = "#D70015";
+
+  const node = (
+    <div data-testid="clip-menu" role="dialog" aria-label="Play options" style={{ position: "absolute", inset: 0, pointerEvents: "auto" }}>
+      <div data-testid="clip-menu-backdrop" onClick={backdropClose}
+        style={{ position: "absolute", inset: 0, background: isDark ? "rgba(0,0,0,0.45)" : "rgba(11,36,20,0.22)",
+          backdropFilter: "blur(14px) saturate(140%)", WebkitBackdropFilter: "blur(14px) saturate(140%)",
+          animation: "pbMenuFade .18s ease-out" }} />
+      {hasTile && (
+        <div aria-hidden="true" data-testid="clip-menu-preview" style={{ position: "absolute", left: Math.max(6, Math.min(L.left, L.hw - L.width - 6)), top: tileTop, width: L.width, height: L.height,
+          borderRadius: 12, overflow: "hidden", boxShadow: "0 18px 44px rgba(0,0,0,0.38)", transform: "scale(1.04)",
+          background: "#111114", animation: "pbMenuLift .22s cubic-bezier(.2,.9,.3,1.2)", pointerEvents: "none" }}>
+          <PlaybookClipPreview play={play as FeedPlay} />
+          <TileCaption play={play as FeedPlay} />
         </div>
-        {step === "menu" && (
-          <>
-            <div style={{ padding: "4px 20px 12px" }}>
-              <div style={{ fontFamily: STEEP.serif, fontSize: 18, color: T.text,
-                letterSpacing: "-0.01em", marginBottom: 4 }}>{play.title}</div>
-              <div style={{ fontSize: 13, color: T.textFaint }}>
-                {[play.savedAt, platformSearchLabel(play.platform)].filter(Boolean).join(" · ")}
-              </div>
-            </div>
-            {isOwnLibraryPlay(play) && (
-              <button onClick={() => {
-                const prev = { id: play.categoryId, name: play.savedAt ?? "" };
-                onClose();
-                openPicker({ mode: "move", plays: [play], currentCatId: play.categoryId,
-                  onPick: async (p, cat) => {
-                    movePlay(p.id, cat.id, cat.name);
-                    return { ok: true, undo: () => movePlay(p.id, prev.id, prev.name || (CATEGORIES.find(c => c.id === prev.id)?.name ?? "Playbook")) };
-                  } });
-              }} style={{ ...rowStyle, color: T.text, minHeight: 48 }}>
-                Move to another category
-              </button>
-            )}
-            {isOwnLibraryPlay(play) && (
-              <button onClick={() => setStep("confirm")} style={{ ...rowStyle, color: C.red }}>
-                Remove from Playbook
-              </button>
-            )}
-            <button onClick={onClose} style={{ ...rowStyle, color: T.textSec }}>Cancel</button>
-          </>
+      )}
+      <div ref={menuRef} role="menu" data-testid="clip-menu-list" style={{ position: "absolute", left: menuLeft, top: menuTop, width: MENU_W,
+        borderRadius: 14, overflow: "hidden",
+        background: isDark ? "rgba(44,44,48,0.86)" : "rgba(248,250,247,0.9)",
+        backdropFilter: "blur(30px) saturate(180%)", WebkitBackdropFilter: "blur(30px) saturate(180%)",
+        boxShadow: "0 12px 40px rgba(0,0,0,0.24)",
+        animation: "pbMenuPop .2s cubic-bezier(.2,.9,.3,1.15)", transformOrigin: menuTop > L.top ? "top center" : "bottom center" }}>
+        {!staff && isOwnLibraryPlay(play) && (
+          <button type="button" role="menuitem" data-testid="clip-menu-move" onClick={() => { haptic("light"); doMove(); }}
+            style={{ ...rowStyle, color: text }}>
+            <span>Move to another category</span>
+            <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 6h11M11 3l3 3-3 3M17 14H6M9 11l-3 3 3 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
         )}
-        {step === "confirm" && (
-          <div style={{ padding: "8px 20px 0" }}>
-            <div style={{ fontFamily: STEEP.serif, fontSize: 18, color: T.text,
-              marginBottom: 8 }}>Remove this clip?</div>
-            <div style={{ fontSize: 14, color: T.textSec, marginBottom: 18, lineHeight: 1.45 }}>
-              It will leave your playbook. You can undo for a few seconds. Liked Plays stay in sync.
-            </div>
-            <button onClick={doDelete}
-              style={{ width: "100%", border: "none", borderRadius: 14, padding: "15px",
-                background: C.red, color: "#fff", fontWeight: 600, fontSize: 15,
-                cursor: "pointer", fontFamily: STEEP.sans, marginBottom: 8 }}>
-              Remove clip
-            </button>
-            <button onClick={() => setStep("menu")}
-              style={{ width: "100%", border: "none", borderRadius: 14, padding: "12px",
-                background: "transparent", color: T.textSec, fontSize: 15, cursor: "pointer",
-                fontFamily: STEEP.sans }}>
-              Cancel
-            </button>
-          </div>
+        {onSelect && (
+          <button type="button" role="menuitem" data-testid="clip-menu-select" onClick={() => { haptic("selection"); onClose(); onSelect(play); }}
+            style={{ ...rowStyle, color: text, borderTop: !staff && isOwnLibraryPlay(play) ? "0.5px solid " + sep : "none" }}>
+            <span>Select</span>
+            <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.5" stroke="currentColor" strokeWidth="1.6" /><path d="M6.5 10.2l2.4 2.4 4.6-4.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
         )}
-        {step === "move" && (
-          <div style={{ padding: "8px 20px 0" }}>
-            <div style={{ fontFamily: STEEP.serif, fontSize: 18, color: T.text,
-              marginBottom: 14 }}>Move to…</div>
-            <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint,
-              letterSpacing: "0.07em", marginBottom: 7 }}>CATEGORY</div>
-            <div role="radiogroup" aria-label="Category" data-testid="move-cats"
-              style={{ display: "flex", flexDirection: "column", gap: 2, marginBottom: 12,
-                maxHeight: 220, overflowY: "auto", WebkitOverflowScrolling: "touch",
-                borderRadius: 12, background: isDark ? "rgba(255,255,255,0.06)" : STEEP.fog,
-                border: `1px solid ${T.divider}` }}>
-              {parents.map(p => {
-                const on = parentId === p.id;
-                return (
-                  <button key={p.id} type="button" role="radio" aria-checked={on} data-testid="move-cat"
-                    onClick={() => { haptic("selection"); setParentId(p.id); setSubId(""); }}
-                    style={{ display: "flex", alignItems: "center", gap: 10, width: "100%",
-                      padding: "13px 14px", border: "none", background: "transparent", cursor: "pointer",
-                      color: T.text, fontSize: 16, fontFamily: STEEP.sans, textAlign: "left" }}>
-                    <span style={{ width: 10, height: 10, borderRadius: 5, background: catColor(p.id), flexShrink: 0 }} />
-                    <span style={{ flex: 1, fontWeight: on ? 600 : 400 }}>{p.name}</span>
-                    {on && <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path d="M3 8.5l3.2 3.2L13 5" stroke={isDark ? "#fff" : STEEP.field} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                  </button>
-                );
-              })}
-            </div>
-            {parentId && subs.length > 0 && (
-              <>
-                <div style={{ fontSize: 11, fontWeight: 600, color: T.textFaint,
-                  letterSpacing: "0.07em", marginBottom: 7 }}>SUB-CATEGORY</div>
-                <div role="radiogroup" aria-label="Sub-category" data-testid="move-subs"
-                  style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
-                  {subs.map(sc => {
-                    const on = subId === sc.id;
-                    return (
-                      <button key={sc.id} type="button" role="radio" aria-checked={on} data-testid="move-sub"
-                        onClick={() => { haptic("selection"); setSubId(on ? "" : sc.id); }}
-                        style={{ padding: "9px 14px", borderRadius: 999, cursor: "pointer", fontSize: 15,
-                          fontFamily: STEEP.sans, border: `1px solid ${on ? (isDark ? "#fff" : STEEP.ink) : T.divider}`,
-                          background: on ? (isDark ? "#fff" : STEEP.ink) : (isDark ? "rgba(255,255,255,0.06)" : STEEP.white),
-                          color: on ? (isDark ? "#000" : STEEP.white) : T.text }}>
-                        {sc.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-            <button onClick={doMove} disabled={!canMove}
-              style={{ width: "100%", border: "none", borderRadius: 14, padding: "15px",
-                background: canMove ? STEEP.ink : (isDark ? "rgba(255,255,255,0.07)" : STEEP.fog),
-                color: canMove ? STEEP.white : T.textFaint, fontWeight: 600, fontSize: 15,
-                cursor: canMove ? "pointer" : "default", fontFamily: STEEP.sans, marginBottom: 8 }}>
-              Move clip
-            </button>
-            <button onClick={() => setStep("menu")}
-              style={{ width: "100%", border: "none", background: "transparent",
-                color: T.textSec, fontSize: 15, cursor: "pointer", padding: "8px",
-                fontFamily: STEEP.sans }}>
-              Back
-            </button>
-          </div>
-        )}
+        <button type="button" role="menuitem" data-testid="clip-menu-remove" onClick={doRemove}
+          style={{ ...rowStyle, color: RED, borderTop: rows > 1 ? "0.5px solid " + sep : "none" }}>
+          <span>Remove from Playbook</span>
+          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3.5 5.5h13M8 5.5V3.8c0-.4.3-.8.8-.8h2.4c.5 0 .8.4.8.8v1.7M5 5.5l.8 10.2c0 .7.6 1.3 1.3 1.3h5.8c.7 0 1.3-.6 1.3-1.3L15 5.5M8.3 8.8v5M11.7 8.8v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </button>
       </div>
-    </>
+      <style>{
+        "@keyframes pbMenuFade{from{opacity:0}to{opacity:1}}" +
+        "@keyframes pbMenuPop{from{opacity:0;transform:scale(.86)}to{opacity:1;transform:scale(1)}}" +
+        "@keyframes pbMenuLift{from{transform:scale(1)}to{transform:scale(1.04)}}"
+      }</style>
+    </div>
   );
+  return host ? createPortal(node, host) : node;
 }
 
 function SearchField({ value, onChange, placeholder, autoFocus }: {
@@ -4827,7 +4842,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
   const { plays, feed } = usePlays();
-  const { staffPlays, activeStaff, staffs: staffsList, members: staffMembers, setActiveStaffId } = useStaff();
+  const { staffPlays, activeStaff, staffs: staffsList, members: staffMembers, setActiveStaffId, isOwner: staffIsOwner } = useStaff();
   const staffLibraryPlays = useMemo(() => staffPlays.map(staffPlayToFeedPlay) as UserPlayItem[], [staffPlays]);
   const staffInCat = (catId: string) => { const ids = descendantIds(catId); return staffLibraryPlays.filter(p => ids.has(p.categoryId)); };
   const staffRecentIn = (catId: string, n: number) => staffInCat(catId)
@@ -4923,7 +4938,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
         ) : space === "staff" && activeStaff && query.trim() ? (
           <SearchResults query={query} plays={staffLibraryPlays}
             onOpen={p => navigate({ id:"clip", playId:p.id, from:{ id:"playbook" } })}
-            onActions={() => {}} />
+            onActions={p => { if (staffIsOwner && p.id.startsWith("staff-")) setMenu({ play:p, from:{ id:"playbook" }, staff:true }); }} />
         ) : space === "staff" && activeStaff ? (
           <div data-testid="staff-playbook-view">
           <StaffLibraryBar isDark={isDark} staffs={staffsList} activeStaff={activeStaff} membersCount={staffMembers.length}
@@ -5087,8 +5102,10 @@ function CategoryScreen({ catId, navigate, highlightId, staff = false }: { catId
   const toast = useToast();
   const { openPicker } = usePicker();
   const { plays, removePlay, restorePlay, movePlay } = usePlays();
-  const { staffPlays } = useStaff();
+  const { staffPlays, isOwner: isStaffOwner, removeStaffPlay, restoreStaffPlays } = useStaff();
   const staffLibraryPlays = useMemo(() => staffPlays.map(staffPlayToFeedPlay) as UserPlayItem[], [staffPlays]);
+  // PLA-60: My Playbook plays can be removed by their coach; staff plays only by the Head Coach.
+  const canManage = staff ? isStaffOwner : true;
   const [query, setQuery] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -5141,11 +5158,23 @@ function CategoryScreen({ catId, navigate, highlightId, staff = false }: { catId
   }
   function removeSelected() {
     const ids = [...selected];
+    haptic("warning");
+    if (staff) {
+      const raws = ids.map(id => staffPlays.find(sp => "staff-" + sp.id === id)).filter((x): x is StaffPlay => !!x);
+      endSelect();
+      void Promise.all(raws.map(sp => removeStaffPlay(sp.id))).then(rs => {
+        const done = raws.filter((_, i) => rs[i]?.ok);
+        if (!done.length) { toast("Couldn't remove. Try again."); return; }
+        toast(done.length === 1 ? "Removed 1 play" : `Removed ${done.length} plays`, {
+          duration: 5000, action: { label: "Undo", onPress: () => { haptic("light"); void restoreStaffPlays(done); } },
+        });
+      });
+      return;
+    }
     const snaps = ids.map(id => removePlay(id)).filter((p): p is UserPlayItem => !!p);
     endSelect();
-    haptic("success");
     toast(snaps.length === 1 ? "Removed 1 play" : `Removed ${snaps.length} plays`, {
-      duration: 5000, action: snaps.length ? { label: "Undo", onPress: () => snaps.forEach(s => restorePlay(s)) } : undefined,
+      duration: 5000, action: snaps.length ? { label: "Undo", onPress: () => { haptic("light"); snaps.forEach(s => restorePlay(s)); } } : undefined,
     });
   }
 
@@ -5161,7 +5190,7 @@ function CategoryScreen({ catId, navigate, highlightId, staff = false }: { catId
           <svg width="9" height="16" viewBox="0 0 8 14" aria-hidden="true"><path d="M7 1L1 7l6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
           {backLabel}
         </button>
-        {all.length > 0 && !staff && (
+        {all.length > 0 && canManage && (
           <button type="button" data-testid="select-toggle" onClick={() => selecting ? endSelect() : setSelecting(true)}
             style={{ height:44, padding:"0 12px", border:"none", background:"none", cursor:"pointer",
               color:T.text, fontSize:16, fontWeight:600, fontFamily:STEEP.sans }}>
@@ -5240,7 +5269,7 @@ function CategoryScreen({ catId, navigate, highlightId, staff = false }: { catId
                   className={p.id === highlightId ? "pb-just-saved" : undefined} style={{ position:"relative" }}>
                   <LibraryTile play={p} from={thisScreen}
                     navigate={selecting ? () => toggle(p.id) : navigate}
-                    onActions={!selecting && !staff && isOwnLibraryPlay(p) ? (play => setMenu({ play, from: thisScreen })) : undefined}
+                    onActions={!selecting && canManage && (staff ? p.id.startsWith("staff-") : isOwnLibraryPlay(p)) ? ((play, anchor) => setMenu({ play, from: thisScreen, anchor, staff })) : undefined}
                     ariaLabel={selecting ? `${isSel ? "Deselect" : "Select"} ${p.title}` : `Play ${p.title}`}
                     selected={selecting ? isSel : undefined}>
                     <PlaybookClipPreview play={p as FeedPlay} />
@@ -5271,17 +5300,18 @@ function CategoryScreen({ catId, navigate, highlightId, staff = false }: { catId
           display:"flex", gap:8, padding:6, borderRadius:20,
           background: isDark ? "rgba(30,30,34,0.92)" : "rgba(255,255,255,0.96)", backdropFilter:"blur(20px)",
           boxShadow:"0 8px 30px rgba(0,0,0,0.18)", border:`1px solid ${T.divider}` }}>
-          <button type="button" disabled={!selected.size} onClick={moveSelected} data-testid="select-move"
+          {!staff && <button type="button" disabled={!selected.size} onClick={moveSelected} data-testid="select-move"
             style={{ flex:1, height:48, borderRadius:14, border:"none", cursor:"pointer", fontFamily:STEEP.sans,
               background: selected.size ? STEEP.ink : (isDark ? "rgba(255,255,255,0.08)" : STEEP.fog),
-              color: selected.size ? STEEP.white : T.textFaint, fontSize:15, fontWeight:600 }}>Move{selected.size ? ` (${selected.size})` : ""}</button>
+              color: selected.size ? STEEP.white : T.textFaint, fontSize:15, fontWeight:600 }}>Move{selected.size ? ` (${selected.size})` : ""}</button>}
           <button type="button" disabled={!selected.size} onClick={removeSelected} data-testid="select-remove"
             style={{ flex:1, height:48, borderRadius:14, border:"none", cursor:"pointer", fontFamily:STEEP.sans,
               background: "rgba(192,57,43,0.10)", color:C.red, fontSize:15, fontWeight:600,
               opacity: selected.size ? 1 : 0.4 }}>Remove{selected.size ? ` (${selected.size})` : ""}</button>
         </div>
       )}
-      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)} />}
+      {menu && <ClipActionsSheet target={menu} onClose={() => setMenu(null)}
+        onSelect={canManage ? (p => { setSelecting(true); setSelected(new Set([p.id])); }) : undefined} />}
       {newSub && <NewCategorySheet parentId={cat.id} onClose={() => setNewSub(false)} />}
     </div>
   );
@@ -5540,7 +5570,7 @@ function ClipPlayerScreen({ playId, from, navigate }:
   const T = th(isDark);
   // Imported plays live alongside the seeded ones, so look through both.
   const { plays: libraryPlays, feed } = usePlays();
-  const { staffPlays } = useStaff();
+  const { staffPlays, isOwner: isStaffOwner } = useStaff();
   const staffFeedPlays = useMemo(() => staffPlays.map(staffPlayToFeedPlay), [staffPlays]);
   const plays = useMemo(() => [...staffFeedPlays, ...likablePool(libraryPlays, feed)], [staffFeedPlays, libraryPlays, feed]);
   const { likedIds } = useLikes();
@@ -5661,9 +5691,9 @@ function ClipPlayerScreen({ playId, from, navigate }:
             {activeIdx + 1} / {reel.length}
           </div>
         )}
-        {reel[activeIdx] && isOwnLibraryPlay(reel[activeIdx]) && (
-          <button type="button" aria-label="Clip actions"
-            onClick={e => { e.stopPropagation(); setMenu({ play: reel[activeIdx], from }); }}
+        {reel[activeIdx] && (isOwnLibraryPlay(reel[activeIdx]) || (reel[activeIdx].id.startsWith("staff-") && isStaffOwner)) && (
+          <button type="button" aria-label="Clip actions" data-testid="viewer-actions"
+            onClick={e => { e.stopPropagation(); haptic("light"); const b = e.currentTarget.getBoundingClientRect(); setMenu({ play: reel[activeIdx] as UserPlayItem, from, staff: reel[activeIdx].id.startsWith("staff-"), anchor: { left: b.left, top: b.top, width: b.width, height: b.height } }); }}
             style={{ background:"rgba(0,0,0,0.45)", backdropFilter:"blur(12px)",
               border:"1px solid rgba(255,255,255,0.15)", borderRadius:999,
               width:36, height:36, color:"#fff", fontSize:16, letterSpacing:1,
@@ -10095,6 +10125,7 @@ export default function App() {
             || row.source_platform === "tiktok" || row.source_platform === "facebook")
             ? row.source_platform
             : detectPlatform(row.source_url);
+          if (isPendingRemoval({ id: "remote-" + row.id, sourceUrl: row.source_url })) continue; // removed, Undo window still open
           const remoteName = row.category_id ? nameById.get(row.category_id) : undefined;
           const localCatId = remoteName
             ? (localIdByName.get(remoteName.toLowerCase()) || createCategory(remoteName, null).id)
@@ -10294,12 +10325,35 @@ export default function App() {
     USER_PLAYS = [p, ...USER_PLAYS.filter(x => x.id !== p.id && x.sourceUrl !== p.sourceUrl)];
     setUserPlays(USER_PLAYS);
   };
+  // PLA-60: plays removed from My Playbook. The server delete goes out right away (next tick), so a
+  // reload can't bring the play back; the entry stays listed while its Undo toast is up so a
+  // library refresh in that window doesn't re-add it. Undo re-saves the clip without counting a save.
+  const pendingRemovals = useRef(new Map<string, { play: UserPlayItem; timer: number; committed: boolean }>());
+  const commitRemoval = (id: string) => {
+    const item = pendingRemovals.current.get(id);
+    if (!item) return;
+    window.clearTimeout(item.timer);
+    item.committed = true;
+    void deletePlayFromAccount(item.play.sourceUrl);
+    item.timer = window.setTimeout(() => { pendingRemovals.current.delete(id); }, 8000);
+  };
+  const commitAllRemovals = () => { for (const id of [...pendingRemovals.current.keys()]) commitRemoval(id); };
+  useEffect(() => {
+    window.addEventListener("pagehide", commitAllRemovals);
+    return () => window.removeEventListener("pagehide", commitAllRemovals);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const isPendingRemoval = (p: { id: string; sourceUrl: string }) =>
+    [...pendingRemovals.current.values()].some(x => x.play.id === p.id || x.play.sourceUrl === p.sourceUrl);
   const removePlay = (id: string) => {
     const removed = USER_PLAYS.find(p => p.id === id);
     if (!removed) return undefined;
     USER_PLAYS = USER_PLAYS.filter(p => p.id !== id);
     setUserPlays(USER_PLAYS);
-    void deletePlayFromAccount(removed.sourceUrl);
+    const prev = pendingRemovals.current.get(id);
+    if (prev) window.clearTimeout(prev.timer);
+    const timer = window.setTimeout(() => commitRemoval(id), 0);
+    pendingRemovals.current.set(id, { play: removed, timer, committed: false });
     return removed;
   };
   const movePlay = (id: string, categoryId: string, categoryName: string) => {
@@ -10311,6 +10365,15 @@ export default function App() {
   // Restore a just-deleted clip without consuming a free save (undo, not a new save).
   const restorePlay = (p: UserPlayItem) => {
     addPlay(p);
+    const pend = pendingRemovals.current.get(p.id);
+    if (pend && !pend.committed) {
+      window.clearTimeout(pend.timer);
+      pendingRemovals.current.delete(p.id);
+      return;
+    }
+    if (pend) pendingRemovals.current.delete(p.id);
+    // The delete already reached the server: save it again. The clip was already counted,
+    // so consume_free_save lets it through without using another free save.
     void ingestPlayToAccount(p.sourceUrl, null, p.title, p.savedAt);
   };
   // Merged, stable list = imports (newest first) + seeded FEED.

@@ -150,6 +150,8 @@ type StaffContextValue = {
   resetInviteLink: (staffId: string) => Promise<{ ok: boolean; token?: string; error?: string }>;
   saveToStaff: (input: SaveStaffPlayInput) => Promise<SaveStaffPlayResult>;
   removeStaffPlay: (playId: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Put back staff plays removed in the last few seconds (Undo). Resolves false if any could not be restored. */
+  restoreStaffPlays: (plays: StaffPlay[]) => Promise<boolean>;
 };
 
 const StaffCtx = createContext<StaffContextValue>({
@@ -168,6 +170,7 @@ const StaffCtx = createContext<StaffContextValue>({
   resetInviteLink: async () => ({ ok: false, error: "Not ready" }),
   saveToStaff: async () => ({ ok: false, error: "Not ready" }),
   removeStaffPlay: async () => ({ ok: false, error: "Not ready" }),
+  restoreStaffPlays: async () => false,
 });
 
 export function useStaff(): StaffContextValue {
@@ -347,11 +350,29 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     return { ok: true, play: res.play };
   }, []);
 
+  // PLA-60: remove a staff play (Head Coach only, enforced by RLS). Undo re-inserts the same row,
+  // keeping its id, "Saved by" credit and date, and never counts a save.
   const removeStaffPlay = useCallback(async (playId: string) => {
-    const { error } = await supabase.from("staff_plays").delete().eq("id", playId);
+    const { data, error } = await supabase.from("staff_plays").delete().eq("id", playId).select("id");
     if (error) return { ok: false, error: error.message || "Couldn't remove play." };
+    // RLS filters rows the coach may not delete: nothing deleted means not allowed.
+    if (!data || data.length === 0) return { ok: false, error: "Only the Head Coach can remove staff plays." };
     setStaffPlays(prev => prev.filter(p => p.id !== playId));
     return { ok: true };
+  }, []);
+
+  const restoreStaffPlays = useCallback(async (plays: StaffPlay[]) => {
+    let allOk = true;
+    for (const play of plays) {
+      const { error } = await supabase.from("staff_plays").insert({
+        id: play.id, staff_id: play.staff_id, saved_by: play.saved_by, saved_by_name: play.saved_by_name,
+        source_url: play.source_url, title: play.title, category_id: play.category_id, category_name: play.category_name,
+        source_platform: play.source_platform, embed_url: play.embed_url, thumbnail_url: play.thumbnail_url, created_at: play.created_at,
+      });
+      if (error && (error as { code?: string }).code !== "23505") { allOk = false; continue; }
+      setStaffPlays(prev => prev.some(p => p.id === play.id) ? prev : [...prev, play].sort((a, b) => b.created_at.localeCompare(a.created_at)));
+    }
+    return allOk;
   }, []);
 
   return React.createElement(
@@ -373,6 +394,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         resetInviteLink,
         saveToStaff,
         removeStaffPlay,
+        restoreStaffPlays,
       },
     },
     children,
