@@ -295,7 +295,43 @@ const LikesCtx = createContext<{
   likedIds: Set<string>;
   toggleLike: (id:string, sourceUrl?: string) => void;
   likeCount: (sourceUrl?: string) => number;
-}>({ likedIds: new Set(), toggleLike: () => {}, likeCount: () => 0 });
+  /** PLA-62: saving a play also likes it (like and save are one action). */
+  markLiked: (sourceUrl?: string) => void;
+  /** PLA-62: heart tap. Liking likes; unliking a saved play asks to remove it from the playbook. */
+  pressHeart: (play: { id: string; sourceUrl?: string }) => void;
+}>({ likedIds: new Set(), toggleLike: () => {}, likeCount: () => 0, markLiked: () => {}, pressHeart: () => {} });
+
+/** PLA-62: the coach's own saved copy of a clip (My Playbook, including To file), if any. */
+function ownSavedCopy(sourceUrl?: string): UserPlayItem | undefined {
+  if (!sourceUrl) return undefined;
+  let key = sourceUrl;
+  try { key = canonicalizeSourceUrl(sourceUrl); } catch { /* keep raw */ }
+  return USER_PLAYS.find(p => {
+    if (SAMPLE_IDS.has(p.id) || !isOwnLibraryPlay(p)) return false;
+    if (p.sourceUrl === sourceUrl) return true;
+    try { return canonicalizeSourceUrl(p.sourceUrl) === key; } catch { return false; }
+  });
+}
+/** PLA-62: a clip is liked when the coach liked it or saved it. */
+function clipLiked(p: { id: string; sourceUrl?: string }, likedIds: Set<string>): boolean {
+  return likedIds.has(likeKey(p)) || !!ownSavedCopy(p.sourceUrl);
+}
+/**
+ * PLA-62: every play the coach saved, newest first, plus older liked-only plays (liked before
+ * saves counted as likes) so nothing they liked disappears. De-duped by clip URL; the coach's
+ * own copy wins so Remove / Move work on it.
+ */
+function allSavedPlays(plays: UserPlayItem[], feed: UserPlayItem[] | undefined, likedIds: Set<string>): UserPlayItem[] {
+  const own = plays.filter(p => !SAMPLE_IDS.has(p.id) && isOwnLibraryPlay(p));
+  const seen = new Set(own.map(likeKey));
+  const likedOnly = likablePool(plays, feed).filter(p => {
+    const k = likeKey(p);
+    if (!likedIds.has(k) || seen.has(k) || p.id.startsWith("staff-")) return false;
+    seen.add(k);
+    return true;
+  });
+  return [...own, ...likedOnly].sort((a, b) => b.addedAt.getTime() - a.addedAt.getTime());
+}
 function useLikes() { return useContext(LikesCtx); }
 
 // ─── Streak context ───────────────────────────────────────────────────────────
@@ -2630,6 +2666,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           addLibraryPlay(created);
           setSavedTo(cat.name);
         }
+        markLikedOnSave(play.sourceUrl);
         if (wantStaff && activeStaff) {
           const staffRes = await saveToStaff({
             staffId: activeStaff.id,
@@ -2657,9 +2694,11 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     runSavePicker();
   }
   const { likedIds, toggleLike }        = useLikes();
+  const { markLiked: markLikedOnSave }  = useLikes();
   const { recordSave }                  = useStreak();
   const { track: trackSignal }          = useAffinity();
-  const liked                           = likedIds.has(likeKey(play));
+  const { pressHeart }                  = useLikes();
+  const liked                           = clipLiked(play, likedIds);
   const { likeCount }                   = useLikes();
   const shownLikes                      = likeCount(play.sourceUrl);
   const [paused, setPaused]             = useState(false);
@@ -3033,7 +3072,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         )}
 
         {/* Like */}
-        <button data-testid="feed-like" onClick={e => { e.stopPropagation(); const run = () => { if (!liked) { recordSave(); trackSignal(play.id, "like"); } toggleLike(likeKey(play), play.sourceUrl); }; if (requireAuth && !requireAuth("like", run)) return; run(); }}
+        <button data-testid="feed-like" onClick={e => { e.stopPropagation(); const run = () => { if (!liked) { recordSave(); trackSignal(play.id, "like"); } pressHeart(play); }; if (requireAuth && !requireAuth("like", run)) return; run(); }}
           aria-label={liked ? "Unlike" : "Like"}
           style={{ background:"none", border:"none",
             cursor:"pointer", display:"flex", flexDirection:"column", alignItems:"center", gap:5 }}>
@@ -5150,7 +5189,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
   const ownPlays = plays.filter(p => !SAMPLE_IDS.has(p.id));
   const inbox = ownPlays.filter(isInboxPlay);
   const totalSaved = ownPlays.filter(p => !isInboxPlay(p)).length;
-  const liked = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p)));
+  const liked = allSavedPlays(plays, feed, likedIds);
   const tops = topLevelCats();
   const { label: coachL } = useCoachName();
 
@@ -5224,7 +5263,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
           <StreakCard />
 
           <div data-testid="category-grid" style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"18px 12px", marginTop:16 }}>
-            <PressCard testId="category-card" ariaLabel={`Liked Plays, ${plural(liked.length, "play")}`} onClick={() => navigate({ id:"liked" })}>
+            <PressCard testId="category-card" ariaLabel={`All saved plays, ${plural(liked.length, "play")}`} onClick={() => { haptic("light"); if (liked.length) navigate({ id:"clip", playId: liked[0].id, from: { id:"liked" } }); else navigate({ id:"liked" }); }}>
               <div style={{ aspectRatio:"1 / 1", width:"100%", borderRadius:16, overflow:"hidden",
                 background: isDark ? "rgba(255,77,77,0.14)" : "#fde8e8", position:"relative" }}>
                 {liked.length ? (
@@ -5241,7 +5280,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
                   </svg>
                 )}
               </div>
-              <div style={{ fontSize:15, fontWeight:600, color:T.text, marginTop:8, letterSpacing:"-0.01em" }}>Liked Plays</div>
+              <div style={{ fontSize:15, fontWeight:600, color:T.text, marginTop:8, letterSpacing:"-0.01em" }}>All saved plays</div>
               <div style={{ fontSize:12.5, color:T.textFaint, marginTop:1 }}>{plural(liked.length, "play")}</div>
             </PressCard>
 
@@ -5299,7 +5338,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
           )}
 
           <div data-testid="category-grid" style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"18px 12px", marginTop:16 }}>
-            <PressCard testId="category-card" ariaLabel={`Liked Plays, ${plural(liked.length, "play")}`} onClick={() => navigate({ id:"liked" })}>
+            <PressCard testId="category-card" ariaLabel={`All saved plays, ${plural(liked.length, "play")}`} onClick={() => { haptic("light"); if (liked.length) navigate({ id:"clip", playId: liked[0].id, from: { id:"liked" } }); else navigate({ id:"liked" }); }}>
               <div style={{ aspectRatio:"1 / 1", width:"100%", borderRadius:16, overflow:"hidden",
                 background: isDark ? "rgba(255,77,77,0.14)" : "#fde8e8", position:"relative" }}>
                 {liked.length ? (
@@ -5316,7 +5355,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
                   </svg>
                 )}
               </div>
-              <div style={{ fontSize:15, fontWeight:600, color:T.text, marginTop:8, letterSpacing:"-0.01em" }}>Liked Plays</div>
+              <div style={{ fontSize:15, fontWeight:600, color:T.text, marginTop:8, letterSpacing:"-0.01em" }}>All saved plays</div>
               <div style={{ fontSize:12.5, color:T.textFaint, marginTop:1 }}>{plural(liked.length, "play")}</div>
             </PressCard>
 
@@ -5859,7 +5898,7 @@ function ClipPlayerScreen({ playId, from, navigate }:
     const catId = (from as { catId?:string } | undefined)?.catId;
     const source: FeedPlay[] =
       from?.id === "liked"
-        ? (plays.filter(p => likedIds.has(likeKey(p))) as FeedPlay[])
+        ? (allSavedPlays(libraryPlays, feed, likedIds) as FeedPlay[])
         : catId
         ? (playsInCat(catId) as FeedPlay[])
         : (plays as FeedPlay[]);
@@ -5941,6 +5980,11 @@ function ClipPlayerScreen({ playId, from, navigate }:
         ))}
       </div>
 
+      {/* PLA-62: heart mirrors the feed. Saved plays show it filled; tapping it asks to remove the play. */}
+      {reel[activeIdx] && !reel[activeIdx].id.startsWith("staff-") && (
+        <ViewerHeart play={reel[activeIdx]} />
+      )}
+
       {/* Back button */}
       <button onClick={e => { e.stopPropagation(); navigate(from); }} aria-label="Back"
         style={{ position:"absolute", top:"calc(14px + var(--pb-safe-top, env(safe-area-inset-top)))", left:14, zIndex:10,
@@ -5987,6 +6031,73 @@ function ClipPlayerScreen({ playId, from, navigate }:
       )}
     </div>
   );
+}
+
+/** PLA-62: the feed-style heart in the play viewer (category reels and All saved plays). */
+function ViewerHeart({ play }: { play: FeedPlay }) {
+  const { likedIds, pressHeart } = useLikes();
+  const { requireAuth } = useSaveGate();
+  const liked = clipLiked(play, likedIds);
+  return (
+    <button type="button" data-testid="viewer-like" aria-label={liked ? "Unlike" : "Like"}
+      onClick={e => { e.stopPropagation(); const run = () => pressHeart(play); if (requireAuth && !requireAuth("like", run)) return; run(); }}
+      style={{ position:"absolute", right:12, top:"50%", transform:"translateY(-50%)", zIndex:10,
+        background:"none", border:"none", cursor:"pointer", display:"flex", flexDirection:"column",
+        alignItems:"center", gap:5, padding:4 }}>
+      <div style={{ width:48, height:48, borderRadius:"50%",
+        background:"rgba(0,0,0,0.35)", backdropFilter:"blur(12px)",
+        border:`1px solid ${liked ? "rgba(192,57,43,0.4)" : "rgba(255,255,255,0.12)"}`,
+        display:"flex", alignItems:"center", justifyContent:"center", transition:"border-color .2s" }}>
+        <IconHeart filled={liked} />
+      </div>
+      <span style={{ fontSize:13, fontWeight:600, color: liked ? C.red : "rgba(255,255,255,0.85)",
+        letterSpacing:"-0.01em", textShadow:"0 1px 4px rgba(0,0,0,0.6)" }}>{liked ? "Liked" : "Like"}</span>
+    </button>
+  );
+}
+
+/** PLA-62: iOS action sheet shown when a coach taps the filled heart on a saved play. */
+function UnlikeSavedSheet({ play, onClose }: { play: UserPlayItem; onClose: () => void }) {
+  const toast = useToast();
+  const { removePlay, restorePlay } = usePlays();
+  const host = typeof document !== "undefined" ? document.getElementById("pb-sheet-host") : null;
+  const node = (
+    <div data-testid="unlike-sheet" role="dialog" aria-label="Remove from Playbook?" style={{ position:"absolute", inset:0, pointerEvents:"auto",
+      display:"flex", flexDirection:"column", justifyContent:"flex-end", padding:"0 8px calc(8px + var(--pb-safe-bottom, env(safe-area-inset-bottom)))" }}>
+      <div data-testid="unlike-sheet-backdrop" onClick={onClose}
+        style={{ position:"absolute", inset:0, background:"rgba(0,0,0,0.4)", animation:"pbMenuFade .18s ease-out" }} />
+      <div style={{ position:"relative", display:"flex", flexDirection:"column", gap:8, fontFamily:STEEP.sans }}>
+        <div style={{ borderRadius:14, overflow:"hidden", background:"rgba(248,250,247,0.94)",
+          backdropFilter:"blur(30px) saturate(180%)", WebkitBackdropFilter:"blur(30px) saturate(180%)" }}>
+          <div style={{ padding:"14px 16px 12px", textAlign:"center", borderBottom:"0.5px solid rgba(11,36,20,0.16)" }}>
+            <div style={{ fontSize:13, fontWeight:600, color:"rgba(11,36,20,0.6)" }}>Remove from Playbook?</div>
+            <div style={{ fontSize:13, color:"rgba(11,36,20,0.6)", marginTop:3, lineHeight:1.35 }}>
+              Saved plays are liked too. Unliking this play removes it from your playbook. You can undo for 5 seconds.
+            </div>
+          </div>
+          <button type="button" data-testid="unlike-remove" onClick={() => {
+            haptic("warning");
+            onClose();
+            const snapshot = removePlay(play.id);
+            toast("Removed from Playbook", {
+              duration: 5000,
+              action: snapshot ? { label: "Undo", onPress: () => { haptic("light"); restorePlay(snapshot); } } : undefined,
+            });
+          }}
+            style={{ width:"100%", height:56, border:"none", background:"none", cursor:"pointer",
+              fontFamily:STEEP.sans, fontSize:20, color:"#D70015" }}>
+            Remove from Playbook
+          </button>
+        </div>
+        <button type="button" data-testid="unlike-cancel" onClick={() => { haptic("selection"); onClose(); }}
+          style={{ width:"100%", height:56, border:"none", borderRadius:14, cursor:"pointer", background:"#fff",
+            fontFamily:STEEP.sans, fontSize:20, fontWeight:600, color:"#0B2414" }}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+  return host ? createPortal(node, host) : node;
 }
 
 // ─── HOW IT WORKS ─────────────────────────────────────────────────────────────
@@ -6084,7 +6195,7 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
   const { plays, feed } = usePlays();
   const T = th(isDark);
   const [menu, setMenu] = useState<ClipMenuTarget | null>(null);
-  const liked = likablePool(plays, feed).filter(p => likedIds.has(likeKey(p)));
+  const liked = allSavedPlays(plays, feed, likedIds);
   const thisScreen: Screen = { id:"liked" };
   const [filter, setFilter] = useState<GridFilter>("recent");
 
@@ -6124,7 +6235,7 @@ function LikedScreen({ navigate }: { navigate:(s:Screen)=>void }) {
                   fill="#FF4D4D" strokeLinejoin="round"/>
               </svg>
               <div style={{ fontSize:22, fontWeight:700, color:T.text,
-                letterSpacing:"-0.025em" }}>Liked Plays</div>
+                letterSpacing:"-0.025em" }}>All saved plays</div>
             </div>
             <div style={{ fontSize:12, color:T.textSec }}>
               {liked.length} clip{liked.length !== 1 ? "s" : ""}
@@ -6420,6 +6531,7 @@ function ImportClipPreview({ url, platformLabel, shortUrl }:
 function ImportLinkSheet({ onClose, onImported, initialUrl, prefillUrl, mandatory }:
   { onClose: () => void; onImported: (p: UserPlayItem) => void;
     initialUrl?: string; prefillUrl?: string; mandatory?: boolean }) {
+  const { markLiked } = useLikes();
   const { isDark } = useTheme();
   const T = th(isDark);
   // When a link is shared in (initialUrl), skip straight to the questions step.
@@ -6477,6 +6589,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, prefillUrl, mandator
           if (staffRes.limitReached) return { ok: false };
           if (!staffRes.ok) return { ok: false, error: saveErrorMessage(staffRes.error) };
         }
+        markLiked(sourceUrl); // PLA-62
         trackClipSaved("paste_link", cat);
         return { ok: true, undo: wantPersonal ? () => window.dispatchEvent(new CustomEvent("pb-remove-play", { detail: { id: play.id } })) : undefined };
       } });
@@ -6571,6 +6684,7 @@ function ImportLinkSheet({ onClose, onImported, initialUrl, prefillUrl, mandator
         return;
       }
       onImported(play);
+      markLiked(sourceUrl);
       trackClipSaved("paste_link", CATEGORIES.find(c => c.id === selectedId));
       setStep("done");
       setTimeout(onClose, 1100);
@@ -10334,6 +10448,41 @@ export default function App() {
     if (!sourceUrl) return 0;
     return likeCounts.get(canonicalLikeUrl(sourceUrl)) ?? 0;
   };
+  const [unlikeAsk, setUnlikeAsk] = useState<UserPlayItem | null>(null);
+  const markLiked = (sourceUrl?: string) => {
+    if (!sourceUrl) return;
+    const key = likeKey({ id: sourceUrl, sourceUrl });
+    // Always make sure the server has the like (upsert), even if this device already shows it.
+    if (likedIds.has(key)) { void setRemoteLike(sourceUrl, true); return; }
+    setLikedIds(prev => { if (prev.has(key)) return prev; const next = new Set(prev); next.add(key); return next; });
+    const url = canonicalLikeUrl(sourceUrl);
+    setLikeCounts(prev => { const next = new Map(prev); next.set(url, (next.get(url) ?? 0) + 1); return next; });
+    void setRemoteLike(sourceUrl, true);
+  };
+  const unlikeKey = (p: { id: string; sourceUrl?: string }) => {
+    const key = likeKey(p);
+    setLikedIds(prev => { if (!prev.has(key)) return prev; const next = new Set(prev); next.delete(key); return next; });
+    if (p.sourceUrl) {
+      const url = canonicalLikeUrl(p.sourceUrl);
+      setLikeCounts(prev => {
+        const next = new Map(prev);
+        const n = Math.max(0, (next.get(url) ?? 0) - 1);
+        if (n === 0) next.delete(url); else next.set(url, n);
+        return next;
+      });
+      void setRemoteLike(p.sourceUrl, false);
+    }
+  };
+  const pressHeart = (play: { id: string; sourceUrl?: string }) => {
+    const saved = ownSavedCopy(play.sourceUrl);
+    if (saved && clipLiked(play, likedIds)) {
+      // Like and save are one action: unliking a saved play asks to remove it from the playbook (with Undo).
+      haptic("selection");
+      setUnlikeAsk(saved);
+      return;
+    }
+    toggleLike(likeKey(play), play.sourceUrl);
+  };
   const toggleLike = (id: string, sourceUrl?: string) => {
     const nowLiked = !likedIds.has(id);
     haptic(nowLiked ? "light" : "selection");
@@ -10377,6 +10526,36 @@ export default function App() {
   // persisting it here avoids a stale render overwriting a play added mid-flight
   // (several shares ingested back to back lost clips).
   useEffect(() => { saveUserPlays(USER_PLAYS); }, [userPlays]);
+
+  // PLA-62: saves count as likes. Once the coach's saved plays are loaded, make sure each one
+  // is liked on this device and on the server (covers plays saved before this change, and a like
+  // write that didn't reach the server). Liked-only plays are left as they are.
+  const likesBackfilled = useRef(false);
+  useEffect(() => {
+    if (!authed || likesBackfilled.current) return;
+    const own = userPlays.filter(p => !SAMPLE_IDS.has(p.id) && isOwnLibraryPlay(p) && p.sourceUrl);
+    if (!own.length) return;
+    likesBackfilled.current = true;
+    let stored: string[] = [];
+    try { stored = JSON.parse(localStorage.getItem("playbook.likesSavedSync.v1") ?? "[]"); } catch { stored = []; }
+    const done = new Set(Array.isArray(stored) ? stored : []);
+    const missing = own.filter(p => !done.has(likeKey(p)));
+    if (!missing.length) return;
+    setLikedIds(prev => {
+      const next = new Set(prev);
+      for (const p of own) next.add(likeKey(p));
+      return next.size === prev.size ? prev : next;
+    });
+    void (async () => {
+      for (const p of missing) {
+        // Removed meanwhile (Undo window or later): don't like it again.
+        if (!USER_PLAYS.some(x => x.id === p.id)) continue;
+        const r = await setRemoteLike(p.sourceUrl, true);
+        if (r.ok) done.add(likeKey(p));
+      }
+      try { localStorage.setItem("playbook.likesSavedSync.v1", JSON.stringify([...done])); } catch { /* ignore */ }
+    })();
+  }, [authed, userPlays]);
 
   // Merge durable Supabase plays into local library after sign-in.
   useEffect(() => {
@@ -10626,6 +10805,7 @@ export default function App() {
   const removePlay = (id: string) => {
     const removed = USER_PLAYS.find(p => p.id === id);
     if (!removed) return undefined;
+    unlikeKey(removed); // PLA-62: removing a play from the playbook also unlikes it
     USER_PLAYS = USER_PLAYS.filter(p => p.id !== id);
     setUserPlays(USER_PLAYS);
     const prev = pendingRemovals.current.get(id);
@@ -10643,6 +10823,7 @@ export default function App() {
   // Restore a just-deleted clip without consuming a free save (undo, not a new save).
   const restorePlay = (p: UserPlayItem) => {
     addPlay(p);
+    markLiked(p.sourceUrl); // PLA-62: Undo puts the like back too
     const pend = pendingRemovals.current.get(p.id);
     if (pend && !pend.committed) {
       window.clearTimeout(pend.timer);
@@ -10712,6 +10893,7 @@ export default function App() {
           if (res.limitReached) break;
           continue;
         }
+        markLiked(it.url); // PLA-62
         if (categorized) {
           addPlay(makeCategorizedPlay(it.url, it.categoryId!, it.categoryName));
           trackClipSaved("share_extension", findCatByName(it.categoryName ?? "") ?? it.categoryName);
@@ -11139,7 +11321,7 @@ export default function App() {
   const offline = useNativeFeel({ lightStatusBar, isDark });
 
   return (
-    <LikesCtx.Provider value={{ likedIds, toggleLike, likeCount }}>
+    <LikesCtx.Provider value={{ likedIds, toggleLike, likeCount, markLiked, pressHeart }}>
     <ThemeCtx.Provider value={{ isDark, toggleTheme }}>
     <StreakCtx.Provider value={{ streak, recordSave, acknowledgeMilestone }}>
     <AffinityCtx.Provider value={{
@@ -11305,6 +11487,7 @@ export default function App() {
     )}
     {showUpgrade && !showLimit && <UpgradeSheet onClose={() => setShowUpgrade(false)} />}
     {showLimit && !effectivePro && <LimitPaywall onClose={() => setShowLimit(false)} />}
+    {unlikeAsk && <UnlikeSavedSheet play={unlikeAsk} onClose={() => setUnlikeAsk(null)} />}
     </ToastProvider>
     </PickerCtx.Provider>
     </SaveGateCtx.Provider>

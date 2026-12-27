@@ -38,7 +38,9 @@ export async function setRemoteLike(
   if (liked) {
     const { error } = await supabase.from("play_likes").upsert(
       { user_id: sessionData.session.user.id, source_url: url },
-      { onConflict: "user_id,source_url" },
+      // PLA-62: ignore duplicates (ON CONFLICT DO NOTHING). Merging needs an UPDATE policy,
+      // which play_likes doesn't have, so re-liking an already liked clip failed with 403.
+      { onConflict: "user_id,source_url", ignoreDuplicates: true },
     );
     if (error) return { ok: false, error: error.message };
   } else {
