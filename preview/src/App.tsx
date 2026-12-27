@@ -42,20 +42,6 @@ import { cleanClipTitle } from "./lib/clipTitle";
 import { rankFeed, newSeed, type RankMeta, type FeedKind } from "./lib/feedRank";
 import { clipKey, getSeen, markSeen, syncSeenFromAccount } from "./lib/feedSeen";
 import {
-  parseVideoDims,
-  isAspectMismatch,
-  peekCachedPosterUrl,
-  peekCachedVideoUrl,
-  isActivePlaybackSmooth,
-  scheduleFeedBytePreload,
-  cancelFeedBytePreload,
-  readNextOpenBundle,
-  clearNextOpenBundle,
-  persistNextOpenBundle,
-  NEXT_OPEN_HYDRATED_EVENT,
-  type NextOpenClip,
-} from "./lib/feedPreload";
-import {
   StaffProvider,
   useStaff,
   getSavedDestination,
@@ -959,15 +945,16 @@ function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null
     .filter(v => (v.shortSide > 0 ? v.shortSide >= 720 && v.shortSide <= 1088 : v.bitrate >= 1_500_000 && v.bitrate <= 11_000_000))
     .sort((a, b) => (a.shortSide || a.bitrate) - (b.shortSide || b.bitrate));
   if (hd720.length > 0) return hd720[0].url;
-  const any720 = mp4s
-    .filter(v => v.shortSide >= 720)
+  const hd700 = mp4s
+    .filter(v => v.shortSide >= 700 && v.shortSide <= 1088)
     .sort((a, b) => a.shortSide - b.shortSide);
-  if (any720.length > 0) return any720[0].url;
-  // PLA-63 hard floor: never ship or render a known sub-720p variant.
-  // Only fall back when dimensions are absent from the URL (unknown height).
-  const unknownDims = mp4s.filter(v => v.height === 0 && v.bitrate >= 1_200_000);
-  if (unknownDims.length > 0) return unknownDims[0].url;
-  return null;
+  if (hd700.length > 0) return hd700[0].url;
+  const any700 = mp4s
+    .filter(v => v.shortSide >= 700)
+    .sort((a, b) => a.shortSide - b.shortSide);
+  if (any700.length > 0) return any700[0].url;
+  // Only fall back when the source X post itself has no >=700p variant at all: highest MP4 available.
+  return mp4s[0].url;
 }
 
 /** Same-origin relay. Nothing is stored — the edge function streams the temporary CDN URL.
@@ -985,8 +972,6 @@ const isTwimgDirect = (u: string) => /^https:\/\/video\.twimg\.com\//.test(u);
 let directBlocked = false;
 
 function videoSrcFor(rawUrl: string): string {
-  const localBlob = peekCachedVideoUrl(rawUrl);
-  if (localBlob) return localBlob;
   return directBlocked ? proxiedVideoUrl(rawUrl) : rawUrl;
 }
 
@@ -996,7 +981,7 @@ const streamInFlight = new Map<string, Promise<string | null>>();
 // Resolved X media is remembered on the device so a repeat visit starts without
 // the lookup. X's file paths are stable (no signature), so a long TTL is fine;
 // a clip that fails is dropped (forgetTwitterStream) and looked up again.
-const XMEDIA_KEY = "pb.xmedia.v3.";
+const XMEDIA_KEY = "pb.xmedia.v4.";
 const XMEDIA_TTL_MS = 12 * 3600e3;
 function readXMedia(id: string): { video: string; poster: string | null } | null {
   try {
@@ -1542,31 +1527,112 @@ function probeAutoplay() {
   } catch { /* no media support */ }
 }
 let gestureUnlockInstalled = false;
-/** Plays the clip that should be playing and pre-unlocks the preloaded
- *  neighbours. Runs from a real tap/swipe, and from the iOS shell, whose
- *  evaluateJavaScript runs as a user gesture (WebKit WKWebView.mm passes
- *  forceUserGesture:YES), so Low Power Mode cannot hold a clip back. */
+/** 3-slot recycled <video> pool for the feed (prev, current, next).
+ *  Reusing the same 3 HTMLVideoElement instances across swipes preserves their
+ *  iOS WebKit user-gesture playback unlock (including in Low Power Mode). */
+const VIDEO_POOL_SIZE = 3;
+const videoPool: HTMLVideoElement[] = [];
+
+function configureVideoAttrs(v: HTMLVideoElement) {
+  v.className = "pb-clip-video";
+  v.defaultMuted = true;
+  v.loop = true;
+  v.autoplay = true;
+  v.playsInline = true;
+  v.controls = false;
+  v.disablePictureInPicture = true;
+  (v as HTMLVideoElement & { disableRemotePlayback?: boolean }).disableRemotePlayback = true;
+  v.preload = "auto";
+  v.setAttribute("muted", "");
+  v.setAttribute("playsinline", "");
+  v.setAttribute("webkit-playsinline", "");
+  v.setAttribute("autoplay", "");
+  v.setAttribute("loop", "");
+  v.setAttribute("referrerpolicy", "no-referrer");
+}
+
+function getPooledVideo(slot: number): HTMLVideoElement {
+  const idx = ((slot % VIDEO_POOL_SIZE) + VIDEO_POOL_SIZE) % VIDEO_POOL_SIZE;
+  if (!videoPool[idx]) {
+    const v = document.createElement("video");
+    configureVideoAttrs(v);
+    v.muted = true;
+    Object.assign(v.style, {
+      position: "absolute",
+      inset: "0",
+      width: "100%",
+      height: "100%",
+      objectFit: "contain",
+      objectPosition: "center",
+      background: "transparent",
+      opacity: "1",
+    });
+    videoPool[idx] = v;
+  }
+  return videoPool[idx];
+}
+
+/** Play a video, falling back to muted immediately on any rejection so iOS never
+ *  leaves a clip frozen or showing a Play button. */
+function playWithMutedFallback(v: HTMLVideoElement, wantUnmuted: boolean, onStillBlocked?: () => void) {
+  if (v.dataset.pbPaused === "1") return;
+  if (!wantUnmuted && !v.muted) v.muted = true;
+  const p = v.play();
+  if (!p || typeof p.catch !== "function") return;
+  p.catch((e: unknown) => {
+    const name = (e as { name?: string })?.name ?? "";
+    if (name === "AbortError") {
+      window.setTimeout(() => {
+        if (v.isConnected && v.paused && v.dataset.pbPaused !== "1") {
+          playWithMutedFallback(v, v.dataset.pbWant === "1" && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1, onStillBlocked);
+        }
+      }, 80);
+      return;
+    }
+    if (!v.muted) {
+      v.muted = true;
+      v.setAttribute("muted", "");
+      if (!soundNeedsGesture) { soundNeedsGesture = true; emitSound(); }
+      const p2 = v.play();
+      p2?.catch?.((e2: unknown) => {
+        if ((e2 as { name?: string })?.name === "NotAllowedError") onStillBlocked?.();
+      });
+      return;
+    }
+    if (name === "NotAllowedError") onStillBlocked?.();
+  });
+}
+
+/** Plays the active clip AND all warm neighbours (prev/next, muted) right inside
+ *  the user's swipe/tap gesture (and from the iOS shell's __pbKick). */
 function unlockVideos() {
   for (const v of gestureVideos) {
-    if (v.dataset.pbWant === "1") {
-      // A gesture is also what lets Safari start sound: unmute the clip on screen.
-      if (feedSoundOn && v.muted && v.playbackRate === 1) { v.muted = false; soundNeedsGesture = false; emitSound(); }
-      if (v.paused) v.play().catch(() => { if (!v.muted) { v.muted = true; v.play().catch(() => {}); } });
-    } else if (v.dataset.pbUnlocked !== "1") {
-      v.dataset.pbUnlocked = "1";
-      const p = v.play();
-      v.pause();
-      p?.catch?.(() => {});
+    if (!v.isConnected || !v.src || v.dataset.pbPaused === "1") continue;
+    const isActiveWant = v.dataset.pbWant === "1";
+    if (isActiveWant) {
+      const wantSound = feedSoundOn && v.playbackRate === 1;
+      if (wantSound && v.muted) {
+        v.muted = false;
+        if (soundNeedsGesture) { soundNeedsGesture = false; emitSound(); }
+      } else if (!wantSound && !v.muted) {
+        v.muted = true;
+      }
+      if (v.paused) playWithMutedFallback(v, wantSound);
+    } else if (v.dataset.pbWarm === "1") {
+      if (!v.muted) v.muted = true;
+      if (v.paused) playWithMutedFallback(v, false);
     }
   }
 }
+
 function installGestureUnlock() {
   if (gestureUnlockInstalled || typeof document === "undefined") return;
   gestureUnlockInstalled = true;
   (window as unknown as { __pbKick?: () => void }).__pbKick = unlockVideos;
+  // Every touch/swipe kicks all 3 pool elements inside the user gesture so
+  // Low Power Mode and iOS WKWebView keep prev/active/next moving continuously.
   const unlock = () => {
-    if (autoplayBlockedSeen) { unlockVideos(); return; }
-    if (soundNeedsGesture && feedSoundOn) { soundNeedsGesture = false; applyFeedSound(); emitSound(); }
+    unlockVideos();
   };
   document.addEventListener("touchend", unlock, { capture: true, passive: true });
   document.addEventListener("click", unlock, { capture: true });
@@ -1589,8 +1655,8 @@ function applyFeedSound() {
   for (const v of gestureVideos) {
     const want = v.dataset.pbWant === "1" && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1;
     if (v.muted === want) v.muted = !want;
-    if (v.dataset.pbWant === "1" && v.paused && v.dataset.pbPaused !== "1") {
-      v.play().catch(() => { if (!v.muted) { v.muted = true; soundNeedsGesture = true; emitSound(); v.play().catch(() => {}); } });
+    if ((v.dataset.pbWant === "1" || v.dataset.pbWarm === "1") && v.paused && v.dataset.pbPaused !== "1") {
+      playWithMutedFallback(v, want);
     }
   }
 }
@@ -1622,63 +1688,15 @@ function detectAudioTrack(v: HTMLVideoElement): boolean | null {
   return null;
 }
 
-/** One-shot, self-contained: play() muted so WebKit starts (and keeps) loading, then
- *  pause on the first decoded frame. Independent of React effect lifecycles so a
- *  re-render (or StrictMode's double effect) can never leave a neighbour playing. */
-const primeQueue: Array<() => void> = [];
-let primeBusy = false;
-function primeNext(waited = 0) {
-  if (!primeQueue.length) { primeBusy = false; return; }
-  primeBusy = true;
-  // The clip on screen gets the decoder and the network first: wait until
-  // it is playing smoothly (readyState >= 3 and buffered ahead >= 1.5s).
-  const cur = document.querySelector<HTMLVideoElement>('video[data-pb-want="1"]');
-  if (cur && !isActivePlaybackSmooth(cur) && waited < 3500) {
-    window.setTimeout(() => primeNext(waited + 120), 120);
-    return;
-  }
-  primeQueue.shift()!();
-}
-/** One at a time: several decoders starting together stall the main thread. */
-function primeVideo(v: HTMLVideoElement) {
-  if (v.dataset.pbPrimed === "1" || v.dataset.pbPrimed === "q") return;
-  v.dataset.pbPrimed = "q";
-  primeQueue.push(() => {
-    if (!v.isConnected || v.dataset.pbWant === "1") { delete v.dataset.pbPrimed; primeNext(); return; }
-    v.dataset.pbPrimed = "1";
-    let done = false;
-    let cap = 0;
-    const settle = (retry = false) => {
-      if (done) return;
-      done = true;
-      v.removeEventListener("loadeddata", onData);
-      window.clearTimeout(cap);
-      if (v.dataset.pbWant !== "1" && !v.paused) v.pause();
-      if (retry) v.dataset.pbPrimed = "0";
-      primeNext();
-    };
-    const onData = () => settle();
-    cap = window.setTimeout(settle, 4000);
-    v.addEventListener("loadeddata", onData);
-    const p = v.play();
-    // Low Power Mode refuses this play(): the shell's __pbKick primes it instead.
-    p?.catch?.(() => settle(true));
-    if (v.readyState >= 2) settle();
-  });
-  if (!primeBusy) primeNext();
-}
-
 /** Coach-owned uploads and temporary X streams — never stored social files. */
-function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, onAudio, onVideoDims, failAfterMs = 6000, rate = 1 }: {
+function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, poolSlot, onFailed, onPlaying, onBlocked, onStalled, onAudio, failAfterMs = 6000, rate = 1 }: {
   /** Whether the file has an audio track (null = this browser can't tell). */
   onAudio?: (hasAudio: boolean | null) => void;
-  onVideoDims?: (dims: { w: number; h: number }) => void;
   src: string; poster?: string | null; isActive: boolean; paused: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   warm?: boolean;
-  /** How long a preloaded neighbour waits before it starts buffering, so the
-   *  clip on screen and the next one get the bandwidth first. */
-  warmDelayMs?: number;
+  /** Feed-only 3-slot recycled pool index (0, 1, 2). Undefined in non-feed viewers. */
+  poolSlot?: number;
   /** true when the clip on screen has been waiting for data for over a second. */
   onStalled?: (stalled: boolean) => void;
   onFailed?: () => void;
@@ -1694,45 +1712,56 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
   const blockedCb = useRef(onBlocked);
   const stalledCb = useRef(onStalled);
   const audioCb = useRef(onAudio);
-  const dimsCb = useRef(onVideoDims);
   audioCb.current = onAudio;
-  dimsCb.current = onVideoDims;
   failedRef.current = onFailed;
   playingRef.current = onPlaying;
   blockedCb.current = onBlocked;
   stalledCb.current = onStalled;
-  const [visible, setVisible] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const blockedRef = useRef(false);
   const reported = useRef(false);
   const played = useRef(false);
-  // The clip on screen gets the bandwidth first; neighbours only fetch
-  // metadata until it has had a moment to start (the very next clip does not
-  // wait at all, the ones after it queue behind it).
-  const [fullPreload, setFullPreload] = useState(isActive);
-  useEffect(() => {
-    if (isActive) { setFullPreload(true); return; }
-    if (!warm) return;
-    if (warmDelayMs <= 0) { setFullPreload(true); return; }
-    const t = window.setTimeout(() => setFullPreload(true), warmDelayMs);
-    return () => window.clearTimeout(t);
-  }, [isActive, warm, warmDelayMs]);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [elReady, setElReady] = useState(0);
 
-  // The <video> only exists while the clip is on screen or being preloaded.
-  // When it leaves that window, release its decoder and buffer right away
-  // (iOS keeps a detached <video> alive until GC otherwise).
-  const lastEl = useRef<HTMLVideoElement | null>(null);
-  const setVideoEl = useCallback((el: HTMLVideoElement | null) => {
+  // Non-pooled <video> cleanup when unmounted (Playbook / Saved viewers).
+  const lastOwnedEl = useRef<HTMLVideoElement | null>(null);
+  const setOwnedVideoEl = useCallback((el: HTMLVideoElement | null) => {
     (videoRef as React.MutableRefObject<HTMLVideoElement | null>).current = el;
-    if (el) { lastEl.current = el; return; }
-    const old = lastEl.current;
-    lastEl.current = null;
+    if (el) { lastOwnedEl.current = el; setElReady(n => n + 1); return; }
+    const old = lastOwnedEl.current;
+    lastOwnedEl.current = null;
     if (!old) return;
     gestureVideos.delete(old);
     window.setTimeout(() => { if (old.isConnected) return; try { old.pause(); old.removeAttribute("src"); old.load(); } catch { /* already gone */ } }, 0);
     delete old.dataset.pbSrc;
-    delete old.dataset.pbPrimed;
   }, [videoRef]);
+
+  // Pooled <video> attachment for the 3-card feed window (prev, active, next).
+  const mounted = isActive || warm;
+  useLayoutEffect(() => {
+    if (poolSlot === undefined || !mounted) return;
+    const host = containerRef.current;
+    if (!host) return;
+    const v = getPooledVideo(poolSlot);
+    if (v.parentNode !== host) host.appendChild(v);
+    (videoRef as React.MutableRefObject<HTMLVideoElement | null>).current = v;
+    setElReady(n => n + 1);
+    return () => {
+      if ((videoRef as React.MutableRefObject<HTMLVideoElement | null>).current === v) {
+        (videoRef as React.MutableRefObject<HTMLVideoElement | null>).current = null;
+      }
+      // Only remove if another card hasn't already recycled this slot.
+      if (v.parentNode === host) {
+        v.muted = true;
+        v.dataset.pbWant = "0";
+        v.dataset.pbWarm = "0";
+        delete v.dataset.pbPaused;
+        v.removeAttribute("data-testid");
+        host.removeChild(v);
+      }
+    };
+  }, [poolSlot, mounted, videoRef]);
 
   const markBlocked = (b: boolean) => {
     if (blockedRef.current === b) return;
@@ -1742,7 +1771,6 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
   };
 
   useEffect(() => {
-    setVisible(false);
     reported.current = false;
     played.current = false;
     blockedRef.current = false;
@@ -1763,43 +1791,32 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
 
   useEffect(() => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || !mounted) return;
     installGestureUnlock();
     const shouldPlay = isActive && !paused;
-    // React doesn't reliably emit the `muted` attribute; iOS requires it for autoplay.
-    // The attribute (defaultMuted) stays so every preloaded neighbour starts silent;
-    // only the clip on screen is unmuted, and only when the coach has sound on (PLA-37).
-    v.defaultMuted = true; v.loop = v.playbackRate === 1; v.playsInline = true;
-    v.muted = !(shouldPlay && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1);
-    v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
-    v.setAttribute("webkit-playsinline", "");
-    // Set before src. video.twimg.com 403s when the Referer is this app.
-    v.setAttribute("referrerpolicy", "no-referrer");
+    const shouldRun = shouldPlay || (!isActive && warm);
+
+    // Always set attributes BEFORE src so iOS WKWebView honors inline autoplay.
+    configureVideoAttrs(v);
+    const wantUnmuted = shouldPlay && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1;
+    v.muted = !wantUnmuted;
+    v.loop = v.playbackRate === 1;
+    if (isActive) v.setAttribute("data-testid", "clip-video-active");
+    else v.removeAttribute("data-testid");
+
     v.dataset.pbWant = shouldPlay ? "1" : "0";
+    v.dataset.pbWarm = !isActive && warm ? "1" : "0";
+    v.dataset.pbPaused = isActive && paused ? "1" : "0";
     gestureVideos.add(v);
+
     const blockedPlay = () => { noteAutoplayBlocked(); markBlocked(true); };
-    let abortRetry = 0;
     const kick = () => {
-      if (!shouldPlay || !v.paused) return;
-      const p = v.play();
-      p?.catch?.((e: unknown) => {
-        const name = (e as { name?: string })?.name ?? "";
-        if (name === "AbortError") {
-          // Interrupted by primeVideo pause or rapid swipe: retry cleanly.
-          if (!abortRetry) abortRetry = window.setTimeout(() => { abortRetry = 0; kick(); }, 80);
-          return;
-        }
-        if (name !== "NotAllowedError") return;
-        if (!v.muted) {
-          // Sound needs a tap in this browser: keep autoplaying muted, unmute on the next touch.
-          v.muted = true;
-          if (!soundNeedsGesture) { soundNeedsGesture = true; emitSound(); }
-          v.play()?.catch?.((e2: unknown) => { if ((e2 as { name?: string })?.name === "NotAllowedError") blockedPlay(); });
-          return;
-        }
-        blockedPlay();
-      });
+      if (!shouldRun || !v.paused || v.dataset.pbPaused === "1") return;
+      const unmuteNow = shouldPlay && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1;
+      v.muted = !unmuteNow;
+      playWithMutedFallback(v, unmuteNow, isActive ? blockedPlay : undefined);
     };
+
     let audioKnown = false;
     const checkAudio = () => {
       if (audioKnown) return;
@@ -1808,74 +1825,52 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
       audioKnown = true;
       audioCb.current?.(has);
     };
-    const onEnded = () => { if (shouldPlay) { v.currentTime = 0; kick(); } };
-    // iOS can pause inline video on its own (backgrounding, interruptions).
-    const onPause = () => { if (shouldPlay && !blockedRef.current) window.setTimeout(kick, 200); };
-    const onVis = () => { if (document.visibilityState === "visible") kick(); };
-    const onErr = () => {
-      if (reported.current) return;
-      reported.current = true;
-      failedRef.current?.();
-    };
-    const reportDims = () => {
-      if (v.videoWidth > 0 && v.videoHeight > 0) {
-        dimsCb.current?.({ w: v.videoWidth, h: v.videoHeight });
-      }
-    };
-    let frameSwapped = false;
-    let rvfcHandle = 0;
-    let loadedDataSeen = v.readyState >= 2;
-    const commitFirstFrame = () => {
-      if (frameSwapped || !shouldPlay) return;
-      if (v.videoWidth <= 0 || v.videoHeight <= 0) return;
-      frameSwapped = true;
+
+    let revealed = false;
+    const reveal = () => {
+      if (revealed || !shouldPlay) return;
+      revealed = true;
       played.current = true;
-      reportDims();
-      // Hard swap: setVisible(true) and playingRef (which hides the sharp poster)
-      // commit in the exact same React render with no fade or blur.
-      setVisible(true);
       markBlocked(false);
       playingRef.current?.();
     };
-    const vWithRvfc = v as HTMLVideoElement & {
-      requestVideoFrameCallback?: (cb: () => void) => number;
-      cancelVideoFrameCallback?: (id: number) => void;
-    };
-    const scheduleRvfc = () => {
-      if (frameSwapped || !shouldPlay) return;
-      if (typeof vWithRvfc.requestVideoFrameCallback === "function") {
-        rvfcHandle = vWithRvfc.requestVideoFrameCallback(() => {
-          rvfcHandle = 0;
-          if (v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2) {
-            commitFirstFrame();
-          } else {
-            scheduleRvfc();
-          }
-        });
-      }
-    };
-    const onLoadedDataFrame = () => {
-      loadedDataSeen = true;
-      reportDims();
-      if (shouldPlay && !v.paused && v.currentTime > 0 && v.videoWidth > 0) commitFirstFrame();
-    };
-    const onTimeUpdateFrame = () => {
-      if (loadedDataSeen && shouldPlay && v.currentTime > 0 && v.videoWidth > 0) {
-        commitFirstFrame();
-      }
-    };
+
     const onPlay = () => {
-      played.current = true;
-      markBlocked(false);
-      reportDims();
-      if (typeof vWithRvfc.requestVideoFrameCallback === "function") {
-        if (!rvfcHandle && !frameSwapped) scheduleRvfc();
-      } else if (loadedDataSeen && v.currentTime > 0 && v.videoWidth > 0) {
-        commitFirstFrame();
-      }
+      if (shouldPlay) reveal();
     };
-    if (shouldPlay) scheduleRvfc();
-    // Real stall (not just "not started yet"): data ran out for over a second.
+    const onTimeUpdate = () => {
+      checkAudio();
+      if (shouldPlay && v.currentTime > 0 && !v.paused) reveal();
+    };
+    const onLoadedData = () => {
+      checkAudio();
+      if (shouldRun && v.paused) kick();
+      if (shouldPlay && !v.paused && v.readyState >= 2) reveal();
+    };
+    const onEnded = () => {
+      if (shouldRun) { v.currentTime = 0; kick(); }
+    };
+    // iOS can pause inline video on its own (backgrounding, unmute interruption, scroll).
+    const onPause = () => {
+      if (!shouldRun || v.dataset.pbPaused === "1" || blockedRef.current) return;
+      window.setTimeout(() => {
+        if (!v.isConnected || !v.paused || v.dataset.pbPaused === "1") return;
+        // If iOS paused an unmuted video right after swipe, retry muted immediately.
+        if (!v.muted) {
+          v.muted = true;
+          v.setAttribute("muted", "");
+          if (!soundNeedsGesture) { soundNeedsGesture = true; emitSound(); }
+        }
+        kick();
+      }, 120);
+    };
+    const onVis = () => { if (document.visibilityState === "visible") kick(); };
+    const onErr = () => {
+      if (reported.current || !isActive) return;
+      reported.current = true;
+      failedRef.current?.();
+    };
+
     let stallTimer = 0;
     const clearStall = () => {
       if (stallTimer) { window.clearTimeout(stallTimer); stallTimer = 0; }
@@ -1885,88 +1880,81 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
       if (!isActive || stallTimer) return;
       stallTimer = window.setTimeout(() => { stallTimer = 0; stalledCb.current?.(true); }, 1000);
     };
+
     v.addEventListener("loadedmetadata", checkAudio);
-    v.addEventListener("loadedmetadata", reportDims);
-    v.addEventListener("loadeddata", checkAudio);
-    v.addEventListener("loadeddata", onLoadedDataFrame);
-    v.addEventListener("playing", checkAudio);
-    v.addEventListener("timeupdate", checkAudio);
-    v.addEventListener("timeupdate", onTimeUpdateFrame);
-    if (v.readyState >= 1) checkAudio();
-    const audioTimer = window.setTimeout(checkAudio, 1200);
-    v.addEventListener("waiting", onWaiting);
-    v.addEventListener("playing", clearStall);
-    v.addEventListener("timeupdate", clearStall);
+    v.addEventListener("loadedmetadata", kick);
+    v.addEventListener("loadeddata", onLoadedData);
     v.addEventListener("canplay", kick);
-    v.addEventListener("loadeddata", kick);
     v.addEventListener("playing", onPlay);
+    v.addEventListener("playing", checkAudio);
+    v.addEventListener("playing", clearStall);
+    v.addEventListener("timeupdate", onTimeUpdate);
+    v.addEventListener("timeupdate", clearStall);
+    v.addEventListener("waiting", onWaiting);
     v.addEventListener("error", onErr);
     v.addEventListener("ended", onEnded);
     v.addEventListener("pause", onPause);
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pageshow", kick);
+
+    if (v.readyState >= 1) checkAudio();
+    const audioTimer = window.setTimeout(checkAudio, 1200);
+
     // Attach listeners before assigning src so a rejected CDN response is caught.
     if (v.dataset.pbSrc !== src) {
       v.dataset.pbSrc = src;
-      delete v.dataset.pbPrimed;     // new source → needs priming again
       v.src = src;
+      try { v.load(); } catch { /* ignore */ }
     }
-    if (shouldPlay) kick(); else v.pause();
-    document.addEventListener("visibilitychange", onVis);
-    window.addEventListener("pageshow", kick);
-    // Silent retry: a clip that should be playing but isn't (autoplay refused,
-    // iOS paused it) is nudged again every second. No overlay, no label.
-    const retry = shouldPlay ? window.setInterval(() => { if (v.paused && v.readyState >= 1) kick(); }, 400) : 0;
+
+    if (shouldRun) {
+      // If this warm neighbour was ALREADY playing when swiped onto, reveal immediately!
+      if (shouldPlay && !v.paused && v.readyState >= 2) {
+        reveal();
+      } else {
+        kick();
+      }
+    } else {
+      v.pause();
+    }
+
+    // Safety fallback: never let a poster sit forever over a playing video.
+    const posterFallback = shouldPlay ? window.setTimeout(() => {
+      if (!revealed && v.readyState >= 2 && !v.paused) reveal();
+    }, 1500) : 0;
+
+    // Silent retry: nudge any active or warm video that should be moving.
+    const retry = shouldRun ? window.setInterval(() => {
+      if (v.paused && v.dataset.pbPaused !== "1") kick();
+      else if (shouldPlay && !revealed && v.readyState >= 2 && v.currentTime > 0) reveal();
+    }, 400) : 0;
+
     return () => {
-      if (abortRetry) window.clearTimeout(abortRetry);
       if (retry) window.clearInterval(retry);
       if (stallTimer) window.clearTimeout(stallTimer);
-      if (rvfcHandle && typeof vWithRvfc.cancelVideoFrameCallback === "function") {
-        vWithRvfc.cancelVideoFrameCallback(rvfcHandle);
-      }
+      if (posterFallback) window.clearTimeout(posterFallback);
       window.clearTimeout(audioTimer);
       v.removeEventListener("loadedmetadata", checkAudio);
-      v.removeEventListener("loadedmetadata", reportDims);
-      v.removeEventListener("loadeddata", checkAudio);
-      v.removeEventListener("loadeddata", onLoadedDataFrame);
-      v.removeEventListener("playing", checkAudio);
-      v.removeEventListener("timeupdate", checkAudio);
-      v.removeEventListener("timeupdate", onTimeUpdateFrame);
-      v.removeEventListener("waiting", onWaiting);
-      v.removeEventListener("playing", clearStall);
-      v.removeEventListener("timeupdate", clearStall);
+      v.removeEventListener("loadedmetadata", kick);
+      v.removeEventListener("loadeddata", onLoadedData);
       v.removeEventListener("canplay", kick);
-      v.removeEventListener("loadeddata", kick);
       v.removeEventListener("playing", onPlay);
+      v.removeEventListener("playing", checkAudio);
+      v.removeEventListener("playing", clearStall);
+      v.removeEventListener("timeupdate", onTimeUpdate);
+      v.removeEventListener("timeupdate", clearStall);
+      v.removeEventListener("waiting", onWaiting);
       v.removeEventListener("error", onErr);
       v.removeEventListener("ended", onEnded);
       v.removeEventListener("pause", onPause);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("pageshow", kick);
-      gestureVideos.delete(v);
+      if (poolSlot === undefined) gestureVideos.delete(v);
     };
-    // markBlocked only touches refs/state setters. `warm` re-runs this when a
-    // card re-enters the preload window and gets a brand-new <video>.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive, paused, src, videoRef, warm]);
-
-  // Preload for real. The iOS WKWebView treats preload="auto" like "metadata"
-  // (WebKit mediaDataLoadsAutomatically = NO → AutoPreloadingNotPermitted): a
-  // neighbour that is merely mounted downloads only its header, and its bytes
-  // start flowing at the swipe, which is the half-second spinner. Calling
-  // play() once (muted, inline, so allowed) lifts that restriction for the
-  // element (WebKit HTMLMediaElement::effectivePreloadValue → Auto once
-  // playback was prepared), and pausing on the first decoded frame keeps the
-  // buffer filling while the frame is already on screen when the card arrives.
-  useEffect(() => {
-    const v = videoRef.current;
-    if (v && !isActive && warm && fullPreload) primeVideo(v);
-  }, [isActive, warm, fullPreload, src, videoRef]);
+  }, [isActive, paused, src, videoRef, warm, mounted, elReady, poolSlot]);
 
   // Hold-for-2x. Leaving the clip always drops back to 1x.
-  // The native `loop` attribute is seek-based in WebKit (HTMLMediaElement
-  // mediaPlayerTimeChanged → seekInternal(0)), and in real WebKit a looping
-  // video at playbackRate 2 restarts from 0 in the middle of the clip and then
-  // freezes. While the rate is not 1 we therefore loop by hand: wrap just
-  // before the end, and never let the position fall back mid-clip.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -1984,9 +1972,9 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
       const t = v.currentTime;
       if (dur && isFinite(dur)) {
         if (t < last - 0.4 && last < dur - 0.5 && !v.seeking) {
-          v.currentTime = last;                       // stray restart: stay put
+          v.currentTime = last;
         } else if (dur - t < 0.12 * r) {
-          last = 0; v.currentTime = 0;                // the one real wrap
+          last = 0; v.currentTime = 0;
           if (v.paused) v.play().catch(() => {});
         } else last = t;
       }
@@ -1999,28 +1987,36 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDe
       v.playbackRate = 1;
       applyFeedSound();
     };
-  }, [rate, isActive, src, videoRef]);
+  }, [rate, isActive, src, videoRef, elReady]);
 
-  if (!isActive && !warm) return null;
+  if (!mounted) return null;
+
+  if (poolSlot !== undefined) {
+    return (
+      <div
+        ref={containerRef}
+        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 0 }}
+      />
+    );
+  }
 
   return (
-    <>
-      <video
-        ref={setVideoEl}
-        autoPlay={isActive}
-        loop muted playsInline
-        controls={false}
-        disablePictureInPicture
-        disableRemotePlayback
-        preload={fullPreload ? "auto" : "metadata"}
-        data-testid={isActive ? "clip-video-active" : undefined}
-        style={{
-          position:"absolute", inset:0, width:"100%", height:"100%",
-          objectFit:"contain", objectPosition:"center", background:"transparent",
-          opacity: visible ? 1 : 0,
-        }}
-      />
-    </>
+    <video
+      ref={setOwnedVideoEl}
+      className="pb-clip-video"
+      autoPlay={isActive}
+      loop muted playsInline
+      controls={false}
+      disablePictureInPicture
+      disableRemotePlayback
+      preload="auto"
+      data-testid={isActive ? "clip-video-active" : undefined}
+      style={{
+        position: "absolute", inset: 0, width: "100%", height: "100%",
+        objectFit: "contain", objectPosition: "center", background: "transparent",
+        opacity: 1, zIndex: 0,
+      }}
+    />
   );
 }
 
@@ -2626,10 +2622,10 @@ function IconSound({ on }: { on: boolean }) {
   );
 }
 
-const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank = 1 }:
+const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank = 1, poolSlot }:
   { play:typeof FEED[0]; isActive:boolean; warm?:boolean;
     /** Distance from the clip on screen (-1 = previous, 1 = next, 2, 3…). */
-    warmRank?:number }) {
+    warmRank?:number; poolSlot?:number }) {
   const [showShareSheet, setShowShareSheet] = useState(false);
   const [savedTo, setSavedTo]           = useState<string|null>(play.savedAt);
   const { openPicker }                  = usePicker();
@@ -2810,23 +2806,9 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     return null;
   };
   const [poster, setPoster] = useState<string | null>(initialPoster);
-  const [posterDims, setPosterDims] = useState<{ w: number; h: number } | null>(null);
-  const [runtimeVideoDims, setRuntimeVideoDims] = useState<{ w: number; h: number } | null>(null);
-  const [, setHydrateTick] = useState(0);
-  useEffect(() => {
-    const onHydrated = () => setHydrateTick(t => t + 1);
-    window.addEventListener(NEXT_OPEN_HYDRATED_EVENT, onHydrated);
-    return () => window.removeEventListener(NEXT_OPEN_HYDRATED_EVENT, onHydrated);
-  }, []);
   const heroPoster = poster || (fb && fb.poster) || (ig && ig.poster) || null;
-  const sharpPosterSrc = peekCachedPosterUrl(heroPoster) || heroPoster;
-  const urlVideoDims = parseVideoDims(autoplaySrc);
-  const effectiveVideoDims = runtimeVideoDims || (urlVideoDims ? { w: urlVideoDims.w, h: urlVideoDims.h } : null);
-  const posterMismatch = Boolean(
-    posterDims && effectiveVideoDims &&
-    isAspectMismatch(posterDims.w, posterDims.h, effectiveVideoDims.w, effectiveVideoDims.h)
-  );
-  const showSharpPoster = Boolean(sharpPosterSrc && !videoReady && !posterMismatch && !loadFailed && !(!autoplaySrc && igImage));
+  const sharpPosterSrc = heroPoster;
+  const showSharpPoster = Boolean(sharpPosterSrc && !videoReady && !loadFailed && !(!autoplaySrc && igImage));
   useEffect(() => {
     if (isActive && heroPoster) window.dispatchEvent(new CustomEvent(FEED_HERO_EVENT, { detail: { url: heroPoster } }));
   }, [isActive, heroPoster]);
@@ -2840,8 +2822,6 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     setEmbedFailed(false);
     setLoadFailed(false);
     setTapToPlay(false);
-    setPosterDims(null);
-    setRuntimeVideoDims(null);
     setPoster(initialPoster());
   }, [play.id]);
 
@@ -2926,9 +2906,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
       {...hold.holdHandlers}
       onClick={autoplaySrc ? handleTap : undefined}>
 
-      {/* PLA-63: Sharp ~1200px poster with identical object-fit to the video.
-          Stays crisp until requestVideoFrameCallback paints the 720p first frame,
-          then hard-swaps out with zero fade, blur, or aspect-ratio jump. */}
+      {/* Sharp poster shown above <video> only until playback starts */}
       {showSharpPoster && sharpPosterSrc && (
         <img
           src={sharpPosterSrc}
@@ -2936,16 +2914,10 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           data-testid={isActive ? "clip-sharp-poster" : undefined}
           draggable={false}
           referrerPolicy="no-referrer"
-          onLoad={e => {
-            const img = e.currentTarget;
-            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-              setPosterDims({ w: img.naturalWidth, h: img.naturalHeight });
-            }
-          }}
           style={{
             position:"absolute", inset:0, width:"100%", height:"100%",
             objectFit:"contain", objectPosition:"center",
-            background:"#0d0d0f", pointerEvents:"none",
+            background:"#0d0d0f", pointerEvents:"none", zIndex:1,
           }}
         />
       )}
@@ -2955,7 +2927,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
             objectFit:"contain", objectPosition:"center", background:"#000", zIndex:1 }} />
       )}
 
-      {/* Muted looping autoplay — X stream or coach-owned upload */}
+      {/* Background-playing recycled <video> pool — X stream or coach-owned upload */}
       {autoplaySrc && (
         <NativeClipVideo
           key={attempt}
@@ -2964,10 +2936,9 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           paused={paused}
           videoRef={videoRef}
           warm={warm}
-          warmDelayMs={warmRank === 1 ? 200 : warmRank === 2 ? 900 : 1200}
+          poolSlot={poolSlot}
           rate={hold.speed}
           onPlaying={() => setVideoReady(true)}
-          onVideoDims={setRuntimeVideoDims}
           onBlocked={setTapToPlay}
           onStalled={setStalled}
           onAudio={setHasAudio}
@@ -3181,7 +3152,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
 /** Clips kept mounted + buffered with their first frame decoded: 1 back, 3 ahead.
  *  Anything further is unmounted (decoder and buffer released). */
 const FEED_WARM_BEHIND = 1;
-const FEED_WARM_AHEAD = 2;
+const FEED_WARM_AHEAD = 1;
 /** Clips further ahead only get their stream address and poster fetched. */
 const FEED_PREFETCH_AHEAD = 4;
 const preloadedImages = new Map<string, HTMLImageElement>();
@@ -3293,34 +3264,7 @@ function FeedScreen() {
     catch { return src; }
   };
   const buildInitial = (): FeedPlay[] => {
-    if (!restore) {
-      // PLA-63 Step 3: if the previous session persisted a fresh next-open order
-      // (with cached posters + 720p bytes), promote those unseen clips to the top
-      // so the cold open starts playing immediately while still keeping a fresh order.
-      const nextBundle = readNextOpenBundle();
-      if (nextBundle && nextBundle.clips.length > 0) {
-        const seen = getSeen();
-        const byUrl = new Map((playsRef.current ?? []).map(p => [p.sourceUrl, p]));
-        const promoted: FeedPlay[] = [];
-        for (const c of nextBundle.clips) {
-          if (seen.has(clipKey(c.sourceUrl))) continue;
-          // Seed in-memory caches immediately from the persisted bundle.
-          if (c.videoUrl) {
-            writeXMedia(c.tweetId, c.videoUrl, c.posterUrl);
-            streamCache.set(c.tweetId, videoSrcFor(c.videoUrl));
-          }
-          if (c.posterUrl) posterCache.set(c.tweetId, c.posterUrl);
-          const matched = byUrl.get(c.sourceUrl);
-          if (matched) promoted.push(matched);
-        }
-        if (promoted.length > 0) {
-          clearNextOpenBundle();
-          const promotedIds = new Set(promoted.map(p => p.id));
-          return [...promoted, ...rankAll(nextBundle.seed || feedSession.seed, promotedIds)];
-        }
-      }
-      return rankAll(feedSession.seed);
-    }
+    if (!restore) return rankAll(feedSession.seed);
     const byId = new Map((playsRef.current ?? []).map(p => [p.id, p]));
     const kept = feedSession.ids.map(id => byId.get(id)).filter((p): p is FeedPlay => Boolean(p));
     const keptIds = new Set(kept.map(p => p.id));
@@ -3368,8 +3312,7 @@ function FeedScreen() {
     if (more.length) setFeedOrder(o => [...o, ...more]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeIdx, feedOrder.length]);
-  // Look ahead: batch-resolve upcoming uncached X clips in 1 edge round trip, warm posters/streams,
-  // and run the sequential 720p byte-range preloader (+1: 3s, +2: 2s, -1: 2s) while active playback is smooth.
+  // Look ahead: batch-resolve upcoming uncached X clips in 1 edge round trip, then warm posters/streams.
   useEffect(() => {
     const batchUrls: string[] = [];
     for (let d = 0; d <= FEED_PREFETCH_AHEAD; d++) {
@@ -3381,121 +3324,7 @@ function FeedScreen() {
       const p = feedOrder[activeIdx + d];
       if (p) prefetchClipAssets(p);
     }
-
-    const resolveTarget = async (p: FeedPlay | undefined) => {
-      if (!p || p.platform !== "twitter" || p.videoStoragePath) return undefined;
-      const id = extractTweetId(p.sourceUrl);
-      if (!id) return undefined;
-      const cached = readXMedia(id);
-      if (cached) return { videoUrl: cached.video, posterUrl: cached.poster };
-      const m = await fetchTwitterMedia(id);
-      const raw = readXMedia(id);
-      return raw ? { videoUrl: raw.video, posterUrl: raw.poster } : { videoUrl: m.stream, posterUrl: m.poster };
-    };
-
-    let cancelled = false;
-    void Promise.all([
-      resolveTarget(feedOrder[activeIdx + 1]),
-      resolveTarget(feedOrder[activeIdx + 2]),
-      resolveTarget(feedOrder[activeIdx - 1]),
-    ]).then(([next1, next2, prev1]) => {
-      if (cancelled) return;
-      scheduleFeedBytePreload(
-        { next1, next2, prev1 },
-        () => document.querySelector<HTMLVideoElement>('video[data-testid="clip-video-active"]'),
-      );
-    });
-
-    return () => {
-      cancelled = true;
-      cancelFeedBytePreload();
-    };
   }, [activeIdx, feedOrder]);
-
-  // PLA-63 Step 3: Choose a fresh next-open order and persist the first 3 clips + posters
-  // on background (visibilitychange / pagehide), plus once opportunistically after smooth playback
-  // so even a sudden force-kill has the next cold open ready on device.
-  useEffect(() => {
-    const pickAndPersistNextOpen = () => {
-      const all = playsRef.current;
-      if (!all || all.length < 3) return;
-      const nextSeed = newSeed();
-      const curOrder = orderRef.current;
-      const curIdx = activeIdxRef.current;
-      const excludeIds = new Set<string>();
-      for (let i = 0; i <= Math.min(curIdx, curOrder.length - 1); i++) {
-        if (curOrder[i]) excludeIds.add(curOrder[i].id);
-      }
-      const fresh = rankAll(nextSeed, excludeIds);
-      const candidates: NextOpenClip[] = [];
-      const needResolve: FeedPlay[] = [];
-      for (const p of fresh) {
-        if (p.platform !== "twitter" || p.videoStoragePath) continue;
-        const id = extractTweetId(p.sourceUrl);
-        if (!id) continue;
-        const cached = readXMedia(id);
-        if (cached) {
-          const dims = parseVideoDims(cached.video);
-          if (dims && Math.min(dims.w, dims.h) < 720) continue; // enforce 720p floor for next-open clips
-          candidates.push({
-            id: p.id,
-            sourceUrl: p.sourceUrl,
-            tweetId: id,
-            videoUrl: cached.video,
-            posterUrl: cached.poster,
-            videoDims: dims,
-          });
-          if (candidates.length >= 3) break;
-        } else if (needResolve.length < 4) {
-          needResolve.push(p);
-        }
-      }
-      if (candidates.length > 0) {
-        void persistNextOpenBundle(nextSeed, candidates);
-      } else if (needResolve.length > 0) {
-        // Resolve a small batch if none were cached yet, then persist.
-        prefetchTwitterMediaBatch(needResolve.map(p => p.sourceUrl));
-        void Promise.all(needResolve.map(async p => {
-          const id = extractTweetId(p.sourceUrl);
-          if (!id) return null;
-          await fetchTwitterMedia(id);
-          const cached = readXMedia(id);
-          if (!cached) return null;
-          const dims = parseVideoDims(cached.video);
-          if (dims && Math.min(dims.w, dims.h) < 720) return null;
-          return {
-            id: p.id,
-            sourceUrl: p.sourceUrl,
-            tweetId: id,
-            videoUrl: cached.video,
-            posterUrl: cached.poster,
-            videoDims: dims,
-          } as NextOpenClip;
-        })).then(resolved => {
-          const ok = resolved.filter((x): x is NextOpenClip => Boolean(x)).slice(0, 3);
-          if (ok.length > 0) void persistNextOpenBundle(nextSeed, ok);
-        });
-      }
-    };
-
-    const onVisHide = () => {
-      if (document.visibilityState === "hidden") pickAndPersistNextOpen();
-    };
-    const onPageHide = () => pickAndPersistNextOpen();
-    document.addEventListener("visibilitychange", onVisHide);
-    window.addEventListener("pagehide", onPageHide);
-    // Opportunistic warm once after 4s of session so force-kills also benefit.
-    const warmTimer = window.setTimeout(() => {
-      const cur = document.querySelector<HTMLVideoElement>('video[data-testid="clip-video-active"]');
-      if (isActivePlaybackSmooth(cur)) pickAndPersistNextOpen();
-    }, 4000);
-    return () => {
-      window.clearTimeout(warmTimer);
-      document.removeEventListener("visibilitychange", onVisHide);
-      window.removeEventListener("pagehide", onPageHide);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   // Nudge playback immediately whenever the active index advances on swipe.
   useEffect(() => {
     const t = window.setTimeout(() => unlockVideos(), 30);
@@ -3610,8 +3439,10 @@ function FeedScreen() {
       settleTimer = window.setTimeout(syncIdx, 120);
     };
     const onTouchEnd = () => {
-      window.setTimeout(syncIdx, 80);
-      window.setTimeout(syncIdx, 260);
+      syncIdx();
+      unlockVideos();
+      window.setTimeout(() => { syncIdx(); unlockVideos(); }, 80);
+      window.setTimeout(() => { syncIdx(); unlockVideos(); }, 260);
     };
     // Only re-snap on real orientation/width changes (never drop scroll on small iOS bar height shifts).
     const ro = new ResizeObserver(() => {
@@ -3631,13 +3462,14 @@ function FeedScreen() {
     });
     ro.observe(el);
     el.addEventListener("scroll", onScroll, { passive: true });
-    el.addEventListener("scrollend", syncIdx, { passive: true });
+    const onScrollEnd = () => { syncIdx(); unlockVideos(); };
+    el.addEventListener("scrollend", onScrollEnd, { passive: true });
     el.addEventListener("touchend", onTouchEnd, { passive: true });
     return () => {
       if (rotTimer) window.clearTimeout(rotTimer);
       if (settleTimer) window.clearTimeout(settleTimer);
       el.removeEventListener("scroll", onScroll);
-      el.removeEventListener("scrollend", syncIdx);
+      el.removeEventListener("scrollend", onScrollEnd);
       el.removeEventListener("touchend", onTouchEnd);
       ro.disconnect();
     };
@@ -3787,7 +3619,8 @@ function FeedScreen() {
             scrollSnapStop:"always", flexShrink:0 }}>
             <FeedCard play={play} isActive={activeIdx === i}
               warm={i >= activeIdx - FEED_WARM_BEHIND && i <= activeIdx + FEED_WARM_AHEAD && i !== activeIdx}
-              warmRank={i - activeIdx} />
+              warmRank={i - activeIdx}
+              poolSlot={i % VIDEO_POOL_SIZE} />
           </div>
         ); })}
           </>);

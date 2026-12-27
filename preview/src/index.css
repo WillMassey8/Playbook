@@ -92,3 +92,15 @@ html[data-pb-splash="hold"] [data-testid="onboarding"][data-step="welcome"] > :n
 .pb-tile:active { transform: scale(0.97); }
 .pb-spinner.pb-spinner-light { border-color: rgba(243,248,241,0.25); border-top-color: #F3F8F1; }
 [role="dialog"] input.pb-dark-input::placeholder { color: rgba(243,248,241,0.45); opacity: 1; }
+
+/* Suppress iOS WebKit's native center Play button / controls on inline feed videos */
+.pb-clip-video::-webkit-media-controls,
+.pb-clip-video::-webkit-media-controls-panel,
+.pb-clip-video::-webkit-media-controls-play-button,
+.pb-clip-video::-webkit-media-controls-start-playback-button,
+.pb-clip-video::-webkit-media-controls-enclosure {
+  display: none !important;
+  -webkit-appearance: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
