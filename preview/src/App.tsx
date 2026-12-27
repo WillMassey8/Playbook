@@ -42,6 +42,20 @@ import { cleanClipTitle } from "./lib/clipTitle";
 import { rankFeed, newSeed, type RankMeta, type FeedKind } from "./lib/feedRank";
 import { clipKey, getSeen, markSeen, syncSeenFromAccount } from "./lib/feedSeen";
 import {
+  parseVideoDims,
+  isAspectMismatch,
+  peekCachedPosterUrl,
+  peekCachedVideoUrl,
+  isActivePlaybackSmooth,
+  scheduleFeedBytePreload,
+  cancelFeedBytePreload,
+  readNextOpenBundle,
+  clearNextOpenBundle,
+  persistNextOpenBundle,
+  NEXT_OPEN_HYDRATED_EVENT,
+  type NextOpenClip,
+} from "./lib/feedPreload";
+import {
   StaffProvider,
   useStaff,
   getSavedDestination,
@@ -896,19 +910,28 @@ function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null
     .map(v => {
       const url = v.url as string;
       const dims = url.match(/\/(\d{2,5})x(\d{2,5})\//);
-      const shortSide = dims ? Math.min(Number(dims[1]), Number(dims[2])) : 0;
-      return { url, bitrate: (v.bitrate as number) ?? 0, shortSide };
+      const width = dims ? Number(dims[1]) : 0;
+      const height = dims ? Number(dims[2]) : 0;
+      const shortSide = width && height ? Math.min(width, height) : 0;
+      return { url, bitrate: (v.bitrate as number) ?? 0, width, height, shortSide };
     })
     .sort((a, b) => b.bitrate - a.bitrate);
   if (mp4s.length === 0) return null;
-  // PLA-59: 720p hard minimum — pick 720p MP4 (closest variant >= 720p, capped at 1080p).
-  // Never drop below 720p when a 720p-1080p variant exists.
-  const hd = mp4s
-    .filter(v => (v.shortSide > 0 ? v.shortSide >= 700 && v.shortSide <= 1088 : v.bitrate >= 1_500_000 && v.bitrate <= 11_000_000))
-    .sort((a, b) => (a.shortSide || a.bitrate) - (b.shortSide || b.bitrate));
-  if (hd.length > 0) return hd[0].url;
-  // Fallback only if the source post has no >=720p variant at all: highest MP4 available.
-  return mp4s[0].url;
+  // PLA-59 / PLA-63: 720p hard minimum — prefer height >= 720 (and shortSide <= 1088),
+  // choosing the lightest >=720p variant first so first-frame decode is fast and sharp.
+  const hd720 = mp4s
+    .filter(v => (v.height > 0 ? v.height >= 720 && v.shortSide <= 1088 : v.bitrate >= 1_500_000 && v.bitrate <= 11_000_000))
+    .sort((a, b) => (a.height || a.bitrate) - (b.height || b.bitrate));
+  if (hd720.length > 0) return hd720[0].url;
+  const any720 = mp4s
+    .filter(v => v.height >= 720)
+    .sort((a, b) => a.height - b.height);
+  if (any720.length > 0) return any720[0].url;
+  // PLA-63 hard floor: never ship or render a known sub-720p variant.
+  // Only fall back when dimensions are absent from the URL (unknown height).
+  const unknownDims = mp4s.filter(v => v.height === 0 && v.bitrate >= 1_200_000);
+  if (unknownDims.length > 0) return unknownDims[0].url;
+  return null;
 }
 
 /** Same-origin relay. Nothing is stored — the edge function streams the temporary CDN URL.
@@ -926,6 +949,8 @@ const isTwimgDirect = (u: string) => /^https:\/\/video\.twimg\.com\//.test(u);
 let directBlocked = false;
 
 function videoSrcFor(rawUrl: string): string {
+  const localBlob = peekCachedVideoUrl(rawUrl);
+  if (localBlob) return localBlob;
   return directBlocked ? proxiedVideoUrl(rawUrl) : rawUrl;
 }
 
@@ -1113,6 +1138,10 @@ function useTwitterAutoplay(
     const id = extractTweetId(play.sourceUrl);
     if (id && PREVIEW_LOCAL_STREAM[id]) return PREVIEW_LOCAL_STREAM[id];
     if (id && streamCache.has(id)) return streamCache.get(id) ?? "";
+    if (id) {
+      const cached = readXMedia(id);
+      if (cached) return videoSrcFor(cached.video);
+    }
     return null;
   });
   const wanted = isActive || warm;
@@ -1565,10 +1594,11 @@ let primeBusy = false;
 function primeNext(waited = 0) {
   if (!primeQueue.length) { primeBusy = false; return; }
   primeBusy = true;
-  // The clip on screen gets the decoder and the network first.
+  // The clip on screen gets the decoder and the network first: wait until
+  // it is playing smoothly (readyState >= 3 and buffered ahead >= 1.5s).
   const cur = document.querySelector<HTMLVideoElement>('video[data-pb-want="1"]');
-  if (cur && cur.readyState < 3 && waited < 3000) {
-    window.setTimeout(() => primeNext(waited + 100), 100);
+  if (cur && !isActivePlaybackSmooth(cur) && waited < 3500) {
+    window.setTimeout(() => primeNext(waited + 120), 120);
     return;
   }
   primeQueue.shift()!();
@@ -1603,9 +1633,10 @@ function primeVideo(v: HTMLVideoElement) {
 }
 
 /** Coach-owned uploads and temporary X streams — never stored social files. */
-function NativeClipVideo({ src, poster, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, onAudio, failAfterMs = 6000, rate = 1 }: {
+function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmDelayMs = 0, onFailed, onPlaying, onBlocked, onStalled, onAudio, onVideoDims, failAfterMs = 6000, rate = 1 }: {
   /** Whether the file has an audio track (null = this browser can't tell). */
   onAudio?: (hasAudio: boolean | null) => void;
+  onVideoDims?: (dims: { w: number; h: number }) => void;
   src: string; poster?: string | null; isActive: boolean; paused: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   warm?: boolean;
@@ -1627,7 +1658,9 @@ function NativeClipVideo({ src, poster, isActive, paused, videoRef, warm = false
   const blockedCb = useRef(onBlocked);
   const stalledCb = useRef(onStalled);
   const audioCb = useRef(onAudio);
+  const dimsCb = useRef(onVideoDims);
   audioCb.current = onAudio;
+  dimsCb.current = onVideoDims;
   failedRef.current = onFailed;
   playingRef.current = onPlaying;
   blockedCb.current = onBlocked;
@@ -1748,12 +1781,64 @@ function NativeClipVideo({ src, poster, isActive, paused, videoRef, warm = false
       reported.current = true;
       failedRef.current?.();
     };
-    const onPlay = () => {
+    const reportDims = () => {
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        dimsCb.current?.({ w: v.videoWidth, h: v.videoHeight });
+      }
+    };
+    let frameSwapped = false;
+    let rvfcHandle = 0;
+    let loadedDataSeen = v.readyState >= 2;
+    const commitFirstFrame = () => {
+      if (frameSwapped || !shouldPlay) return;
+      if (v.videoWidth <= 0 || v.videoHeight <= 0) return;
+      frameSwapped = true;
       played.current = true;
+      reportDims();
+      // Hard swap: setVisible(true) and playingRef (which hides the sharp poster)
+      // commit in the exact same React render with no fade or blur.
       setVisible(true);
       markBlocked(false);
       playingRef.current?.();
     };
+    const vWithRvfc = v as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+    const scheduleRvfc = () => {
+      if (frameSwapped || !shouldPlay) return;
+      if (typeof vWithRvfc.requestVideoFrameCallback === "function") {
+        rvfcHandle = vWithRvfc.requestVideoFrameCallback(() => {
+          rvfcHandle = 0;
+          if (v.videoWidth > 0 && v.videoHeight > 0 && v.readyState >= 2) {
+            commitFirstFrame();
+          } else {
+            scheduleRvfc();
+          }
+        });
+      }
+    };
+    const onLoadedDataFrame = () => {
+      loadedDataSeen = true;
+      reportDims();
+      if (shouldPlay && !v.paused && v.currentTime > 0 && v.videoWidth > 0) commitFirstFrame();
+    };
+    const onTimeUpdateFrame = () => {
+      if (loadedDataSeen && shouldPlay && v.currentTime > 0 && v.videoWidth > 0) {
+        commitFirstFrame();
+      }
+    };
+    const onPlay = () => {
+      played.current = true;
+      markBlocked(false);
+      reportDims();
+      if (typeof vWithRvfc.requestVideoFrameCallback === "function") {
+        if (!rvfcHandle && !frameSwapped) scheduleRvfc();
+      } else if (loadedDataSeen && v.currentTime > 0 && v.videoWidth > 0) {
+        commitFirstFrame();
+      }
+    };
+    if (shouldPlay) scheduleRvfc();
     // Real stall (not just "not started yet"): data ran out for over a second.
     let stallTimer = 0;
     const clearStall = () => {
@@ -1765,9 +1850,12 @@ function NativeClipVideo({ src, poster, isActive, paused, videoRef, warm = false
       stallTimer = window.setTimeout(() => { stallTimer = 0; stalledCb.current?.(true); }, 1000);
     };
     v.addEventListener("loadedmetadata", checkAudio);
+    v.addEventListener("loadedmetadata", reportDims);
     v.addEventListener("loadeddata", checkAudio);
+    v.addEventListener("loadeddata", onLoadedDataFrame);
     v.addEventListener("playing", checkAudio);
     v.addEventListener("timeupdate", checkAudio);
+    v.addEventListener("timeupdate", onTimeUpdateFrame);
     if (v.readyState >= 1) checkAudio();
     const audioTimer = window.setTimeout(checkAudio, 1200);
     v.addEventListener("waiting", onWaiting);
@@ -1795,11 +1883,17 @@ function NativeClipVideo({ src, poster, isActive, paused, videoRef, warm = false
       if (abortRetry) window.clearTimeout(abortRetry);
       if (retry) window.clearInterval(retry);
       if (stallTimer) window.clearTimeout(stallTimer);
+      if (rvfcHandle && typeof vWithRvfc.cancelVideoFrameCallback === "function") {
+        vWithRvfc.cancelVideoFrameCallback(rvfcHandle);
+      }
       window.clearTimeout(audioTimer);
       v.removeEventListener("loadedmetadata", checkAudio);
+      v.removeEventListener("loadedmetadata", reportDims);
       v.removeEventListener("loadeddata", checkAudio);
+      v.removeEventListener("loadeddata", onLoadedDataFrame);
       v.removeEventListener("playing", checkAudio);
       v.removeEventListener("timeupdate", checkAudio);
+      v.removeEventListener("timeupdate", onTimeUpdateFrame);
       v.removeEventListener("waiting", onWaiting);
       v.removeEventListener("playing", clearStall);
       v.removeEventListener("timeupdate", clearStall);
@@ -1878,7 +1972,6 @@ function NativeClipVideo({ src, poster, isActive, paused, videoRef, warm = false
       <video
         ref={setVideoEl}
         autoPlay={isActive}
-        poster={poster || undefined}
         loop muted playsInline
         controls={false}
         disablePictureInPicture
@@ -2678,7 +2771,23 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     return null;
   };
   const [poster, setPoster] = useState<string | null>(initialPoster);
+  const [posterDims, setPosterDims] = useState<{ w: number; h: number } | null>(null);
+  const [runtimeVideoDims, setRuntimeVideoDims] = useState<{ w: number; h: number } | null>(null);
+  const [, setHydrateTick] = useState(0);
+  useEffect(() => {
+    const onHydrated = () => setHydrateTick(t => t + 1);
+    window.addEventListener(NEXT_OPEN_HYDRATED_EVENT, onHydrated);
+    return () => window.removeEventListener(NEXT_OPEN_HYDRATED_EVENT, onHydrated);
+  }, []);
   const heroPoster = poster || (fb && fb.poster) || (ig && ig.poster) || null;
+  const sharpPosterSrc = peekCachedPosterUrl(heroPoster) || heroPoster;
+  const urlVideoDims = parseVideoDims(autoplaySrc);
+  const effectiveVideoDims = runtimeVideoDims || (urlVideoDims ? { w: urlVideoDims.w, h: urlVideoDims.h } : null);
+  const posterMismatch = Boolean(
+    posterDims && effectiveVideoDims &&
+    isAspectMismatch(posterDims.w, posterDims.h, effectiveVideoDims.w, effectiveVideoDims.h)
+  );
+  const showSharpPoster = Boolean(sharpPosterSrc && !videoReady && !posterMismatch && !loadFailed && !(!autoplaySrc && igImage));
   useEffect(() => {
     if (isActive && heroPoster) window.dispatchEvent(new CustomEvent(FEED_HERO_EVENT, { detail: { url: heroPoster } }));
   }, [isActive, heroPoster]);
@@ -2692,6 +2801,8 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     setEmbedFailed(false);
     setLoadFailed(false);
     setTapToPlay(false);
+    setPosterDims(null);
+    setRuntimeVideoDims(null);
     setPoster(initialPoster());
   }, [play.id]);
 
@@ -2759,9 +2870,12 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const autoplayOff = useAutoplayBlocked();
   const coverEmbed = hasEmbed && NativeBridge.available && play.platform !== "tiktok" && !autoplayOff;
   const waiting = isActive && !videoReady && !loadFailed && !tapToPlay && (!hasEmbed || coverEmbed);
-  // Never flash a spinner for a normal start: it only appears once the clip has
-  // really been stuck for a second (first load, or data running out mid-clip).
-  const showWait = useDelayedFlag(waiting, 1000) || (isActive && stalled && !loadFailed);
+  // PLA-63: Never show a spinner over a sharp poster during startup. Only show
+  // if playback stalls mid-clip, if a covered embed is loading, or if there is
+  // no sharp poster at all and startup has waited > 1.8s.
+  const waitingNoPoster = useDelayedFlag(waiting && !showSharpPoster && !coverEmbed, 1800);
+  const waitingEmbed = useDelayedFlag(waiting && coverEmbed, 1000);
+  const showWait = waitingNoPoster || waitingEmbed || (isActive && stalled && videoReady && !loadFailed);
   const chromeStyle: React.CSSProperties = { opacity: hold.fast ? 0 : 1, transition:"opacity .15s",
     pointerEvents: hold.fast ? "none" : undefined };
 
@@ -2773,7 +2887,29 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
       {...hold.holdHandlers}
       onClick={autoplaySrc ? handleTap : undefined}>
 
-      <PlayMediaBackdrop dim={videoReady} play={{ ...(play as FeedPlay), thumbnailUrl: poster || (play as FeedPlay).thumbnailUrl }} />
+      {/* PLA-63: Sharp ~1200px poster with identical object-fit to the video.
+          Stays crisp until requestVideoFrameCallback paints the 720p first frame,
+          then hard-swaps out with zero fade, blur, or aspect-ratio jump. */}
+      {showSharpPoster && sharpPosterSrc && (
+        <img
+          src={sharpPosterSrc}
+          alt=""
+          data-testid={isActive ? "clip-sharp-poster" : undefined}
+          draggable={false}
+          referrerPolicy="no-referrer"
+          onLoad={e => {
+            const img = e.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setPosterDims({ w: img.naturalWidth, h: img.naturalHeight });
+            }
+          }}
+          style={{
+            position:"absolute", inset:0, width:"100%", height:"100%",
+            objectFit:"contain", objectPosition:"center",
+            background:"#0d0d0f", pointerEvents:"none",
+          }}
+        />
+      )}
       {!autoplaySrc && igImage && (
         <img src={igImage} alt="" data-testid="ig-photo" draggable={false}
           style={{ position:"absolute", inset:0, width:"100%", height:"100%",
@@ -2785,14 +2921,14 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         <NativeClipVideo
           key={attempt}
           src={autoplaySrc}
-          poster={heroPoster}
           isActive={isActive}
           paused={paused}
           videoRef={videoRef}
           warm={warm}
-          warmDelayMs={warmRank === 1 ? 650 : 1400}
+          warmDelayMs={warmRank === 1 ? 200 : warmRank === 2 ? 900 : 1200}
           rate={hold.speed}
           onPlaying={() => setVideoReady(true)}
+          onVideoDims={setRuntimeVideoDims}
           onBlocked={setTapToPlay}
           onStalled={setStalled}
           onAudio={setHasAudio}
@@ -3006,9 +3142,9 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
 /** Clips kept mounted + buffered with their first frame decoded: 1 back, 3 ahead.
  *  Anything further is unmounted (decoder and buffer released). */
 const FEED_WARM_BEHIND = 1;
-const FEED_WARM_AHEAD = 1;
+const FEED_WARM_AHEAD = 2;
 /** Clips further ahead only get their stream address and poster fetched. */
-const FEED_PREFETCH_AHEAD = 3;
+const FEED_PREFETCH_AHEAD = 4;
 const preloadedImages = new Map<string, HTMLImageElement>();
 /** Download + decode a poster so it paints the frame the card arrives. */
 function preloadImage(url: string | null | undefined) {
@@ -3118,7 +3254,34 @@ function FeedScreen() {
     catch { return src; }
   };
   const buildInitial = (): FeedPlay[] => {
-    if (!restore) return rankAll(feedSession.seed);
+    if (!restore) {
+      // PLA-63 Step 3: if the previous session persisted a fresh next-open order
+      // (with cached posters + 720p bytes), promote those unseen clips to the top
+      // so the cold open starts playing immediately while still keeping a fresh order.
+      const nextBundle = readNextOpenBundle();
+      if (nextBundle && nextBundle.clips.length > 0) {
+        const seen = getSeen();
+        const byUrl = new Map((playsRef.current ?? []).map(p => [p.sourceUrl, p]));
+        const promoted: FeedPlay[] = [];
+        for (const c of nextBundle.clips) {
+          if (seen.has(clipKey(c.sourceUrl))) continue;
+          // Seed in-memory caches immediately from the persisted bundle.
+          if (c.videoUrl) {
+            writeXMedia(c.tweetId, c.videoUrl, c.posterUrl);
+            streamCache.set(c.tweetId, videoSrcFor(c.videoUrl));
+          }
+          if (c.posterUrl) posterCache.set(c.tweetId, c.posterUrl);
+          const matched = byUrl.get(c.sourceUrl);
+          if (matched) promoted.push(matched);
+        }
+        if (promoted.length > 0) {
+          clearNextOpenBundle();
+          const promotedIds = new Set(promoted.map(p => p.id));
+          return [...promoted, ...rankAll(nextBundle.seed || feedSession.seed, promotedIds)];
+        }
+      }
+      return rankAll(feedSession.seed);
+    }
     const byId = new Map((playsRef.current ?? []).map(p => [p.id, p]));
     const kept = feedSession.ids.map(id => byId.get(id)).filter((p): p is FeedPlay => Boolean(p));
     const keptIds = new Set(kept.map(p => p.id));
@@ -3166,7 +3329,8 @@ function FeedScreen() {
     if (more.length) setFeedOrder(o => [...o, ...more]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeIdx, feedOrder.length]);
-  // Look ahead: batch-resolve upcoming uncached X clips in 1 edge round trip, then warm posters/streams.
+  // Look ahead: batch-resolve upcoming uncached X clips in 1 edge round trip, warm posters/streams,
+  // and run the sequential 720p byte-range preloader (+1: 3s, +2: 2s, -1: 2s) while active playback is smooth.
   useEffect(() => {
     const batchUrls: string[] = [];
     for (let d = 0; d <= FEED_PREFETCH_AHEAD; d++) {
@@ -3178,7 +3342,121 @@ function FeedScreen() {
       const p = feedOrder[activeIdx + d];
       if (p) prefetchClipAssets(p);
     }
+
+    const resolveTarget = async (p: FeedPlay | undefined) => {
+      if (!p || p.platform !== "twitter" || p.videoStoragePath) return undefined;
+      const id = extractTweetId(p.sourceUrl);
+      if (!id) return undefined;
+      const cached = readXMedia(id);
+      if (cached) return { videoUrl: cached.video, posterUrl: cached.poster };
+      const m = await fetchTwitterMedia(id);
+      const raw = readXMedia(id);
+      return raw ? { videoUrl: raw.video, posterUrl: raw.poster } : { videoUrl: m.stream, posterUrl: m.poster };
+    };
+
+    let cancelled = false;
+    void Promise.all([
+      resolveTarget(feedOrder[activeIdx + 1]),
+      resolveTarget(feedOrder[activeIdx + 2]),
+      resolveTarget(feedOrder[activeIdx - 1]),
+    ]).then(([next1, next2, prev1]) => {
+      if (cancelled) return;
+      scheduleFeedBytePreload(
+        { next1, next2, prev1 },
+        () => document.querySelector<HTMLVideoElement>('video[data-testid="clip-video-active"]'),
+      );
+    });
+
+    return () => {
+      cancelled = true;
+      cancelFeedBytePreload();
+    };
   }, [activeIdx, feedOrder]);
+
+  // PLA-63 Step 3: Choose a fresh next-open order and persist the first 3 clips + posters
+  // on background (visibilitychange / pagehide), plus once opportunistically after smooth playback
+  // so even a sudden force-kill has the next cold open ready on device.
+  useEffect(() => {
+    const pickAndPersistNextOpen = () => {
+      const all = playsRef.current;
+      if (!all || all.length < 3) return;
+      const nextSeed = newSeed();
+      const curOrder = orderRef.current;
+      const curIdx = activeIdxRef.current;
+      const excludeIds = new Set<string>();
+      for (let i = 0; i <= Math.min(curIdx, curOrder.length - 1); i++) {
+        if (curOrder[i]) excludeIds.add(curOrder[i].id);
+      }
+      const fresh = rankAll(nextSeed, excludeIds);
+      const candidates: NextOpenClip[] = [];
+      const needResolve: FeedPlay[] = [];
+      for (const p of fresh) {
+        if (p.platform !== "twitter" || p.videoStoragePath) continue;
+        const id = extractTweetId(p.sourceUrl);
+        if (!id) continue;
+        const cached = readXMedia(id);
+        if (cached) {
+          const dims = parseVideoDims(cached.video);
+          if (dims && dims.h < 720) continue; // enforce 720p floor for next-open clips
+          candidates.push({
+            id: p.id,
+            sourceUrl: p.sourceUrl,
+            tweetId: id,
+            videoUrl: cached.video,
+            posterUrl: cached.poster,
+            videoDims: dims,
+          });
+          if (candidates.length >= 3) break;
+        } else if (needResolve.length < 4) {
+          needResolve.push(p);
+        }
+      }
+      if (candidates.length > 0) {
+        void persistNextOpenBundle(nextSeed, candidates);
+      } else if (needResolve.length > 0) {
+        // Resolve a small batch if none were cached yet, then persist.
+        prefetchTwitterMediaBatch(needResolve.map(p => p.sourceUrl));
+        void Promise.all(needResolve.map(async p => {
+          const id = extractTweetId(p.sourceUrl);
+          if (!id) return null;
+          await fetchTwitterMedia(id);
+          const cached = readXMedia(id);
+          if (!cached) return null;
+          const dims = parseVideoDims(cached.video);
+          if (dims && dims.h < 720) return null;
+          return {
+            id: p.id,
+            sourceUrl: p.sourceUrl,
+            tweetId: id,
+            videoUrl: cached.video,
+            posterUrl: cached.poster,
+            videoDims: dims,
+          } as NextOpenClip;
+        })).then(resolved => {
+          const ok = resolved.filter((x): x is NextOpenClip => Boolean(x)).slice(0, 3);
+          if (ok.length > 0) void persistNextOpenBundle(nextSeed, ok);
+        });
+      }
+    };
+
+    const onVisHide = () => {
+      if (document.visibilityState === "hidden") pickAndPersistNextOpen();
+    };
+    const onPageHide = () => pickAndPersistNextOpen();
+    document.addEventListener("visibilitychange", onVisHide);
+    window.addEventListener("pagehide", onPageHide);
+    // Opportunistic warm once after 4s of session so force-kills also benefit.
+    const warmTimer = window.setTimeout(() => {
+      const cur = document.querySelector<HTMLVideoElement>('video[data-testid="clip-video-active"]');
+      if (isActivePlaybackSmooth(cur)) pickAndPersistNextOpen();
+    }, 4000);
+    return () => {
+      window.clearTimeout(warmTimer);
+      document.removeEventListener("visibilitychange", onVisHide);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Nudge playback immediately whenever the active index advances on swipe.
   useEffect(() => {
     const t = window.setTimeout(() => unlockVideos(), 30);
