@@ -917,15 +917,15 @@ function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null
     })
     .sort((a, b) => b.bitrate - a.bitrate);
   if (mp4s.length === 0) return null;
-  // PLA-59 / PLA-63: 720p hard minimum — prefer height >= 720 (and shortSide <= 1088),
-  // choosing the lightest >=720p variant first so first-frame decode is fast and sharp.
+  // PLA-59 / PLA-63: true 720p hard minimum on BOTH axes (shortSide >= 720, so
+  // portrait 480x853 is never picked over 720x1280 and landscape is >= 1280x720).
   const hd720 = mp4s
-    .filter(v => (v.height > 0 ? v.height >= 720 && v.shortSide <= 1088 : v.bitrate >= 1_500_000 && v.bitrate <= 11_000_000))
-    .sort((a, b) => (a.height || a.bitrate) - (b.height || b.bitrate));
+    .filter(v => (v.shortSide > 0 ? v.shortSide >= 720 && v.shortSide <= 1088 : v.bitrate >= 1_500_000 && v.bitrate <= 11_000_000))
+    .sort((a, b) => (a.shortSide || a.bitrate) - (b.shortSide || b.bitrate));
   if (hd720.length > 0) return hd720[0].url;
   const any720 = mp4s
-    .filter(v => v.height >= 720)
-    .sort((a, b) => a.height - b.height);
+    .filter(v => v.shortSide >= 720)
+    .sort((a, b) => a.shortSide - b.shortSide);
   if (any720.length > 0) return any720[0].url;
   // PLA-63 hard floor: never ship or render a known sub-720p variant.
   // Only fall back when dimensions are absent from the URL (unknown height).
@@ -960,7 +960,7 @@ const streamInFlight = new Map<string, Promise<string | null>>();
 // Resolved X media is remembered on the device so a repeat visit starts without
 // the lookup. X's file paths are stable (no signature), so a long TTL is fine;
 // a clip that fails is dropped (forgetTwitterStream) and looked up again.
-const XMEDIA_KEY = "pb.xmedia.v2.";
+const XMEDIA_KEY = "pb.xmedia.v3.";
 const XMEDIA_TTL_MS = 12 * 3600e3;
 function readXMedia(id: string): { video: string; poster: string | null } | null {
   try {
@@ -3397,7 +3397,7 @@ function FeedScreen() {
         const cached = readXMedia(id);
         if (cached) {
           const dims = parseVideoDims(cached.video);
-          if (dims && dims.h < 720) continue; // enforce 720p floor for next-open clips
+          if (dims && Math.min(dims.w, dims.h) < 720) continue; // enforce 720p floor for next-open clips
           candidates.push({
             id: p.id,
             sourceUrl: p.sourceUrl,
@@ -3423,7 +3423,7 @@ function FeedScreen() {
           const cached = readXMedia(id);
           if (!cached) return null;
           const dims = parseVideoDims(cached.video);
-          if (dims && dims.h < 720) return null;
+          if (dims && Math.min(dims.w, dims.h) < 720) return null;
           return {
             id: p.id,
             sourceUrl: p.sourceUrl,

@@ -374,27 +374,29 @@ export async function persistNextOpenBundle(seed: number, clips: NextOpenClip[])
     const keepKeys = new Set<string>();
     const updatedClips: NextOpenClip[] = [];
 
+    // 1) Cache all 3 sharp posters FIRST in parallel (~200-400ms even on 4G)
+    //    so reopen always has an instant local poster even if iOS suspends early.
+    await Promise.all(picked.map(async clip => {
+      if (!clip.posterUrl) return;
+      const pKey = cacheKeyUrl("poster", clip.posterUrl);
+      keepKeys.add(pKey);
+      const existingP = await cache.match(pKey);
+      if (!existingP) {
+        try {
+          const pr = await fetch(clip.posterUrl, { mode: "cors", credentials: "omit", referrerPolicy: "no-referrer" });
+          if (pr.ok) {
+            const pBuf = await pr.arrayBuffer();
+            await cache.put(pKey, new Response(pBuf, {
+              status: 200,
+              headers: { "Content-Type": pr.headers.get("content-type") || "image/jpeg" },
+            }));
+          }
+        } catch { /* ignore */ }
+      }
+    }));
+
     for (const clip of picked) {
       let fullCached = Boolean(clip.fullCached);
-      // 1) Cache sharp poster
-      if (clip.posterUrl) {
-        const pKey = cacheKeyUrl("poster", clip.posterUrl);
-        keepKeys.add(pKey);
-        const existingP = await cache.match(pKey);
-        if (!existingP) {
-          try {
-            const pr = await fetch(clip.posterUrl, { mode: "cors", credentials: "omit", referrerPolicy: "no-referrer" });
-            if (pr.ok) {
-              const pBuf = await pr.arrayBuffer();
-              await cache.put(pKey, new Response(pBuf, {
-                status: 200,
-                headers: { "Content-Type": pr.headers.get("content-type") || "image/jpeg" },
-              }));
-            }
-          } catch { /* ignore */ }
-        }
-      }
-
       // 2) Cache 720p video: full clip if <= 3.5 MB (enables instant local blob playback
       //    on cold reopen with zero SW bug 197608), otherwise first ~3s (600 KB) range.
       if (clip.videoUrl && /^https:\/\/video\.twimg\.com\//.test(clip.videoUrl)) {
