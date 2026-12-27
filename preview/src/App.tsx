@@ -131,7 +131,7 @@ function captureFeedHero(): string | null {
 // Counted server-side (lib/freeLimit.ts). After the limit the feed stays
 // browsable; only saving is blocked (sharing, liking and watching still work).
 const FREE_SAVE_LIMIT = FREE_ACTION_LIMIT;
-const SaveGateCtx = createContext<{ tryConsumeSave: () => boolean; isPro?: boolean; savedCount?: number; openUpgrade?: () => void; showLimitPaywall?: () => void; authed?: boolean; requireAuth?: (trigger: SignUpTrigger, onAuthed?: () => void) => boolean }>({ tryConsumeSave: () => true });
+const SaveGateCtx = createContext<{ tryConsumeSave: () => boolean; isPro?: boolean; savedCount?: number; openUpgrade?: () => void; showLimitPaywall?: () => void; authed?: boolean; requireAuth?: (trigger: SignUpTrigger, onAuthed?: () => void | Promise<void>) => boolean }>({ tryConsumeSave: () => true });
 function useSaveGate() { return useContext(SaveGateCtx); }
 
 function UpgradeSheet({ onClose }: { onClose: () => void }) {
@@ -2629,6 +2629,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const [showShareSheet, setShowShareSheet] = useState(false);
   const [savedTo, setSavedTo]           = useState<string|null>(play.savedAt);
   const { openPicker }                  = usePicker();
+  const toast                           = useToast();
   const { plays: libraryPlays, addPlay: addLibraryPlay, removePlay: removeLibraryPlay, movePlay: moveLibraryPlay } = usePlays();
   const { tryConsumeSave: gateSave, requireAuth } = useSaveGate();
   const { activeStaff, saveToStaff } = useStaff();
@@ -2686,7 +2687,31 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         };
       } });
     };
-    if (requireAuth && !requireAuth("save", runSavePicker)) return;
+    const autoSaveAfterAuth = async () => {
+      // EXP-03 promises "this play saves straight to your playbook" after sign-in:
+      // save the pending play automatically (and like it) instead of blocking on a picker.
+      if (!gateSave()) return;
+      const cat = (play.categoryId ? CATEGORIES.find(c => c.id === play.categoryId) : undefined) ?? CATEGORIES[0];
+      const remote = await ingestPlayToAccount(play.sourceUrl, null, play.title, cat.name);
+      if (remote.limitReached) return;
+      if (!remote.ok && remote.error !== "Not signed in") {
+        toast(saveErrorMessage(remote.error), { duration: 3000 });
+        return;
+      }
+      const created: UserPlayItem = { ...makeCategorizedPlay(play.sourceUrl, cat.id, cat.name), title: play.title };
+      addLibraryPlay(created);
+      setSavedTo(cat.name);
+      markLikedOnSave(play.sourceUrl);
+      pushRecentCat(cat.id);
+      recordSave();
+      trackClipSaved("feed", cat);
+      haptic("success");
+      toast(`Saved to ${cat.name}`, {
+        action: { label: "Undo", onPress: () => { removeLibraryPlay(created.id); setSavedTo(null); } },
+        duration: 5000,
+      });
+    };
+    if (requireAuth && !requireAuth("save", autoSaveAfterAuth)) return;
     runSavePicker();
   }
   const { likedIds, toggleLike }        = useLikes();
@@ -10238,8 +10263,9 @@ export default function App() {
   // PLA-52: no first-open screens. A new coach lands straight on the Feed (works signed out),
   // gets the original FirstRunTour once, and signs in on the first Save/Share.
   useState(() => { armFirstTourForNewCoach(skipAuth); return true; });
-    const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void; hero: string | null } | null>(null);
-  const requireAuth = useCallback((trigger: SignUpTrigger, onAuthed?: () => void) => {
+    const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void | Promise<void>; hero: string | null } | null>(null);
+  const [postAuthBusy, setPostAuthBusy] = useState(false);
+  const requireAuth = useCallback((trigger: SignUpTrigger, onAuthed?: () => void | Promise<void>) => {
     if (authed || skipAuth) return true;
     track("signin_sheet_opened", { source: trigger === "save" && consumeNudgeSaveTap() ? "nudge" : trigger });
     setAuthGate({ trigger, onAuthed, hero: captureFeedHero() });
@@ -11247,10 +11273,10 @@ export default function App() {
                       if (id !== tabId) haptic("selection"); navigate({ id } as Screen); }} />
                   )}
                   <FirstRunTour
-                    active={screen.id === "feed" && !authGate && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
+                    active={screen.id === "feed" && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
                     onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }} />
                   <SaveNudge
-                    active={screen.id === "feed" && !authGate && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null} />
+                    active={screen.id === "feed" && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null} />
                   {deepImportUrl != null && (
                     <ImportLinkSheet
                       initialUrl={deepImportUrl}
@@ -11301,7 +11327,10 @@ export default function App() {
           const cb = authGate.onAuthed;
           setAuthed(true);
           setAuthGate(null);
-          if (cb) window.setTimeout(() => cb(), 80);
+          if (cb) {
+            setPostAuthBusy(true);
+            Promise.resolve().then(() => cb()).finally(() => setPostAuthBusy(false));
+          }
         }}
       />
     )}

@@ -172,25 +172,34 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
     return () => document.removeEventListener("click", onClick, true);
   }, [step]);
   useEffect(() => {
-    if (ready && !wasActive.current && step === "save" && awaitingPicker.current && sheetSeen.current) {
-      awaitingPicker.current = false;
-      if (sheetSeen.current) {
+    if (ready && !wasActive.current && step === "save" && awaitingPicker.current) {
+      const savedNow = !!(rootRef.current && visibleSave(rootRef.current)?.getAttribute("data-testid") === "feed-saved-pill");
+      if (savedNow) {
+        awaitingPicker.current = false;
         sheetSeen.current = false;
         window.setTimeout(() => next("medium"), 350);
+      } else if (sheetSeen.current) {
+        // Picker opened and closed without saving — stay on the Save step instead of jumping ahead.
+        awaitingPicker.current = false;
+        sheetSeen.current = false;
       }
-      // else: sign-up sheet closed without signing in → stay on the Save step.
+      // else: sign-up sheet closed without signing in (or save still rendering) → stay on the Save step.
     }
     wasActive.current = ready;
   }, [ready, step, next]);
-  // A save that doesn't open a sheet (picker skipped) still counts.
+  // A save that completes without opening a picker (e.g. post-sign-in auto-save) still advances the tour.
   useEffect(() => {
     if (step !== "save") return;
     const iv = window.setInterval(() => {
       if (awaitingPicker.current && ready && rootRef.current && document.querySelector('[data-testid="feed-saved-pill"]')) {
         const s = visibleSave(rootRef.current);
-        if (s?.getAttribute("data-testid") === "feed-saved-pill") { awaitingPicker.current = false; next("medium"); }
+        if (s?.getAttribute("data-testid") === "feed-saved-pill") {
+          awaitingPicker.current = false;
+          sheetSeen.current = false;
+          next("medium");
+        }
       }
-    }, 500);
+    }, 250);
     return () => window.clearInterval(iv);
   }, [step, ready, next]);
 
