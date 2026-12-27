@@ -1527,7 +1527,12 @@ let gestureUnlockInstalled = false;
 /** 3-slot recycled <video> pool for the feed (prev, current, next).
  *  Reusing the same 3 HTMLVideoElement instances across swipes preserves their
  *  iOS WebKit user-gesture playback unlock (including in Low Power Mode). */
-const VIDEO_POOL_SIZE = 3;
+/** PLA-63: 11 recycled <video> elements, one per feed index mod 11, so every clip from
+ *  5 behind to 5 ahead of the one on screen owns its own element (no slot collisions). */
+const VIDEO_POOL_SIZE = 11;
+/** Neighbours within this distance play muted and loop in the background; the rest of the
+ *  warm window is fully buffered with its first frame decoded, and starts on arrival. */
+const FEED_PLAY_RADIUS = 5;
 const videoPool: HTMLVideoElement[] = [];
 
 function configureVideoAttrs(v: HTMLVideoElement) {
@@ -1618,6 +1623,11 @@ function unlockVideos() {
     } else if (v.dataset.pbWarm === "1") {
       if (!v.muted) v.muted = true;
       if (v.paused) playWithMutedFallback(v, false);
+    } else if (v.dataset.pbBuffer === "1" && v.paused && v.readyState < 2) {
+      // Buffered-only neighbour that iOS would not load without a gesture: start decoding
+      // inside the swipe; its loadeddata handler holds it on the first frame.
+      if (!v.muted) v.muted = true;
+      playWithMutedFallback(v, false);
     }
   }
 }
@@ -1686,13 +1696,15 @@ function detectAudioTrack(v: HTMLVideoElement): boolean | null {
 }
 
 /** Coach-owned uploads and temporary X streams — never stored social files. */
-function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, poolSlot, onFailed, onPlaying, onBlocked, onStalled, onAudio, failAfterMs = 6000, rate = 1 }: {
+function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRank = 0, poolSlot, onFailed, onPlaying, onBlocked, onStalled, onAudio, failAfterMs = 6000, rate = 1 }: {
   /** Whether the file has an audio track (null = this browser can't tell). */
   onAudio?: (hasAudio: boolean | null) => void;
   src: string; poster?: string | null; isActive: boolean; paused: boolean;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   warm?: boolean;
-  /** Feed-only 3-slot recycled pool index (0, 1, 2). Undefined in non-feed viewers. */
+  /** Signed distance from the clip on screen (feed only). */
+  warmRank?: number;
+  /** Feed-only recycled pool index (i % VIDEO_POOL_SIZE). Undefined in non-feed viewers. */
   poolSlot?: number;
   /** true when the clip on screen has been waiting for data for over a second. */
   onStalled?: (stalled: boolean) => void;
@@ -1756,6 +1768,14 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, poolSl
         delete v.dataset.pbPaused;
         v.removeAttribute("data-testid");
         host.removeChild(v);
+        // Left the warm window: stop decoding and release the buffer (memory), unless
+        // another card has already re-attached this element.
+        window.setTimeout(() => {
+          if (v.isConnected) return;
+          try { v.pause(); v.removeAttribute("src"); v.load(); } catch { /* already gone */ }
+          delete v.dataset.pbSrc;
+          gestureVideos.delete(v);
+        }, 0);
       }
     };
   }, [poolSlot, mounted, videoRef]);
@@ -1791,7 +1811,12 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, poolSl
     if (!v || !mounted) return;
     installGestureUnlock();
     const shouldPlay = isActive && !paused;
-    const shouldRun = shouldPlay || (!isActive && warm);
+    // Warm neighbours within ±FEED_PLAY_RADIUS play muted in the background. Further warm
+    // clips (±3..±5) are buffered only: play muted just until the first frame is decoded,
+    // then hold paused at that frame, so arriving there starts instantly.
+    const playInBackground = !isActive && warm && Math.abs(warmRank) <= FEED_PLAY_RADIUS;
+    const bufferOnly = !isActive && warm && Math.abs(warmRank) > FEED_PLAY_RADIUS;
+    const shouldRun = shouldPlay || playInBackground;
 
     // Always set attributes BEFORE src so iOS WKWebView honors inline autoplay.
     configureVideoAttrs(v);
@@ -1802,7 +1827,8 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, poolSl
     else v.removeAttribute("data-testid");
 
     v.dataset.pbWant = shouldPlay ? "1" : "0";
-    v.dataset.pbWarm = !isActive && warm ? "1" : "0";
+    v.dataset.pbWarm = playInBackground ? "1" : "0";
+    v.dataset.pbBuffer = bufferOnly ? "1" : "0";
     v.dataset.pbPaused = isActive && paused ? "1" : "0";
     gestureVideos.add(v);
 
@@ -1910,6 +1936,18 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, poolSl
         reveal();
       } else {
         kick();
+      }
+    } else if (bufferOnly) {
+      // Buffer-only neighbour: decode the first frame, then hold it.
+      v.muted = true;
+      const holdFrame = () => {
+        if (v.dataset.pbBuffer !== "1") return;
+        if (v.readyState >= 2 && !v.paused) v.pause();
+      };
+      if (v.readyState >= 2) holdFrame();
+      else {
+        v.addEventListener("loadeddata", holdFrame, { once: true });
+        if (v.paused) v.play().catch(() => { /* stays buffered */ });
       }
     } else {
       v.pause();
@@ -2916,10 +2954,11 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoplaySrc, isActive, warm, play.id, attempt]);
 
-  // X said there is no playable video (deleted / private): move on now
-  // instead of spinning first.
+  // X said there is no playable video (deleted / private / no >=720p MP4): drop it now
+  // instead of spinning first. Warm neighbours are dropped before the coach swipes to them,
+  // so a swipe never lands on a clip that then has to be skipped.
   useEffect(() => {
-    if (isActive && streamSrc === "" && !userVideo && !hasEmbed) skipClip();
+    if ((isActive || warm) && streamSrc === "" && !userVideo && !hasEmbed) skipClip();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive, streamSrc, userVideo, hasEmbed]);
 
@@ -2983,6 +3022,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           paused={paused}
           videoRef={videoRef}
           warm={warm}
+          warmRank={warmRank}
           poolSlot={poolSlot}
           rate={hold.speed}
           onPlaying={() => setVideoReady(true)}
@@ -3198,10 +3238,46 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
 // ─── FEED SCREEN (TikTok-style) ───────────────────────────────────────────────
 /** Clips kept mounted + buffered with their first frame decoded: 1 back, 3 ahead.
  *  Anything further is unmounted (decoder and buffer released). */
-const FEED_WARM_BEHIND = 1;
-const FEED_WARM_AHEAD = 1;
+const FEED_WARM_BEHIND = 5;
+const FEED_WARM_AHEAD = 5;
 /** Clips further ahead only get their stream address and poster fetched. */
-const FEED_PREFETCH_AHEAD = 4;
+const FEED_PREFETCH_AHEAD = 8;
+const FEED_PREFETCH_BEHIND = 6;
+/** PLA-63: pull the first bytes of upcoming clips into the browser HTTP cache (video.twimg.com
+ *  serves them cacheable for 7 days with CORS), nearest first, two at a time, so that when a
+ *  clip's <video> asks for its data the first bytes are already on the device. Nothing is stored
+ *  or re-hosted: this is the same CDN file the <video> streams. */
+const WARMED_BYTES = 1_500_000;
+const warmedUrls = new Set<string>();
+const warmQueue: string[] = [];
+let warmActive = 0;
+function pumpWarmQueue() {
+  while (warmActive < 2 && warmQueue.length) {
+    const url = warmQueue.shift()!;
+    warmActive++;
+    fetch(url, { headers: { Range: "bytes=0-" + (WARMED_BYTES - 1) }, mode: "cors", credentials: "omit", referrerPolicy: "no-referrer" })
+      .then(r => r.arrayBuffer())
+      .catch(() => { warmedUrls.delete(url); })
+      .finally(() => { warmActive--; pumpWarmQueue(); });
+  }
+}
+function warmVideoBytes(raw: string | null | undefined) {
+  if (!raw || !/^https:\/\/video\.twimg\.com\//.test(raw) || warmedUrls.has(raw)) return;
+  warmedUrls.add(raw);
+  warmQueue.push(raw);
+  pumpWarmQueue();
+}
+function warmClipBytes(p: FeedPlay) {
+  if (p.videoStoragePath) return;
+  if (p.platform === "twitter") {
+    const id = extractTweetId(p.sourceUrl);
+    if (!id) return;
+    const known = streamCache.get(id) ?? readXMedia(id)?.video ?? null;
+    if (known) { warmVideoBytes(known); return; }
+    void resolveTwitterStream(p.sourceUrl).then(u => warmVideoBytes(u));
+  }
+}
+
 const preloadedImages = new Map<string, HTMLImageElement>();
 /** Download + decode a poster so it paints the frame the card arrives. */
 function preloadImage(url: string | null | undefined) {
@@ -3366,10 +3442,23 @@ function FeedScreen() {
       const p = feedOrder[activeIdx + d];
       if (p && p.platform === "twitter" && !p.videoStoragePath) batchUrls.push(p.sourceUrl);
     }
+    for (let d = 1; d <= FEED_PREFETCH_BEHIND; d++) {
+      const p = feedOrder[activeIdx - d];
+      if (p && p.platform === "twitter" && !p.videoStoragePath) batchUrls.push(p.sourceUrl);
+    }
     if (batchUrls.length >= 2) prefetchTwitterMediaBatch(batchUrls);
-    for (let d = -FEED_WARM_BEHIND; d <= FEED_PREFETCH_AHEAD; d++) {
+    for (let d = -FEED_PREFETCH_BEHIND; d <= FEED_PREFETCH_AHEAD; d++) {
       const p = feedOrder[activeIdx + d];
       if (p) prefetchClipAssets(p);
+    }
+    const warmOrder: number[] = [0];
+    for (let d = 1; d <= Math.max(FEED_PREFETCH_AHEAD, FEED_PREFETCH_BEHIND); d++) {
+      if (d <= FEED_PREFETCH_AHEAD) warmOrder.push(d);
+      if (d <= FEED_PREFETCH_BEHIND) warmOrder.push(-d);
+    }
+    for (const d of warmOrder) {
+      const p = feedOrder[activeIdx + d];
+      if (p) warmClipBytes(p);
     }
   }, [activeIdx, feedOrder]);
   // Nudge playback immediately whenever the active index advances on swipe.
