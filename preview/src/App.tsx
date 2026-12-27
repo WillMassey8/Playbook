@@ -1632,6 +1632,28 @@ function unlockVideos() {
   }
 }
 
+/** PLA-63: start the clip a swipe is landing on, synchronously inside touchend.
+ *  At touchend the snap animation has usually not finished, so the clip still on
+ *  screen is the old one and is the only one marked pbWant. If the landing clip was
+ *  paused (Low Power Mode can pause off-screen videos), starting it later from
+ *  scrollend, a timer or a React effect is outside the gesture, and iOS can refuse
+ *  that play(). So the landing clip is predicted from the finger movement and played
+ *  here, while the gesture is still active. Muted until it is the active clip; the
+ *  active-clip effect then applies the sound setting. */
+function playFeedLandingClip(scroller: HTMLElement, landingIdx: number) {
+  const kids = Array.from(scroller.children) as HTMLElement[];
+  const spacer = kids.find(k => k.hasAttribute("data-feed-spacer"));
+  const start = spacer ? Number(spacer.getAttribute("data-feed-spacer")) || 0 : 0;
+  const cards = kids.filter(k => k.getAttribute("aria-hidden") !== "true");
+  const card = cards[landingIdx - start];
+  const v = card ? card.querySelector("video") : null;
+  if (!v || !v.isConnected || !v.src || v.dataset.pbPaused === "1") return;
+  if (!v.paused) return;
+  if (v.dataset.pbWant !== "1") v.muted = true;
+  const pr = v.play();
+  if (pr && typeof pr.catch === "function") pr.catch(() => { /* scrollend / effect retry still runs */ });
+}
+
 function installGestureUnlock() {
   if (gestureUnlockInstalled || typeof document === "undefined") return;
   gestureUnlockInstalled = true;
@@ -3591,7 +3613,33 @@ function FeedScreen() {
       if (settleTimer) window.clearTimeout(settleTimer);
       settleTimer = window.setTimeout(syncIdx, 120);
     };
-    const onTouchEnd = () => {
+    let swipeY0 = 0;
+    let swipeScroll0 = 0;
+    let swipeIdx0 = 0;
+    let swipeTracking = false;
+    const onSwipeStart = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (!t) return;
+      swipeY0 = t.clientY;
+      swipeScroll0 = el.scrollTop;
+      swipeIdx0 = activeIdxRef.current;
+      swipeTracking = true;
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      // Predict the landing clip and play it now, inside this touchend.
+      if (swipeTracking && el.clientHeight) {
+        const t = e.changedTouches && e.changedTouches[0];
+        const dy = t ? swipeY0 - t.clientY : 0;          // > 0: finger moved up, next clip
+        const ds = el.scrollTop - swipeScroll0;          // > 0: scrolled toward the next clip
+        const h = el.clientHeight;
+        let landing = swipeIdx0;
+        if (dy > 24 || ds > h * 0.15) landing = swipeIdx0 + 1;
+        else if (dy < -24 || ds < -h * 0.15) landing = swipeIdx0 - 1;
+        else landing = Math.round(el.scrollTop / h);
+        landing = Math.max(0, Math.min(Math.max(0, orderRef.current.length - 1), landing));
+        playFeedLandingClip(el, landing);
+      }
+      swipeTracking = false;
       syncIdx();
       unlockVideos();
       window.setTimeout(() => { syncIdx(); unlockVideos(); }, 80);
@@ -3617,12 +3665,14 @@ function FeedScreen() {
     el.addEventListener("scroll", onScroll, { passive: true });
     const onScrollEnd = () => { syncIdx(); unlockVideos(); };
     el.addEventListener("scrollend", onScrollEnd, { passive: true });
+    el.addEventListener("touchstart", onSwipeStart, { passive: true });
     el.addEventListener("touchend", onTouchEnd, { passive: true });
     return () => {
       if (rotTimer) window.clearTimeout(rotTimer);
       if (settleTimer) window.clearTimeout(settleTimer);
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("scrollend", onScrollEnd);
+      el.removeEventListener("touchstart", onSwipeStart);
       el.removeEventListener("touchend", onTouchEnd);
       ro.disconnect();
     };
