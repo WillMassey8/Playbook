@@ -924,37 +924,31 @@ function syndicationToken(id: string): string {
   return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
 }
 
-/** Best MP4 at 720p or below (a few 720p-tier files are 728 px on the short side). X lists 256k / 832k / 2176k (720p tier) / 10M (1080p) files;
- *  the 720p tier is sharp on a full-screen phone and a few MB, 1080p is not worth the bytes. */
+/** PLA-63: 720p hard minimum. Pick the HIGHEST MP4 whose short side is >= 720
+ *  (min(width, height) >= 720, so portrait 720x1280 and landscape 1280x720 both qualify).
+ *  Returns null when the post has no such file, so the feed drops the clip instead of
+ *  ever playing it below 720p. Files whose URL carries no dimensions are only used when
+ *  no variant has known dimensions; the decoded frame size is then checked on the element. */
+function mp4UrlShortSide(url: string): number {
+  const dims = url.match(/\/(\d{2,5})x(\d{2,5})\//);
+  return dims ? Math.min(Number(dims[1]), Number(dims[2])) : 0;
+}
 function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null {
   const mp4s = variants
     .filter(v => typeof v.url === "string" && (v.content_type === "video/mp4" || !v.content_type))
     .map(v => {
       const url = v.url as string;
-      const dims = url.match(/\/(\d{2,5})x(\d{2,5})\//);
-      const width = dims ? Number(dims[1]) : 0;
-      const height = dims ? Number(dims[2]) : 0;
-      const shortSide = width && height ? Math.min(width, height) : 0;
-      return { url, bitrate: (v.bitrate as number) ?? 0, width, height, shortSide };
-    })
-    .sort((a, b) => b.bitrate - a.bitrate);
+      return { url, bitrate: (v.bitrate as number) ?? 0, shortSide: mp4UrlShortSide(url) };
+    });
   if (mp4s.length === 0) return null;
-  // PLA-59 / PLA-63: true 720p hard minimum on BOTH axes (shortSide >= 720, so
-  // portrait 480x853 is never picked over 720x1280 and landscape is >= 1280x720).
-  const hd720 = mp4s
-    .filter(v => (v.shortSide > 0 ? v.shortSide >= 720 && v.shortSide <= 1088 : v.bitrate >= 1_500_000 && v.bitrate <= 11_000_000))
-    .sort((a, b) => (a.shortSide || a.bitrate) - (b.shortSide || b.bitrate));
-  if (hd720.length > 0) return hd720[0].url;
-  const hd700 = mp4s
-    .filter(v => v.shortSide >= 700 && v.shortSide <= 1088)
-    .sort((a, b) => a.shortSide - b.shortSide);
-  if (hd700.length > 0) return hd700[0].url;
-  const any700 = mp4s
-    .filter(v => v.shortSide >= 700)
-    .sort((a, b) => a.shortSide - b.shortSide);
-  if (any700.length > 0) return any700[0].url;
-  // Only fall back when the source X post itself has no >=700p variant at all: highest MP4 available.
-  return mp4s[0].url;
+  const hd = mp4s
+    .filter(v => v.shortSide >= 720)
+    .sort((a, b) => b.shortSide - a.shortSide || b.bitrate - a.bitrate);
+  if (hd.length > 0) return hd[0].url;
+  if (mp4s.every(v => v.shortSide === 0)) {
+    return mp4s.sort((a, b) => b.bitrate - a.bitrate)[0].url;
+  }
+  return null;
 }
 
 /** Same-origin relay. Nothing is stored — the edge function streams the temporary CDN URL.
@@ -981,7 +975,7 @@ const streamInFlight = new Map<string, Promise<string | null>>();
 // Resolved X media is remembered on the device so a repeat visit starts without
 // the lookup. X's file paths are stable (no signature), so a long TTL is fine;
 // a clip that fails is dropped (forgetTwitterStream) and looked up again.
-const XMEDIA_KEY = "pb.xmedia.v4.";
+const XMEDIA_KEY = "pb.xmedia.v5."; // v5: re-pick highest >=720p variant
 const XMEDIA_TTL_MS = 12 * 3600e3;
 function readXMedia(id: string): { video: string; poster: string | null } | null {
   try {
@@ -989,6 +983,9 @@ function readXMedia(id: string): { video: string; poster: string | null } | null
     if (!raw) return null;
     const o = JSON.parse(raw) as { t: number; video: string | null; poster: string | null };
     if (!o || Date.now() - o.t > XMEDIA_TTL_MS || !o.video) return null;
+    // 720p floor: a remembered file below 720 on the short side is never reused.
+    const short = mp4UrlShortSide(o.video);
+    if (short > 0 && short < 720) { dropXMedia(id); return null; }
     return { video: o.video, poster: o.poster ?? null };
   } catch { return null; }
 }
@@ -2894,6 +2891,31 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const nextClip = () => window.dispatchEvent(new CustomEvent("pb-feed-next", { detail: play.id }));
   const hold = useHoldForSpeed(videoRef, isActive && !!autoplaySrc && videoReady && !paused && !loadFailed);
 
+  // PLA-63 720p hard minimum: once the decoded frame size is known, a clip whose
+  // short side is below 720 (e.g. a Facebook/Instagram file, or an X file without
+  // dimensions in its URL) is dropped from the feed instead of being shown.
+  useEffect(() => {
+    if (!autoplaySrc || (!isActive && !warm)) return;
+    let stopped = false;
+    let tries = 0;
+    let timer = 0;
+    const expected = autoplaySrc;
+    const check = () => {
+      if (stopped) return;
+      const v = videoRef.current;
+      if (v && v.dataset.pbSrc === expected && v.videoWidth > 0 && v.videoHeight > 0) {
+        if (Math.min(v.videoWidth, v.videoHeight) < 720) {
+          skipClip();
+        }
+        return;
+      }
+      if (++tries < 80) timer = window.setTimeout(check, 150);
+    };
+    check();
+    return () => { stopped = true; if (timer) window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoplaySrc, isActive, warm, play.id, attempt]);
+
   // X said there is no playable video (deleted / private): move on now
   // instead of spinning first.
   useEffect(() => {
@@ -3375,9 +3397,26 @@ function FeedScreen() {
       if (!id) return;
       hiddenIds.current.add(id);
       setFeedOrder(order => {
-        const i = order.findIndex((p, j) => j >= activeIdxRef.current && p.id === id);
-        if (i < 0) return order;
-        return order.filter((p, j) => j < activeIdxRef.current || p.id !== id);
+        const a = activeIdxRef.current;
+        const activeId = order[a]?.id;
+        if (activeId === id) {
+          // The clip on screen is unavailable: drop it (and later repeats); the next clip takes its place.
+          const i = order.findIndex((p, j) => j >= a && p.id === id);
+          if (i < 0) return order;
+          return order.filter((p, j) => j < a || p.id !== id);
+        }
+        // A neighbour (e.g. below-720p clip playing in the background) is dropped from the
+        // whole order, keeping the clip on screen and the scroll position where they are.
+        if (!order.some(p => p.id === id)) return order;
+        const before = order.slice(0, a).filter(p => p.id !== id).length;
+        const next = order.filter(p => p.id !== id);
+        if (before !== a) {
+          activeIdxRef.current = before;
+          setActiveIdx(before);
+          const el = scrollRef.current;
+          if (el && el.clientHeight) el.scrollTop = before * el.clientHeight;
+        }
+        return next;
       });
     };
     window.addEventListener("pb-feed-unavailable", onDead);
