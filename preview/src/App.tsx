@@ -10266,7 +10266,7 @@ function PostTourSchoolGate({
   authed: boolean;
   onDone: () => void;
 }) {
-  const { staffs, myPendingRequests, loading, loadedOnce } = useStaff();
+  const { staffs, myPendingRequests, loading, loadedOnce, currentUserCreatedAt } = useStaff();
   const [dismissed, setDismissed] = useState(false);
   // Capture whether the coach was already signed in when the app opened (true existing user on next open),
   // rather than signing in mid-session during a save flow.
@@ -10278,9 +10278,12 @@ function PostTourSchoolGate({
   // 1. New user who just finished the original tutorial
   const showForNew = armedAfterTour;
   // 2. Existing signed-in user on next open who already finished the tutorial, has no staff, and no saved level (once)
+  const accountAgeMs = currentUserCreatedAt ? Date.now() - Date.parse(currentUserCreatedAt) : 0;
+  const isExistingAccount = accountAgeMs > 30 * 60 * 1000;
   const showForExisting =
     !armedAfterTour &&
     openedSignedInRef.current === true &&
+    isExistingAccount &&
     authed &&
     loadedOnce &&
     !loading &&

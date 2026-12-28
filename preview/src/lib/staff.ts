@@ -180,6 +180,7 @@ type StaffContextValue = {
   loading: boolean;
   loadedOnce: boolean;
   currentUserId: string | null;
+  currentUserCreatedAt: string | null;
   isOwner: boolean;
   refresh: () => Promise<void>;
   createNewStaff: (name: string) => Promise<{ ok: boolean; staff?: Staff; error?: string }>;
@@ -205,6 +206,7 @@ const StaffCtx = createContext<StaffContextValue>({
   loading: false,
   loadedOnce: false,
   currentUserId: null,
+  currentUserCreatedAt: null,
   isOwner: false,
   refresh: async () => {},
   createNewStaff: async () => ({ ok: false, error: "Not ready" }),
@@ -235,6 +237,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
   const [loadedOnce, setLoadedOnce] = useState(false);
   const fulfillingPendingRef = React.useRef(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentUserCreatedAt, setCurrentUserCreatedAt] = useState<string | null>(null);
 
   const activeStaff = staffs.find(s => s.id === activeId) ?? staffs[0] ?? null;
   const isOwner = !!(activeStaff && currentUserId && activeStaff.owner_id === currentUserId);
@@ -288,6 +291,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     const { data: sessionData } = await supabase.auth.getSession();
     const uid = sessionData.session?.user?.id ?? null;
     setCurrentUserId(uid);
+    setCurrentUserCreatedAt(sessionData.session?.user?.created_at ?? null);
     if (!uid) {
       setStaffs([]);
       setMembers([]);
@@ -347,6 +351,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
   useEffect(() => {
     if (!authed) {
       setCurrentUserId(null);
+      setCurrentUserCreatedAt(null);
       setStaffs([]);
       setMembers([]);
       setStaffPlays([]);
@@ -573,6 +578,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         loading,
         loadedOnce,
         currentUserId,
+        currentUserCreatedAt,
         isOwner,
         refresh,
         createNewStaff,
