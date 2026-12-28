@@ -32,6 +32,7 @@ const MAX_CLIP_BYTES = 80 * 1024 * 1024;     // skip absurdly large files
 const MAX_BLOB_URLS = 24;
 
 const TWEET_MAP_KEY = "pb.vcache.tweetMap.v1";
+const SYNC_KEYS_STORAGE = "pb.vcache.keys.v1";
 
 type MetaEntry = {
   key: string;
@@ -83,6 +84,34 @@ export function isCachedVideoUrl(url: string | null | undefined): boolean {
 const nativeUrlByRaw = new Map<string, string>();
 const metaByUrl = new Map<string, MetaEntry>();
 const metaByKey = new Map<string, MetaEntry>();
+/** Synchronous mirror of url→key persisted in localStorage so t=0 cold boot
+ *  (online or offline) renders /__pb_vcache/<key>.mp4 on the very first frame
+ *  without waiting ~10ms for IndexedDB to open. Reconciled against IDB in initIndex(). */
+const syncKeyByUrl = new Map<string, string>();
+try {
+  const rawKeys = typeof localStorage !== "undefined" ? localStorage.getItem(SYNC_KEYS_STORAGE) : null;
+  if (rawKeys) {
+    const parsed = JSON.parse(rawKeys) as Record<string, string>;
+    if (parsed && typeof parsed === "object") {
+      for (const [u, k] of Object.entries(parsed)) {
+        if (typeof u === "string" && typeof k === "string") syncKeyByUrl.set(u, k);
+      }
+    }
+  }
+} catch { /* ignore */ }
+
+let syncKeysTimer = 0;
+function persistSyncKeys() {
+  if (typeof window === "undefined" || syncKeysTimer) return;
+  syncKeysTimer = window.setTimeout(() => {
+    syncKeysTimer = 0;
+    try {
+      const obj: Record<string, string> = {};
+      for (const [u, k] of syncKeyByUrl) obj[u] = k;
+      localStorage.setItem(SYNC_KEYS_STORAGE, JSON.stringify(obj));
+    } catch { /* storage full */ }
+  }, 300);
+}
 const blobUrlByUrl = new Map<string, string>();
 const blobUrlOrder: string[] = [];
 const blobHydrating = new Map<string, Promise<string | null>>();
@@ -249,13 +278,16 @@ async function initIndex() {
       req.onsuccess = () => {
         const rows = (req.result ?? []) as MetaEntry[];
         let sum = 0;
+        syncKeyByUrl.clear();
         for (const r of rows) {
           if (!r || !r.key || !r.url) continue;
           metaByUrl.set(r.url, r);
           metaByKey.set(r.key, r);
+          syncKeyByUrl.set(r.url, r.key);
           sum += r.size || 0;
         }
         totalBytes = sum;
+        persistSyncKeys();
         resolve();
       };
       req.onerror = () => resolve();
@@ -375,6 +407,8 @@ async function evictIfNeeded(incomingBytes: number) {
         bStore.delete(e.key);
         metaByUrl.delete(e.url);
         metaByKey.delete(e.key);
+        syncKeyByUrl.delete(e.url);
+        persistSyncKeys();
         totalBytes = Math.max(0, totalBytes - e.size);
         const obj = blobUrlByUrl.get(e.url);
         if (obj) {
@@ -424,6 +458,8 @@ async function putClipInDb(rawUrl: string, blob: Blob, pinned: boolean): Promise
   totalBytes += entry.size;
   metaByUrl.set(rawUrl, entry);
   metaByKey.set(key, entry);
+  syncKeyByUrl.set(rawUrl, key);
+  persistSyncKeys();
 
   if (hasSwController()) {
     const localUrl = swUrlForKey(key);
@@ -441,7 +477,7 @@ export function hasCachedVideo(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   if (isCachedVideoUrl(rawUrl)) return true;
   if (nativeUrlByRaw.has(rawUrl)) return true;
-  return metaByUrl.has(rawUrl);
+  return metaByUrl.has(rawUrl) || syncKeyByUrl.has(rawUrl);
 }
 
 export function getCachedVideoUrlSync(rawUrl: string | null | undefined): string | null {
@@ -452,20 +488,21 @@ export function getCachedVideoUrlSync(rawUrl: string | null | undefined): string
   const nativeUrl = nativeUrlByRaw.get(rawUrl);
   if (nativeUrl) return nativeUrl;
 
-  // Tier 2: Service Worker + IndexedDB
+  // Tier 2: Service Worker + IndexedDB (sync mirror avoids ~10ms IDB wait on cold boot)
   const meta = metaByUrl.get(rawUrl);
-  if (!meta) return null;
-  touchEntry(meta);
+  const key = meta?.key ?? syncKeyByUrl.get(rawUrl);
+  if (!key) return null;
+  if (meta) touchEntry(meta);
 
   if (hasSwController()) {
-    return swUrlForKey(meta.key);
+    return swUrlForKey(key);
   }
 
   // Tier 3: WKWebView blob: fallback
   if (allowBlobFallback()) {
     const existing = blobUrlByUrl.get(rawUrl);
     if (existing) return existing;
-    void hydrateBlobUrl(rawUrl, meta.key);
+    void hydrateBlobUrl(rawUrl, key);
   }
 
   return null;
@@ -490,6 +527,8 @@ export function invalidateCachedVideo(rawUrl: string | null | undefined): void {
     nativeUrlByRaw.delete(rawUrl);
     if (useNativeCache()) NativeBridge.post({ type: "videoCacheEvict", url: rawUrl });
   }
+  syncKeyByUrl.delete(rawUrl);
+  persistSyncKeys();
   const meta = metaByUrl.get(rawUrl);
   if (!meta) return;
   metaByUrl.delete(rawUrl);
@@ -703,6 +742,49 @@ export function scheduleFeedPrefetch(
     }
   }
 
+  pumpQueue();
+}
+
+/** Add a single newly-resolved clip to the prefetch queue without evicting other queued window items. */
+export function enqueuePrefetchItem(item: PrefetchItem, opts?: PrefetchOptions): void {
+  if (!item.url || !/^https?:\/\//.test(item.url) || isCachedVideoUrl(item.url)) return;
+  if (item.priority <= 15) activeWindowUrls.add(item.url);
+
+  if (useNativeCache()) {
+    NativeBridge.post({
+      type: "videoCachePrefetch",
+      items: [{
+        url: item.url,
+        key: cacheKeyForUrl(item.url),
+        priority: item.priority,
+        pinned: !!item.pinned,
+      }],
+    });
+    return;
+  }
+
+  if (metaByUrl.has(item.url)) {
+    const meta = metaByUrl.get(item.url)!;
+    if (item.pinned && !meta.pinned) {
+      meta.pinned = true;
+      touchEntry(meta);
+    }
+    if (allowBlobFallback() && !blobUrlByUrl.has(item.url)) {
+      void hydrateBlobUrl(item.url, meta.key);
+    }
+    return;
+  }
+
+  const existing = pendingQueue.get(item.url);
+  if (!existing || item.priority < existing.priority || (item.pinned && !existing.pinned)) {
+    pendingQueue.set(item.url, {
+      url: item.url,
+      priority: item.priority,
+      pinned: !!item.pinned || !!existing?.pinned,
+      proxyFor: opts?.proxyFor,
+      isDirectTwimg: opts?.isDirectTwimg,
+    });
+  }
   pumpQueue();
 }
 

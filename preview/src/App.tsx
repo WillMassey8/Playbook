@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
 import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, readCachedFeedPool, saveErrorMessage, type FeedPlayRow, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
-import { getCachedVideoUrlSync, hasCachedVideo, invalidateCachedVideo, isCachedVideoUrl, rememberTweetVideoUrl, getOfflineTweetVideoUrl, scheduleFeedPrefetch, setActiveClipBuffering, subscribeVideoCache, type PrefetchItem } from "./lib/videoCache";
+import { getCachedVideoUrlSync, hasCachedVideo, invalidateCachedVideo, isCachedVideoUrl, rememberTweetVideoUrl, getOfflineTweetVideoUrl, scheduleFeedPrefetch, enqueuePrefetchItem, setActiveClipBuffering, subscribeVideoCache, type PrefetchItem } from "./lib/videoCache";
 import { searchPlays } from "./lib/searchPlays";
 import { parsePlaySaveLink, type DeepLink } from "./lib/deepLinks";
 import { canonicalLikeUrl, fetchLikeCounts, fetchOwnLikedUrls, setRemoteLike } from "./lib/likesRemote";
@@ -3627,7 +3627,7 @@ function FeedScreen() {
           immediate.push({ url: known, priority: s.priority, pinned: s.pinned });
         } else if (s.play.platform === "twitter") {
           void resolveTwitterStream(s.play.sourceUrl).then((u) => {
-            if (!cancelled && u) scheduleFeedPrefetch([{ url: u, priority: s.priority, pinned: s.pinned }], opts);
+            if (!cancelled && u) enqueuePrefetchItem({ url: u, priority: s.priority, pinned: s.pinned }, opts);
           });
         }
       }
