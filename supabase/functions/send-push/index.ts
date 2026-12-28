@@ -7,7 +7,10 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
  *     Safe to call publicly: it only acts on a real play created in the last
  *     10 minutes that has not been announced yet (plays.push_sent_at).
  *     → owner gets "Saved to your Playbook" (pref: saves)
- *     → other coaches get "New play in the feed" (pref: feed, max 1 per 6h)
+ *     → v2: the "New play in the feed" broadcast is retired (Will, Dec 28).
+ *
+ *  { type: "staff_play" | "join_request" | "join_approved" | "staff_saved_yours", ... }
+ *     DRAFT staff/playbook pushes, A/B wording N1/N2. See runStaffEvent.
  *
  *  { type: "broadcast", title, body }  PlaySave updates (pref: updates).
  *     Requires Authorization: Bearer <service role key>.
@@ -124,21 +127,24 @@ function coachLabelFrom(raw: string): string {
   return n ? `Coach ${n}` : "Coach";
 }
 
+// v2 (Will, Dec 28): reminders are about the coach's Playbook and staff, not the feed.
+// Modeled on Duolingo's reminder wording (ScreensDesign flow 114989: "I'll remind you to practice...")
+// and on person-first sharing copy ("A design is shared with you", Canva screen 277452, flow 71261).
 const REMINDER_COPY: Record<number, Record<ReminderVariant, (coach: string) => { title: string; body: string }>> = {
   1: {
-    R1: () => ({ title: "New plays for you", body: "Coaches added new plays since yesterday. Come see what's in the feed." }),
-    R2: (c) => ({ title: `${c}, your feed has new plays`, body: "Tap to watch them and save the ones you like." }),
-    R3: () => ({ title: "Don't miss the new plays", body: "Fresh football plays are waiting in your PlaySave feed." }),
+    R1: (c) => ({ title: c + ", your Playbook is ready", body: "Add a play and your staff can see it in the staff Playbook." }),
+    R2: () => ({ title: "Build your Playbook", body: "Save a play today so it's ready for your staff this week." }),
+    R3: () => ({ title: "Got a play for your staff?", body: "Save it to your Playbook and your staff gets it too." }),
   },
   3: {
-    R1: () => ({ title: "New plays for you", body: "It's been a few days. New plays from other coaches are in your feed." }),
-    R2: (c) => ({ title: `${c}, new plays just dropped`, body: "Come back and save a few for this week's practice." }),
-    R3: () => ({ title: "Your playbook could use a new play", body: "See what coaches are saving and add one to your Playbook." }),
+    R1: (c) => ({ title: c + ", your Playbook is waiting", body: "Come back and add a play for your staff." }),
+    R2: () => ({ title: "Add a play for your staff", body: "Your staff Playbook is ready whenever you are." }),
+    R3: () => ({ title: "Your staff Playbook", body: "Save one play and everyone on your staff can use it." }),
   },
   7: {
-    R1: () => ({ title: "New plays for you", body: "A week of new plays is waiting in your feed." }),
-    R2: (c) => ({ title: `${c}, check out this week's new plays`, body: "Open PlaySave and save the ones that fit your team." }),
-    R3: () => ({ title: "This week's new plays are in", body: "Last reminder: see what's new and save a play." }),
+    R1: (c) => ({ title: c + ", your plays are saved", body: "Open your Playbook and add one more for your staff." }),
+    R2: () => ({ title: "Your Playbook is waiting", body: "Come back and save a play for your staff." }),
+    R3: () => ({ title: "Keep your staff Playbook growing", body: "Save a play this week so your staff has it." }),
   },
 };
 
@@ -162,13 +168,169 @@ async function runReturnReminders(dryRun: boolean) {
     const res = await sendToUsers([p.user_id], {
       title: p.title, body: p.body,
       data: { kind: "reminder", pk: "reminder", pv: p.variant, pd: String(p.day), variant: p.variant, day: p.day,
-        url: `playsave://feed?pk=reminder&pv=${p.variant}&pd=${p.day}` },
+        url: `playsave://playbook?pk=reminder&pv=${p.variant}&pd=${p.day}` },
     });
     await admin.from("push_reminder_log").update({ delivered: res.sent, failed: res.failed }).eq("user_id", p.user_id).eq("day", p.day);
     await admin.from("notification_prefs").upsert({ user_id: p.user_id, last_any_push_at: new Date().toISOString() }, { onConflict: "user_id" });
     out.push({ user_id: p.user_id.slice(0, 8), day: p.day, variant: p.variant, ...res });
   }
   return json({ sent: out.length, results: out });
+}
+
+
+// ─── PLA-66 v2 DRAFT: playbook + staff pushes (A/B wording N1 / N2) ─────────────
+// Will, Dec 28 1:07 PM: notifications should be about coaches and plays (the Playbook and staff),
+// not the feed. Flag key "playsave-staff-push-copy"; N1 / N2 is a stable hash of the recipient's
+// user id, so each coach always gets the same wording style and opens can be compared per variant.
+//   staff_play         staff_plays insert            → the other coaches on that staff
+//   join_request       staff_join_requests insert    → the staff owner
+//   join_approved      request status → approved     → the coach who asked
+//   staff_saved_yours  play_likes insert             → staffmates who have that clip saved
+// Nothing here sends until 20261228180000_push_staff_events_DRAFT.sql is applied, the
+// staff_pushes_enabled switch is turned on, and send-push is deployed — all need Will's OK.
+type StaffKind = "staff_play" | "join_request" | "join_approved" | "staff_saved_yours";
+type StaffVariant = "N1" | "N2";
+const STAFF_FLAG_KEY = "playsave-staff-push-copy";
+const STAFF_PLAY_THROTTLE_MS = 60 * 60 * 1000;
+
+function staffVariant(userId: string): StaffVariant {
+  let h = 0x811c9dc5;
+  const id = STAFF_FLAG_KEY + ":" + userId;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h % 2 === 0 ? "N1" : "N2";
+}
+
+/** "Coach Widdon" from a stored coach name; "A coach" when unknown. Never the full name. */
+function actorLabel(raw: string | null | undefined): string {
+  const c = coachLabelFrom(String(raw ?? ""));
+  return c === "Coach" ? "A coach" : c;
+}
+
+async function coachNameOf(userId: string, staffId?: string): Promise<string> {
+  if (staffId) {
+    const { data } = await admin.from("staff_members").select("coach_name").eq("staff_id", staffId).eq("user_id", userId).maybeSingle();
+    if (data?.coach_name && data.coach_name !== "Coach") return data.coach_name;
+  }
+  try {
+    const { data: u } = await admin.auth.admin.getUserById(userId);
+    const n = String(u?.user?.user_metadata?.coach_name ?? "");
+    if (n) return n;
+  } catch { /* ignore */ }
+  const { data: m } = await admin.from("staff_members").select("coach_name").eq("user_id", userId).limit(1).maybeSingle();
+  return m?.coach_name ?? "";
+}
+
+function staffOn(p: Record<string, unknown>): boolean {
+  if (typeof p.staff === "boolean") return p.staff;
+  return p.feed !== false;
+}
+
+async function staffPushesOn(): Promise<boolean> {
+  const { data } = await admin.from("push_reminder_settings").select("staff_pushes_enabled").maybeSingle();
+  return !!data?.staff_pushes_enabled;
+}
+
+type StaffMsg = { title: string; body: string };
+const clip = (t: string | null | undefined, fallback: string) => (t ?? "").trim().slice(0, 80) || fallback;
+
+async function deliverStaff(kind: StaffKind, recipients: string[], refId: string, actorId: string | null,
+  copy: (v: StaffVariant, recipient: string) => StaffMsg | Promise<StaffMsg>, url: string) {
+  const pref = await prefsFor(recipients);
+  const out: unknown[] = [];
+  for (const uid of recipients) {
+    if (!staffOn(pref(uid) as Record<string, unknown>)) continue;
+    if (kind === "staff_play") {
+      const since = new Date(Date.now() - STAFF_PLAY_THROTTLE_MS).toISOString();
+      const { data: recent } = await admin.from("push_event_log").select("id").eq("user_id", uid).eq("kind", "staff_play").gte("sent_at", since).limit(1);
+      if (recent?.length) continue;
+    }
+    const variant = staffVariant(uid);
+    const msg = await copy(variant, uid);
+    const { data: log } = await admin.from("push_event_log")
+      .insert({ user_id: uid, kind, variant, ref_id: refId, actor_id: actorId, title: msg.title, body: msg.body })
+      .select("id").maybeSingle();
+    const res = await sendToUsers([uid], {
+      title: msg.title, body: msg.body,
+      data: { kind, pk: kind, pv: variant, variant, flag: STAFF_FLAG_KEY, url: url + (url.includes("?") ? "&" : "?") + "pk=" + kind + "&pv=" + variant },
+    });
+    if (log?.id) await admin.from("push_event_log").update({ delivered: res.sent, failed: res.failed }).eq("id", log.id);
+    out.push({ user_id: uid.slice(0, 8), variant, ...res });
+  }
+  return json({ kind, recipients: out.length, results: out });
+}
+
+async function runStaffEvent(payload: Record<string, unknown>) {
+  if (!(await staffPushesOn())) return json({ skipped: "staff_pushes_disabled" });
+  const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+
+  if (payload.type === "staff_play" && typeof payload.staff_play_id === "string") {
+    const { data: sp } = await admin.from("staff_plays")
+      .update({ push_sent_at: new Date().toISOString() })
+      .eq("id", payload.staff_play_id).is("push_sent_at", null).gte("staff_added_at", since)
+      .select("id, staff_id, saved_by, saved_by_name, title").maybeSingle();
+    if (!sp) return json({ skipped: "not_eligible" });
+    const { data: staff } = await admin.from("staffs").select("name").eq("id", sp.staff_id).maybeSingle();
+    const { data: members } = await admin.from("staff_members").select("user_id").eq("staff_id", sp.staff_id).neq("user_id", sp.saved_by);
+    const ids = [...new Set((members ?? []).map((m) => m.user_id))];
+    const actor = actorLabel(sp.saved_by_name && sp.saved_by_name !== "Coach" ? sp.saved_by_name : await coachNameOf(sp.saved_by, sp.staff_id));
+    const staffName = (staff?.name ?? "").trim() || "staff";
+    const play = clip(sp.title, "New play");
+    return await deliverStaff("staff_play", ids, sp.id, sp.saved_by, (v) => v === "N1"
+      ? { title: actor + " added a play", body: play + " is now in the " + staffName + " Playbook." }
+      : { title: "New play in the " + staffName + " Playbook", body: actor + " added " + play + "." },
+      "playsave://playbook");
+  }
+
+  if ((payload.type === "join_request" || payload.type === "join_approved") && typeof payload.request_id === "string") {
+    const approved = payload.type === "join_approved";
+    const col = approved ? "push_resolved_sent_at" : "push_sent_at";
+    let q = admin.from("staff_join_requests").update({ [col]: new Date().toISOString() }).eq("id", payload.request_id).is(col, null);
+    q = approved ? q.eq("status", "approved").gte("resolved_at", since) : q.eq("status", "pending").gte("created_at", since);
+    const { data: rq } = await q.select("id, staff_id, user_id, coach_name").maybeSingle();
+    if (!rq) return json({ skipped: "not_eligible" });
+    const { data: staff } = await admin.from("staffs").select("name, owner_id").eq("id", rq.staff_id).maybeSingle();
+    if (!staff) return json({ skipped: "no_staff" });
+    const staffName = (staff.name ?? "").trim() || "staff";
+    if (!approved) {
+      if (staff.owner_id === rq.user_id) return json({ skipped: "self" });
+      const actor = actorLabel(rq.coach_name && rq.coach_name !== "Coach" ? rq.coach_name : await coachNameOf(rq.user_id));
+      return await deliverStaff("join_request", [staff.owner_id], rq.id, rq.user_id, (v) => v === "N1"
+        ? { title: actor + " wants to join your staff", body: "Open PlaySave to approve or decline." }
+        : { title: "New join request", body: actor + " asked to join the " + staffName + " staff." },
+        "playsave://playbook");
+    }
+    return await deliverStaff("join_approved", [rq.user_id], rq.id, staff.owner_id, (v) => v === "N1"
+      ? { title: "You're on the " + staffName + " staff", body: "Your request was approved. The staff Playbook is ready for you." }
+      : { title: "Request approved", body: "You joined the " + staffName + " staff. See the plays your staff saved." },
+      "playsave://playbook");
+  }
+
+  if (payload.type === "staff_saved_yours" && typeof payload.user_id === "string" && typeof payload.source_url === "string") {
+    const { data: like } = await admin.from("play_likes")
+      .update({ push_sent_at: new Date().toISOString() })
+      .eq("user_id", payload.user_id).eq("source_url", payload.source_url).is("push_sent_at", null).gte("created_at", since)
+      .select("user_id, source_url").maybeSingle();
+    if (!like) return json({ skipped: "not_eligible" });
+    const { data: owners } = await admin.from("plays").select("user_id, title").eq("source_url", like.source_url).neq("user_id", like.user_id);
+    if (!owners?.length) return json({ skipped: "no_other_owner" });
+    const { data: mine } = await admin.from("staff_members").select("staff_id").eq("user_id", like.user_id);
+    const staffIds = (mine ?? []).map((m) => m.staff_id);
+    if (!staffIds.length) return json({ skipped: "liker_has_no_staff" });
+    const { data: mates } = await admin.from("staff_members").select("user_id, staff_id").in("staff_id", staffIds).neq("user_id", like.user_id);
+    const mateIds = new Set((mates ?? []).map((m) => m.user_id));
+    const targets = owners.filter((o) => mateIds.has(o.user_id));
+    if (!targets.length) return json({ skipped: "no_staffmate_owner" });
+    const sharedStaff = (mates ?? []).find((m) => m.user_id === targets[0].user_id)?.staff_id;
+    const actor = actorLabel(await coachNameOf(like.user_id, sharedStaff));
+    const titleByOwner = new Map(targets.map((o) => [o.user_id, o.title as string | null]));
+    return await deliverStaff("staff_saved_yours", [...titleByOwner.keys()], like.source_url, like.user_id, (v, uid) => {
+      const play = clip(titleByOwner.get(uid), "your play");
+      return v === "N1"
+        ? { title: actor + " saved your play", body: play + " is now in " + (actor === "A coach" ? "a staff coach's" : actor + "'s") + " Playbook too." }
+        : { title: "A coach on your staff saved your play", body: actor + " saved " + play + "." };
+    }, "playsave://playbook");
+  }
+  return json({ error: "bad staff event" }, 400);
 }
 
 Deno.serve(async (req) => {
@@ -204,6 +366,12 @@ Deno.serve(async (req) => {
     return await runReturnReminders(payload.dry_run === true);
   }
 
+  if (["staff_play", "join_request", "join_approved", "staff_saved_yours"].includes(payload.type)) {
+    // Called by the DRAFT staff triggers. Safe to call publicly: each event is claimed once
+    // (push_sent_at) and must be less than 10 minutes old, same pattern as play_saved.
+    return await runStaffEvent(payload);
+  }
+
   if (payload.type === "play_saved" && typeof payload.play_id === "string") {
     // Claim the play atomically so it's announced at most once.
     const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
@@ -237,23 +405,9 @@ Deno.serve(async (req) => {
       });
     }
 
-    const { data: rows } = await admin.from("device_tokens").select("user_id").neq("user_id", play.user_id);
-    const others = [...new Set((rows ?? []).map((r) => r.user_id))];
-    const pref = await prefsFor(others);
-    const now = Date.now();
-    const due = others.filter((id) => {
-      const p = pref(id);
-      return p.feed && (!p.last_feed_push_at || now - new Date(p.last_feed_push_at).getTime() > FEED_THROTTLE_MS);
-    });
-    if (due.length) {
-      await admin.from("notification_prefs").upsert(
-        due.map((id) => ({ user_id: id, last_feed_push_at: new Date(now).toISOString() })),
-        { onConflict: "user_id", ignoreDuplicates: false },
-      );
-      results.feed = await sendToUsers(due, {
-        title: "New play in the feed", body: title, data: { play_id: play.id, kind: "feed", pk: "feed", url: `playsave://feed?pk=feed` },
-      });
-    }
+    // v2 (Will, Dec 28): the "New play in the feed" broadcast to every other coach is retired.
+    // Staff and playbook events replace it (see runStaffEvent).
+    results.feed = { retired: true };
     return json(results);
   }
   return json({ error: "unknown type" }, 400);

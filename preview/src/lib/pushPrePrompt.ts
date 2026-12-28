@@ -26,11 +26,18 @@ export const PUSH_VARIANTS: PushVariant[] = ["A", "B", "C"];
 export type PushTiming = "first_save" | "second_session" | "second_save";
 export const VARIANT_TIMING: Record<PushVariant, PushTiming> = { A: "first_save", B: "second_session", C: "second_save" };
 
-/** Copy per variant. Layout is Duolingo's notification warm-up (ScreensDesign flow 114989). */
-export const VARIANT_COPY: Record<PushVariant, { bubble: string; cta: string; later: string }> = {
-  A: { bubble: "Want to know when new plays drop? I'll let you know.", cta: "YES, TELL ME", later: "Not now" },
-  B: { bubble: "Welcome back! Want a heads-up when coaches add new plays?", cta: "TURN ON ALERTS", later: "Not now" },
-  C: { bubble: "Nice saves! Want to hear when new plays hit the feed?", cta: "KEEP ME POSTED", later: "Not now" },
+/** Copy per variant (v2, Will Dec 28 1:07 PM: about coaches and plays, not the feed; no "Not now").
+ *  Layout stays Duolingo's notification warm-up (ScreensDesign flow 114989, screens 374500/374501).
+ *  One button only, labeled CONTINUE: Apple's HIG (Privacy > Requesting permission) says a custom
+ *  screen before a permission alert should have a single button titled "Continue" or "Next", and no
+ *  way to leave without seeing the system alert. Coaches who don't want alerts tap "Don't Allow"
+ *  on Apple's own prompt. Evidence of the one-Continue pattern: CountIt screen 362123 (flow 112568),
+ *  nomadtable screen 294371 (flow 69846), OnPhone screen 278594 (flow 71134).
+ *  Wording modeled on "Get notified when ..." from CountIt 362123, nomadtable 294371 and Paired 250360. */
+export const VARIANT_COPY: Record<PushVariant, { bubble: string; cta: string }> = {
+  A: { bubble: "Want to know when a coach sends you a play? Turn on notifications and we'll tell you.", cta: "CONTINUE" },
+  B: { bubble: "Welcome back! Get notified when a coach on your staff adds a play to your Playbook.", cta: "CONTINUE" },
+  C: { bubble: "Nice saves! Get notified when your staff adds a play or a coach sends you one.", cta: "CONTINUE" },
 };
 
 export const PUSH_STATE_KEY = "pb.pushPre.v1";
@@ -43,6 +50,7 @@ export type PushPreState = {
   sessions?: number;
   lastSeenAt?: number;
   saves?: number;
+  /** "yes" = tapped Continue (went on to Apple's prompt). "no" only exists on devices that tapped the old "Not now". */
   outcome?: "yes" | "no";
   outcomeAt?: number;
   shownAt?: number;

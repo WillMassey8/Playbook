@@ -1,4 +1,4 @@
-// PLA-66: push pre-permission screen timing + A/B variants — headless iPhone WebKit QA.
+// PLA-66 v2: push pre-permission screen (playbook/staff copy, one CONTINUE button, no "Not now") timing + A/B variants — headless iPhone WebKit QA.
 //   PB_WEB_URL=http://127.0.0.1:5266/ SHOTS_DIR=/workspace/pla66/shots node qa/pla66-push.mjs
 import { chromium, devices } from "playwright";
 import fs from "node:fs";
@@ -73,6 +73,7 @@ async function session({ variant = "A", signedIn = true, pushStatus = "notDeterm
 }
 const setStatus = (page, status) => page.evaluate((s) => window.dispatchEvent(new CustomEvent("pb-push-status", { detail: { status: s } })), status);
 const pre = (page) => page.getByTestId("push-preprompt");
+const oneButton = async (page) => (await pre(page).locator("button").count()) === 1 && (await page.getByTestId("push-pre-no").count()) === 0 && !/not now/i.test(await pre(page).innerText());
 async function saveFromFeed(page) {
   const save = page.locator('[data-testid="feed-save"]').filter({ visible: true }).first();
   await save.waitFor({ timeout: 15000 }).catch(async (e) => { await page.screenshot({ path: SHOTS + "/dbg-nosave.png" }); console.log("DBG", (await page.locator("body").innerText()).slice(0, 300).replace(/\n/g, " | ")); throw e; });
@@ -95,14 +96,14 @@ await test("A: nothing before the first save; shows after the 1st save; Duolingo
   await s.page.waitForTimeout(500);
   await shot(s.page, "01-preprompt-A-after-first-save");
   const txt = await pre(s.page).innerText();
-  expect(/Want to know when new plays drop\?/.test(txt), "A copy: " + txt);
-  expect(/YES, TELL ME/.test(txt) && /Not now/.test(txt), "buttons");
+  expect(/Want to know when a coach sends you a play\?/.test(txt), "A copy: " + txt);
+  expect(/CONTINUE/.test(txt), "buttons");
+  expect(await oneButton(s.page), "must have exactly one button and no Not now");
+  expect(!/feed|drop/i.test(txt), "A mentions feed: " + txt);
   expect(/Coach Casey/.test(txt), "coach label should be Coach Casey: " + txt);
   expect(!/steal/i.test(txt), "steal");
   const yes = await s.page.getByTestId("push-pre-yes").boundingBox();
   expect(yes && yes.height >= 50 && yes.width >= 300 && yes.y > VH * 0.7, "CTA not big/bottom: " + JSON.stringify(yes));
-  const fs = await s.page.getByTestId("push-pre-no").evaluate(el => parseFloat(getComputedStyle(el).fontSize));
-  expect(fs >= 16, "Not now font < 16: " + fs);
   const posts = await s.posts();
   expect(!posts.some(p => p.type === "requestPush"), "iOS prompt requested before Yes");
   const ev = (await s.events()).find(e => e.event === "push_preprompt_shown");
@@ -111,7 +112,7 @@ await test("A: nothing before the first save; shows after the 1st save; Duolingo
   await s.ctx.close();
 });
 
-await test("A: Yes → asks iOS, tracks yes + granted + token_saved; never shows again", async () => {
+await test("A: Continue → asks iOS, tracks yes + granted + token_saved; never shows again", async () => {
   const s = await session({ variant: "A" });
   await s.page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
   await saveFromFeed(s.page);
@@ -135,19 +136,35 @@ await test("A: Yes → asks iOS, tracks yes + granted + token_saved; never shows
   await s.ctx.close();
 });
 
-await test("A: Not now → tracks no, never asks iOS, never shows again", async () => {
+await test("A: no way to dismiss without Apple's prompt; Continue then Don't Allow → os_permission_denied, never shows again", async () => {
   const s = await session({ variant: "A" });
   await s.page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
   await saveFromFeed(s.page);
   await pre(s.page).waitFor({ timeout: 8000 });
-  await s.page.getByTestId("push-pre-no").click();
-  await s.page.waitForTimeout(500);
-  expect((await evNames(s)).includes("push_preprompt_no"), "no event missing");
-  expect(!(await s.posts()).some(p => p.type === "requestPush"), "iOS prompt asked after Not now");
+  expect(await oneButton(s.page), "extra button on pre-prompt");
+  // Tapping the background / pressing Escape must not close it (Apple HIG: no way out except the system alert).
+  await s.page.mouse.click(196, 520); await s.page.keyboard.press("Escape"); await s.page.waitForTimeout(600);
+  expect(await pre(s.page).count() === 1, "pre-prompt closed without Continue");
+  expect(!(await s.posts()).some(p => p.type === "requestPush"), "iOS prompt asked before Continue");
+  await s.page.getByTestId("push-pre-yes").click();
+  await s.page.waitForTimeout(400);
+  expect((await s.posts()).some(p => p.type === "requestPush"), "requestPush not sent after Continue");
+  await setStatus(s.page, "denied");
+  await s.page.waitForTimeout(600);
+  const names = await evNames(s);
+  expect(names.includes("push_preprompt_yes") && names.includes("os_permission_denied"), "events: " + names.join(","));
+  expect(!names.includes("push_preprompt_no"), "obsolete push_preprompt_no fired");
   await s.page.reload(); await s.page.waitForTimeout(2500); await setStatus(s.page, "notDetermined");
   await saveFromFeed(s.page).catch(() => {});
   await s.page.waitForTimeout(2500);
-  expect(await pre(s.page).count() === 0, "re-shown after Not now");
+  expect(await pre(s.page).count() === 0, "re-shown after answering");
+  await s.ctx.close();
+});
+
+await test("Coach who tapped the old 'Not now' (outcome no) is not asked again", async () => {
+  const s = await session({ variant: "B", state: { sessions: 1, lastSeenAt: now - 31 * 60e3, saves: 2, outcome: "no", outcomeAt: now - 3600e3 } });
+  await s.page.waitForTimeout(4000);
+  expect(await pre(s.page).count() === 0, "re-shown to an old Not now coach");
   await s.ctx.close();
 });
 
@@ -166,7 +183,9 @@ await test("B: not on 1st session even after a save; shows on 2nd session", asyn
   await s.page.waitForTimeout(400);
   await shot(s.page, "03-preprompt-B-second-session");
   const txt = await pre(s.page).innerText();
-  expect(/Welcome back!/.test(txt) && /TURN ON ALERTS/.test(txt), "B copy: " + txt);
+  expect(/Welcome back!/.test(txt) && /coach on your staff adds a play/.test(txt) && /CONTINUE/.test(txt), "B copy: " + txt);
+  expect(await oneButton(s.page), "B must have one button");
+  expect(!/feed|drop/i.test(txt), "B mentions feed: " + txt);
   const st = await s.page.evaluate(() => JSON.parse(localStorage.getItem("pb.pushPre.v1")));
   expect(st.sessions === 2, "sessions " + st.sessions);
   const ev = (await s.events()).find(e => e.event === "push_preprompt_shown");
@@ -185,7 +204,9 @@ await test("C: not after 1st save; shows after 2nd save", async () => {
   await s.page.waitForTimeout(400);
   await shot(s.page, "04-preprompt-C-after-second-save");
   const txt = await pre(s.page).innerText();
-  expect(/Nice saves!/.test(txt) && /KEEP ME POSTED/.test(txt), "C copy: " + txt);
+  expect(/Nice saves!/.test(txt) && /staff adds a play/.test(txt) && /CONTINUE/.test(txt), "C copy: " + txt);
+  expect(await oneButton(s.page), "C must have one button");
+  expect(!/feed|drop/i.test(txt), "C mentions feed: " + txt);
   await s.ctx.close();
 });
 

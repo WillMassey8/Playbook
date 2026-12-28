@@ -5,8 +5,9 @@
  * Duolingo layout: app character top-left with a speech bubble beside it, lots of open space,
  * one big full-width rounded button pinned to the bottom ("REMIND ME TO PRACTICE").
  * PlaySave swaps Duo for the PlaySave icon and uses the chalk / forest palette.
- * A quiet "Not now" sits under the button so a coach who isn't ready doesn't burn the
- * one-time iOS prompt (the iOS alert only appears after "Yes").
+ * v2 (Will, Dec 28): the copy is about coaches sending or adding plays, and "Not now" is gone.
+ * One button, "CONTINUE", which opens Apple's prompt; a coach who doesn't want alerts taps
+ * "Don't Allow" there. This matches Apple's HIG for screens shown before a permission alert.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -86,11 +87,11 @@ export default function PushPrePrompt({ authed }: { authed: boolean }) {
     }
   }, [open, variant]);
 
-  const answer = useCallback((yes: boolean) => {
+  const answer = useCallback(() => {
     if (!variant) return;
-    const s = readPushState(); s.outcome = yes ? "yes" : "no"; s.outcomeAt = Date.now(); writePushState(s);
-    trackPush(yes ? "push_preprompt_yes" : "push_preprompt_no", variant, { timing: VARIANT_TIMING[variant] });
-    if (yes) { markAwaitingOs(); requestOsPermission(); }
+    const s = readPushState(); s.outcome = "yes"; s.outcomeAt = Date.now(); writePushState(s);
+    trackPush("push_preprompt_yes", variant, { timing: VARIANT_TIMING[variant], cta: "continue" });
+    markAwaitingOs(); requestOsPermission();
     setOpen(false);
   }, [variant]);
 
@@ -114,18 +115,13 @@ export default function PushPrePrompt({ authed }: { authed: boolean }) {
       </div>
       <div style={{ flex: 1 }} />
       <div style={{ padding: "0 16px calc(env(safe-area-inset-bottom, 0px) + 14px)" }}>
-        <button type="button" data-testid="push-pre-yes" data-haptic="medium" onClick={() => answer(true)}
+        <button type="button" data-testid="push-pre-yes" data-haptic="medium" onClick={answer}
           style={{ width: "100%", height: 54, borderRadius: 16, border: "none", cursor: "pointer",
             background: C.field, boxShadow: "0 4px 0 #115226", color: "#FFFFFF", fontFamily: SANS,
             fontSize: 17, fontWeight: 800, letterSpacing: "0.04em" }}>
           {copy.cta}
         </button>
-        <button type="button" data-testid="push-pre-no" data-haptic="light" onClick={() => answer(false)}
-          style={{ display: "block", width: "100%", minHeight: 46, marginTop: 6, border: "none", background: "none", cursor: "pointer",
-            color: "rgba(11,36,20,0.55)", fontFamily: SANS, fontSize: 16, fontWeight: 700 }}>
-          {copy.later}
-        </button>
-        <div style={{ textAlign: "center", fontSize: 13, color: "rgba(11,36,20,0.45)", marginTop: 2 }}>{coachLabel()}, you can change this anytime in Settings.</div>
+        <div style={{ textAlign: "center", fontSize: 13, color: "rgba(11,36,20,0.45)", marginTop: 10 }}>{coachLabel()}, you can change this anytime in Settings.</div>
       </div>
     </div>
   );
