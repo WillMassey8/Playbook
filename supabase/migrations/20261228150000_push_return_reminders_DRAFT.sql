@@ -30,6 +30,8 @@ create table if not exists public.push_reminder_log (
   failed integer not null default 0,
   unique (user_id, day)
 );
+-- v3: which copy the coach received (true = on a staff with at least one other coach).
+alter table public.push_reminder_log add column if not exists has_staff boolean;
 create index if not exists push_reminder_log_user_idx on public.push_reminder_log(user_id, sent_at desc);
 alter table public.push_reminder_log enable row level security; -- service role only
 

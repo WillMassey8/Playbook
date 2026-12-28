@@ -9,13 +9,14 @@
  * One button, "CONTINUE", which opens Apple's prompt; a coach who doesn't want alerts taps
  * "Don't Allow" there. This matches Apple's HIG for screens shown before a permission alert.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
 import { coachLabel } from "./lib/coachName";
+import { hasStaffWithOthers, useStaff } from "./lib/staff";
 import { onPushStatus, type PushStatus } from "./lib/push";
 import {
-  FREE_SAVED_EVENT, PREPROMPT_DELAY_MS, VARIANT_COPY, VARIANT_TIMING,
+  FREE_SAVED_EVENT, PREPROMPT_DELAY_MS, prePromptCopy, VARIANT_TIMING,
   assignVariant, eligibility, installOsResultTracking, installPushOpenTracking, markAwaitingOs,
   noteSave, noteSaveAfterPushOpen, noteSession, reportActive, readPushState, requestOsPermission, touchSeen,
   trackPush, writePushState, type PushVariant,
@@ -30,6 +31,14 @@ export default function PushPrePrompt({ authed }: { authed: boolean }) {
   const [open, setOpen] = useState(false);
   const [tick, setTick] = useState(0);
   const shownTracked = useRef(false);
+  const staff = useStaff();
+  const knownHasStaff = authed && hasStaffWithOthers(staff.currentUserId, staff.staffs, staff.allStaffMemberships ?? []);
+  const knownHasStaffRef = useRef(false);
+  useLayoutEffect(() => { knownHasStaffRef.current = knownHasStaff; }, [knownHasStaff]);
+  const [shownHasStaff, setShownHasStaff] = useState(false);
+  // If the coach loses their staff while the prompt is open, fall back to personal wording.
+  // If it opened before staff data loaded, keep the personal wording so the text doesn't jump.
+  const hasStaff = shownHasStaff && knownHasStaff;
   const authedRef = useRef(authed);
   useEffect(() => { authedRef.current = authed; }, [authed]);
 
@@ -72,7 +81,12 @@ export default function PushPrePrompt({ authed }: { authed: boolean }) {
       // can't be saved without one.
       const { data } = await supabase.auth.getSession();
       const why = eligibility(variant, status, authedRef.current && !!data.session);
-      if (!why) { setOpen(true); return; }
+      if (!why) {
+        // Use what is already loaded; never delay the prompt. Unknown means no staff.
+        setShownHasStaff(authedRef.current && knownHasStaffRef.current);
+        setOpen(true);
+        return;
+      }
       if (why.startsWith("blocked") || why === "typing" || why === "hidden") timer = window.setTimeout(check, 700);
     };
     timer = window.setTimeout(check, 400);
@@ -83,23 +97,23 @@ export default function PushPrePrompt({ authed }: { authed: boolean }) {
     if (open && variant && !shownTracked.current) {
       shownTracked.current = true;
       const s = readPushState(); s.shownAt = Date.now(); writePushState(s);
-      trackPush("push_preprompt_shown", variant, { timing: VARIANT_TIMING[variant], saves: s.saves ?? 0, sessions: s.sessions ?? 0 });
+      trackPush("push_preprompt_shown", variant, { timing: VARIANT_TIMING[variant], saves: s.saves ?? 0, sessions: s.sessions ?? 0, has_staff: hasStaff });
     }
-  }, [open, variant]);
+  }, [open, variant, hasStaff]);
 
   const answer = useCallback(() => {
     if (!variant) return;
     const s = readPushState(); s.outcome = "yes"; s.outcomeAt = Date.now(); writePushState(s);
-    trackPush("push_preprompt_yes", variant, { timing: VARIANT_TIMING[variant], cta: "continue" });
+    trackPush("push_preprompt_yes", variant, { timing: VARIANT_TIMING[variant], cta: "continue", has_staff: hasStaff });
     markAwaitingOs(); requestOsPermission();
     setOpen(false);
-  }, [variant]);
+  }, [variant, hasStaff]);
 
   if (!open || !variant) return null;
-  const copy = VARIANT_COPY[variant];
+  const copy = prePromptCopy(variant, hasStaff);
   const host = document.getElementById("pb-sheet-host") ?? document.body;
   const node = (
-    <div data-testid="push-preprompt" data-variant={variant} role="dialog" aria-modal="true" aria-labelledby="push-pre-bubble"
+    <div data-testid="push-preprompt" data-variant={variant} data-has-staff={String(hasStaff)} role="dialog" aria-modal="true" aria-labelledby="push-pre-bubble"
       style={{ position: "absolute", inset: 0, zIndex: 6, background: C.chalk, color: C.ink, fontFamily: SANS,
         display: "flex", flexDirection: "column", pointerEvents: "auto" }}>
       <div style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "calc(env(safe-area-inset-top, 0px) + 72px) 20px 0" }}>

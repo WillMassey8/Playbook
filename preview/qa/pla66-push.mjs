@@ -28,13 +28,63 @@ const SEED = [
   addedAt: new Date(now - i * 3600e3).toISOString(), gradient: ["#1a2440", "#0d0d0f"],
 }));
 
-async function session({ variant = "A", signedIn = true, pushStatus = "notDetermined", state = null, tourDone = true, tourPending = false, native = true, query = "" } = {}) {
+const ME = "00000000-0000-0000-0000-0000000000aa";
+const MATE = "00000000-0000-0000-0000-0000000000bb";
+const STAFF1 = "00000000-0000-0000-0000-000000000011";
+const STAFF2 = "00000000-0000-0000-0000-000000000022";
+const EXPECTED = {
+  staff: {
+    A: "Want to know when a coach on your staff adds a play to the staff Playbook? Turn on notifications and we'll tell you.",
+    B: "Welcome back! Get notified when a coach on your staff adds a play to the staff Playbook.",
+    C: "Nice saves! Get notified when your staff adds plays to the staff Playbook.",
+  },
+  none: {
+    A: "Want to keep building your Playbook? Turn on notifications for reminders to save plays.",
+    B: "Welcome back! Turn on notifications and we'll remind you to save plays to your Playbook.",
+    C: "Nice saves! Turn on notifications to get reminders to add more plays to your Playbook.",
+  },
+};
+
+function staffFixture(kind) {
+  const staff = (id, name) => ({ id, name, owner_id: ME, invite_token: "qa-invite-token", created_at: new Date(now).toISOString() });
+  const member = (staff_id, user_id, coach_name = "Coach Casey") => ({ staff_id, user_id, role: user_id === ME ? "owner" : "coach", coach_name, joined_at: new Date(now).toISOString() });
+  if (kind === "none") return { staffs: [], members: [], requests: [] };
+  if (kind === "pending") return { staffs: [], members: [], requests: [{ id: "req1", staff_id: STAFF1, user_id: ME, status: "pending", created_at: new Date(now - 60000).toISOString() }] };
+  if (kind === "solo") return { staffs: [staff(STAFF1, "Mosley")], members: [member(STAFF1, ME), member(STAFF1, ME)], requests: [] };
+  if (kind === "secondary") return { staffs: [staff(STAFF1, "Solo"), staff(STAFF2, "Mosley")], members: [member(STAFF1, ME), member(STAFF2, ME), member(STAFF2, MATE, "Coach Widdon")], requests: [] };
+  return { staffs: [staff(STAFF1, "Mosley")], members: [member(STAFF1, ME), member(STAFF1, MATE, "Coach Widdon")], requests: [] };
+}
+
+async function session({ variant = "A", signedIn = true, pushStatus = "notDetermined", state = null, tourDone = true, tourPending = false, native = true, query = "", staff = "none" } = {}) {
   const ctx = await browser.newContext({ userAgent: devices["iPhone 15 Pro"].userAgent, viewport: { width: VW, height: VH }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   const rpc = [];
   await ctx.route("**/functions/v1/**", r => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, play: {} }) }));
-  await ctx.route("**/rest/v1/**", r => {
+  const fixture = staffFixture(staff);
+  const staffReads = [];
+  let releaseStaff;
+  const staffGate = new Promise(resolve => { releaseStaff = resolve; });
+  await ctx.route("**/rest/v1/**", async r => {
     const req = r.request();
     if (req.url().includes("register_device_token")) rpc.push(JSON.parse(req.postData() || "{}"));
+    const u = new URL(req.url());
+    const table = u.pathname.split("/").pop();
+    if (req.method() === "GET" && ["staffs", "staff_members", "staff_join_requests"].includes(table)) {
+      staffReads.push(table);
+      if (table === "staff_members") {
+        if (staff === "delayed") await staffGate;
+        if (staff === "error") return r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "QA staff lookup failed" }) });
+      }
+      let rows = table === "staffs" ? fixture.staffs : table === "staff_members" ? fixture.members :
+        (u.searchParams.has("user_id") ? fixture.requests : []);
+      const filter = u.searchParams.get("staff_id");
+      if (filter?.startsWith("eq.")) rows = rows.filter(x => x.staff_id === filter.slice(3));
+      else if (filter?.startsWith("in.(")) {
+        const ids = filter.slice(4, -1).split(",");
+        rows = rows.filter(x => ids.includes(x.staff_id));
+      }
+      const single = (req.headers()["accept"] || "").includes("vnd.pgrst.object");
+      return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(single ? (rows[0] ?? null) : rows) }).catch(() => {});
+    }
     return r.fulfill({ status: 200, contentType: "application/json", body: "[]" });
   });
   const user = { id: "00000000-0000-0000-0000-0000000000aa", email: "qa@local.test", aud: "authenticated",
@@ -68,7 +118,7 @@ async function session({ variant = "A", signedIn = true, pushStatus = "notDeterm
   await page.goto(`${BASE}?skip=1&pushVariant=${variant}${query}`, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(1500);
   if (native && pushStatus) await setStatus(page, pushStatus);
-  return { ctx, page, errors, rpc, posts: () => page.evaluate(() => JSON.parse(sessionStorage.getItem("qaPosts") || "[]")),
+  return { ctx, page, errors, rpc, staffReads, releaseStaff, posts: () => page.evaluate(() => JSON.parse(sessionStorage.getItem("qaPosts") || "[]")),
     events: () => page.evaluate(() => window.__qaEvents || []) };
 }
 const setStatus = (page, status) => page.evaluate((s) => window.dispatchEvent(new CustomEvent("pb-push-status", { detail: { status: s } })), status);
@@ -96,7 +146,8 @@ await test("A: nothing before the first save; shows after the 1st save; Duolingo
   await s.page.waitForTimeout(500);
   await shot(s.page, "01-preprompt-A-after-first-save");
   const txt = await pre(s.page).innerText();
-  expect(/Want to know when a coach sends you a play\?/.test(txt), "A copy: " + txt);
+  expect(await s.page.getByTestId("push-pre-bubble").innerText() === EXPECTED.none.A, "A copy: " + txt);
+  expect(!/staff/i.test(txt), "A no-staff copy mentions staff: " + txt);
   expect(/CONTINUE/.test(txt), "buttons");
   expect(await oneButton(s.page), "must have exactly one button and no Not now");
   expect(!/feed|drop/i.test(txt), "A mentions feed: " + txt);
@@ -183,7 +234,8 @@ await test("B: not on 1st session even after a save; shows on 2nd session", asyn
   await s.page.waitForTimeout(400);
   await shot(s.page, "03-preprompt-B-second-session");
   const txt = await pre(s.page).innerText();
-  expect(/Welcome back!/.test(txt) && /coach on your staff adds a play/.test(txt) && /CONTINUE/.test(txt), "B copy: " + txt);
+  expect(/Welcome back!/.test(txt) && await s.page.getByTestId("push-pre-bubble").innerText() === EXPECTED.none.B && /CONTINUE/.test(txt), "B copy: " + txt);
+  expect(!/staff/i.test(txt), "B no-staff copy mentions staff: " + txt);
   expect(await oneButton(s.page), "B must have one button");
   expect(!/feed|drop/i.test(txt), "B mentions feed: " + txt);
   const st = await s.page.evaluate(() => JSON.parse(localStorage.getItem("pb.pushPre.v1")));
@@ -204,11 +256,62 @@ await test("C: not after 1st save; shows after 2nd save", async () => {
   await s.page.waitForTimeout(400);
   await shot(s.page, "04-preprompt-C-after-second-save");
   const txt = await pre(s.page).innerText();
-  expect(/Nice saves!/.test(txt) && /staff adds a play/.test(txt) && /CONTINUE/.test(txt), "C copy: " + txt);
+  expect(/Nice saves!/.test(txt) && await s.page.getByTestId("push-pre-bubble").innerText() === EXPECTED.none.C && /CONTINUE/.test(txt), "C copy: " + txt);
+  expect(!/staff/i.test(txt), "C no-staff copy mentions staff: " + txt);
   expect(await oneButton(s.page), "C must have one button");
   expect(!/feed|drop/i.test(txt), "C mentions feed: " + txt);
   await s.ctx.close();
 });
+
+async function checkStaffCase(variant, staff, withStaff) {
+  const state = variant === "A" ? null : variant === "B"
+    ? { sessions: 1, lastSeenAt: now - 31 * 60e3, saves: 1 }
+    : { sessions: 1, lastSeenAt: now, saves: 1 };
+  const s = await session({ variant, staff, state });
+  try {
+    await s.page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
+    if (variant !== "B") await saveFromFeed(s.page);
+    await pre(s.page).waitFor({ timeout: 10000 });
+    await s.page.waitForTimeout(400);
+    const bubble = (await s.page.getByTestId("push-pre-bubble").innerText()).trim();
+    const expected = EXPECTED[withStaff ? "staff" : "none"][variant];
+    expect(bubble === expected, `copy: ${bubble}`);
+    const txt = await pre(s.page).innerText();
+    expect(await oneButton(s.page), "must have exactly one CONTINUE button");
+    expect((await s.page.getByTestId("push-pre-yes").innerText()).trim() === "CONTINUE", "button text");
+    expect(!/feed|drop|steal|sends you/i.test(txt), "bad copy: " + txt);
+    if (withStaff) expect(/staff/.test(bubble) && /Playbook/.test(bubble), "staff copy: " + bubble);
+    else expect(!/staff|team/i.test(txt) && /your Playbook/.test(bubble), "no-staff copy: " + txt);
+    expect(/Coach Casey/.test(txt), "coach name: " + txt);
+    if (staff === "staff" || staff === "none") await shot(s.page, `preprompt-${variant}-${withStaff ? "staff" : "no-staff"}`);
+    if (staff === "delayed") {
+      s.releaseStaff();
+      await s.page.waitForTimeout(800);
+      expect((await s.page.getByTestId("push-pre-bubble").innerText()).trim() === bubble, "copy changed after staff loaded");
+    }
+    await s.page.getByTestId("push-pre-yes").click();
+    await s.page.waitForTimeout(300);
+    const evs = (await s.events()).filter(e => e.event.startsWith("push_preprompt"));
+    expect(evs.map(e => e.event).join(",") === "push_preprompt_shown,push_preprompt_yes", "events: " + JSON.stringify(evs));
+    for (const e of evs) expect(e.props.variant === variant && e.props.has_staff === withStaff, "event props: " + JSON.stringify(e));
+    expect((await s.posts()).some(p => p.type === "requestPush"), "iOS prompt not requested");
+    expect(s.errors.length === 0, "page errors: " + s.errors.join("; "));
+  } finally {
+    s.releaseStaff();
+    await s.ctx.close();
+  }
+}
+
+for (const variant of ["A", "B", "C"]) {
+  await test(`${variant}: coach with staff → staff Playbook copy, has_staff true`, () => checkStaffCase(variant, "staff", true));
+  await test(`${variant}: coach without staff → personal Playbook copy, has_staff false`, () => checkStaffCase(variant, "none", false));
+}
+await test("Solo staff (only the coach) → no-staff copy", () => checkStaffCase("B", "solo", false));
+await test("Pending join request → no-staff copy", () => checkStaffCase("B", "pending", false));
+await test("Another staff has a second coach → staff copy", () => checkStaffCase("B", "secondary", true));
+await test("A: staff not loaded yet → no-staff copy without delaying", () => checkStaffCase("A", "delayed", false));
+await test("B: staff not loaded yet → no-staff copy without delaying", () => checkStaffCase("B", "delayed", false));
+await test("C: staff not loaded yet → no-staff copy without delaying", () => checkStaffCase("C", "delayed", false));
 
 await test("Never over the tour", async () => {
   const s = await session({ variant: "B", tourDone: false, tourPending: true, state: { sessions: 1, lastSeenAt: now - 31 * 60e3, saves: 1 } });

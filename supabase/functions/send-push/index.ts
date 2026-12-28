@@ -148,31 +148,98 @@ const REMINDER_COPY: Record<number, Record<ReminderVariant, (coach: string) => {
   },
 };
 
+// v3: personal reminders for coaches who are not on a staff with anyone else.
+const NO_STAFF_REMINDER_COPY: Record<number, Record<ReminderVariant, (coach: string) => { title: string; body: string }>> = {
+  1: {
+    R1: (c) => ({ title: c + ", your Playbook is ready", body: "Save a play to your Playbook to get it ready for practice." }),
+    R2: () => ({ title: "Build your Playbook", body: "Save a play today so it's ready for your next practice." }),
+    R3: () => ({ title: "Got a play you like?", body: "Save it to your Playbook so you can find it later." }),
+  },
+  3: {
+    R1: (c) => ({ title: c + ", your Playbook is waiting", body: "Come back and save another play to your Playbook." }),
+    R2: () => ({ title: "Save a play for this week", body: "Your Playbook is ready whenever you want to add a play." }),
+    R3: () => ({ title: "Keep your plays together", body: "Save one play today to keep building your Playbook." }),
+  },
+  7: {
+    R1: (c) => ({ title: c + ", your Playbook is here", body: "Open your Playbook and save a play you've been wanting to run." }),
+    R2: () => ({ title: "Your Playbook is waiting", body: "Come back and save a play to your Playbook." }),
+    R3: () => ({ title: "Keep your Playbook growing", body: "Save a play this week so you have it on game day." }),
+  },
+};
+
+type Membership = { staff_id: string; user_id: string };
+
+/** Recipients who belong to at least one staff with another coach. Unknown or failed lookups → no staff. */
+async function recipientsWithStaff(userIds: string[]): Promise<Set<string>> {
+  const result = new Set<string>();
+  try {
+    const PAGE = 500;
+    async function memberships(column: "user_id" | "staff_id", ids: string[]): Promise<Membership[]> {
+      const rows: Membership[] = [];
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100);
+        for (let from = 0; ; from += PAGE) {
+          const { data, error } = await admin.from("staff_members").select("staff_id, user_id")
+            .in(column, chunk).order("staff_id").order("user_id").range(from, from + PAGE - 1);
+          if (error || !data) throw new Error(error?.message ?? "staff lookup failed");
+          rows.push(...(data as Membership[]));
+          if (data.length < PAGE) break;
+        }
+      }
+      return rows;
+    }
+    const mine = await memberships("user_id", [...new Set(userIds)]);
+    const staffIds = [...new Set(mine.map((m) => m.staff_id))];
+    if (!staffIds.length) return result;
+    const all = await memberships("staff_id", staffIds);
+    const byStaff = new Map<string, Set<string>>();
+    for (const m of all) {
+      if (!m.user_id) continue;
+      const set = byStaff.get(m.staff_id) ?? new Set<string>();
+      set.add(m.user_id);
+      byStaff.set(m.staff_id, set);
+    }
+    for (const m of mine) {
+      const set = byStaff.get(m.staff_id);
+      if (set?.has(m.user_id) && set.size > 1) result.add(m.user_id);
+    }
+    return result;
+  } catch (e) {
+    console.error("send-push: staff lookup failed; using personal reminder copy", e instanceof Error ? e.message : String(e));
+    return new Set<string>();
+  }
+}
+
 async function runReturnReminders(dryRun: boolean) {
   const { data: settings } = await admin.from("push_reminder_settings").select("enabled").maybeSingle();
   if (!settings?.enabled && !dryRun) return json({ skipped: "reminders_disabled" });
   const { data: due, error } = await admin.rpc("push_reminder_candidates");
   if (error) return json({ error: error.message }, 500);
-  const plan = (due ?? []).map((r: { user_id: string; day: number; coach_name: string }) => {
+  const candidates = (due ?? []) as { user_id: string; day: number; coach_name: string }[];
+  const withStaff = candidates.length ? await recipientsWithStaff(candidates.map((r) => r.user_id)) : new Set<string>();
+  const plan = candidates.map((r) => {
     const variant = reminderVariant(r.user_id);
     const coach = coachLabelFrom(r.coach_name);
-    const copy = REMINDER_COPY[r.day][variant](coach);
-    return { user_id: r.user_id, day: r.day, variant, ...copy };
+    const has_staff = withStaff.has(r.user_id);
+    const copy = (has_staff ? REMINDER_COPY : NO_STAFF_REMINDER_COPY)[r.day][variant](coach);
+    return { user_id: r.user_id, day: r.day, variant, has_staff, ...copy };
   });
   if (dryRun) return json({ dry_run: true, due: plan.map((p: { user_id: string; day: number; variant: string; title: string; body: string }) => ({ ...p, user_id: p.user_id.slice(0, 8) })) });
   const out: unknown[] = [];
   for (const p of plan) {
     // Claim first (unique user_id+day) so a coach never gets the same day's reminder twice.
-    const { error: claimErr } = await admin.from("push_reminder_log").insert({ user_id: p.user_id, day: p.day, variant: p.variant, title: p.title, body: p.body });
+    const { error: claimErr } = await admin.from("push_reminder_log").insert({ user_id: p.user_id, day: p.day, variant: p.variant, has_staff: p.has_staff, title: p.title, body: p.body });
     if (claimErr) continue;
     const res = await sendToUsers([p.user_id], {
       title: p.title, body: p.body,
       data: { kind: "reminder", pk: "reminder", pv: p.variant, pd: String(p.day), variant: p.variant, day: p.day,
-        url: `playsave://playbook?pk=reminder&pv=${p.variant}&pd=${p.day}` },
+        has_staff: p.has_staff, phs: p.has_staff ? "1" : "0",
+        url: `playsave://playbook?pk=reminder&pv=${p.variant}&pd=${p.day}&phs=${p.has_staff ? "1" : "0"}` },
     });
     await admin.from("push_reminder_log").update({ delivered: res.sent, failed: res.failed }).eq("user_id", p.user_id).eq("day", p.day);
+    console.log(JSON.stringify({ event: "return_reminder_sent", day: p.day, variant: p.variant, has_staff: p.has_staff, delivered: res.sent, failed: res.failed }));
     await admin.from("notification_prefs").upsert({ user_id: p.user_id, last_any_push_at: new Date().toISOString() }, { onConflict: "user_id" });
-    out.push({ user_id: p.user_id.slice(0, 8), day: p.day, variant: p.variant, ...res });
+    out.push({ user_id: p.user_id.slice(0, 8), day: p.day, variant: p.variant, has_staff: p.has_staff, ...res });
   }
   return json({ sent: out.length, results: out });
 }

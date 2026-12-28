@@ -34,11 +34,22 @@ export const VARIANT_TIMING: Record<PushVariant, PushTiming> = { A: "first_save"
  *  on Apple's own prompt. Evidence of the one-Continue pattern: CountIt screen 362123 (flow 112568),
  *  nomadtable screen 294371 (flow 69846), OnPhone screen 278594 (flow 71134).
  *  Wording modeled on "Get notified when ..." from CountIt 362123, nomadtable 294371 and Paired 250360. */
+// v3 (Will, Dec 28): staff wording only for a coach who belongs to a staff with at least one other coach.
 export const VARIANT_COPY: Record<PushVariant, { bubble: string; cta: string }> = {
-  A: { bubble: "Want to know when a coach sends you a play? Turn on notifications and we'll tell you.", cta: "CONTINUE" },
-  B: { bubble: "Welcome back! Get notified when a coach on your staff adds a play to your Playbook.", cta: "CONTINUE" },
-  C: { bubble: "Nice saves! Get notified when your staff adds a play or a coach sends you one.", cta: "CONTINUE" },
+  A: { bubble: "Want to know when a coach on your staff adds a play to the staff Playbook? Turn on notifications and we'll tell you.", cta: "CONTINUE" },
+  B: { bubble: "Welcome back! Get notified when a coach on your staff adds a play to the staff Playbook.", cta: "CONTINUE" },
+  C: { bubble: "Nice saves! Get notified when your staff adds plays to the staff Playbook.", cta: "CONTINUE" },
 };
+
+export const NO_STAFF_COPY: Record<PushVariant, { bubble: string; cta: string }> = {
+  A: { bubble: "Want to keep building your Playbook? Turn on notifications for reminders to save plays.", cta: "CONTINUE" },
+  B: { bubble: "Welcome back! Turn on notifications and we'll remind you to save plays to your Playbook.", cta: "CONTINUE" },
+  C: { bubble: "Nice saves! Turn on notifications to get reminders to add more plays to your Playbook.", cta: "CONTINUE" },
+};
+
+export function prePromptCopy(variant: PushVariant, hasStaff: boolean) {
+  return (hasStaff ? VARIANT_COPY : NO_STAFF_COPY)[variant];
+}
 
 export const PUSH_STATE_KEY = "pb.pushPre.v1";
 export const PUSH_PENDING_TOKEN_KEY = "pb.pushPendingToken.v1";
@@ -99,7 +110,8 @@ export function assignVariant(userId: string | null | undefined): PushVariant {
 }
 
 export function trackPush(event: string, variant: string | undefined, props?: Record<string, unknown>) {
-  track(event, { variant: variant ?? "unknown", flag: PUSH_FLAG_KEY, ...(props ?? {}) });
+  const staff = event.startsWith("push_preprompt") ? { has_staff: props?.has_staff === true } : {};
+  track(event, { variant: variant ?? "unknown", flag: PUSH_FLAG_KEY, ...(props ?? {}), ...staff });
 }
 
 /** Count this app open as a session when the coach was away 30+ minutes (or first ever open). */
@@ -238,7 +250,7 @@ export function installOsResultTracking() {
 
 // ─── Push opens ──────────────────────────────────────────────────────────────
 
-type PushOpen = { kind?: string; variant?: string; day?: string; at: number; savedTracked?: boolean };
+type PushOpen = { kind?: string; variant?: string; day?: string; has_staff?: boolean; at: number; savedTracked?: boolean };
 
 /** Pull push attribution out of a playsave:// or https link: ?pk=<kind>&pv=<variant>&pd=<day>. */
 export function parsePushOpen(href: string | null | undefined): Omit<PushOpen, "at"> | null {
@@ -248,14 +260,17 @@ export function parsePushOpen(href: string | null | undefined): Omit<PushOpen, "
     const p = new URLSearchParams(q);
     const kind = p.get("pk") ?? p.get("push_kind");
     if (!kind && !p.get("pv")) return null;
-    return { kind: kind ?? undefined, variant: p.get("pv") ?? undefined, day: p.get("pd") ?? undefined };
+    const hs = p.get("phs");
+    return { kind: kind ?? undefined, variant: p.get("pv") ?? undefined, day: p.get("pd") ?? undefined,
+      ...(hs === "1" || hs === "0" ? { has_staff: hs === "1" } : {}) };
   } catch { return null; }
 }
 
 export function recordPushOpen(info: Omit<PushOpen, "at">, via: string) {
   const variant = info.variant ?? readPushState().variant;
   writeJSON(PUSH_OPEN_KEY, { ...info, variant, at: Date.now() } satisfies PushOpen);
-  trackPush("push_opened", variant, { kind: info.kind ?? "unknown", day: info.day ?? null, via });
+  trackPush("push_opened", variant, { kind: info.kind ?? "unknown", day: info.day ?? null, via,
+    ...(typeof info.has_staff === "boolean" ? { has_staff: info.has_staff } : {}) });
 }
 
 export function noteSaveAfterPushOpen() {
@@ -264,7 +279,8 @@ export function noteSaveAfterPushOpen() {
   if (Date.now() - o.at > 24 * 60 * 60 * 1000) return;
   o.savedTracked = true;
   writeJSON(PUSH_OPEN_KEY, o);
-  trackPush("save_after_push_open", o.variant, { kind: o.kind ?? "unknown", day: o.day ?? null, minutes_since_open: Math.round((Date.now() - o.at) / 60000) });
+  trackPush("save_after_push_open", o.variant, { kind: o.kind ?? "unknown", day: o.day ?? null, minutes_since_open: Math.round((Date.now() - o.at) / 60000),
+    ...(typeof o.has_staff === "boolean" ? { has_staff: o.has_staff } : {}) });
 }
 
 export function installPushOpenTracking() {
@@ -278,7 +294,9 @@ export function installPushOpenTracking() {
   // Native patch PLA-66 forwards the tapped notification's payload as pb-push-opened.
   window.addEventListener("pb-push-opened", (e) => {
     const d = (e as CustomEvent).detail ?? {};
-    recordPushOpen({ kind: d.kind ?? d.pk, variant: d.variant ?? d.pv, day: d.day != null ? String(d.day) : d.pd }, "native_event");
+    const hs = typeof d.has_staff === "boolean" ? d.has_staff : d.phs === "1" || d.phs === "0" ? d.phs === "1" : undefined;
+    recordPushOpen({ kind: d.kind ?? d.pk, variant: d.variant ?? d.pv, day: d.day != null ? String(d.day) : d.pd,
+      ...(hs !== undefined ? { has_staff: hs } : {}) }, "native_event");
   });
 }
 
