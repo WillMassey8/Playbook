@@ -87,11 +87,13 @@ export function StaffSegmentControl({
   onChange,
   isDark,
   staffCount,
+  pendingRequestCount = 0,
 }: {
   value: "personal" | "staff";
   onChange: (v: "personal" | "staff") => void;
   isDark: boolean;
   staffCount: number;
+  pendingRequestCount?: number;
 }) {
   const staff = value === "staff";
   const trackBg = isDark ? "rgba(255,255,255,0.10)" : "rgba(11,36,20,0.08)";
@@ -175,6 +177,27 @@ export function StaffSegmentControl({
             }}
           >
             <span>{key === "personal" ? "My Playbook" : "Staff"}</span>
+            {key === "staff" && pendingRequestCount > 0 && (
+              <span
+                data-testid="staff-pending-badge"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  minWidth: 18,
+                  height: 18,
+                  padding: "0 5px",
+                  borderRadius: 999,
+                  background: PALETTE.rust,
+                  color: "#FFFFFF",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  lineHeight: 1,
+                }}
+              >
+                {pendingRequestCount}
+              </span>
+            )}
             {key === "staff" && staffCount > 0 && (
               <span
                 data-testid="segment-staff-count"
@@ -1052,6 +1075,135 @@ export function StaffMembersSheet({
  * My Playbook layout, so staff name, switching and Members/Invite live in one thin row.
  */
 
+function StaffJoinRequestsCard({ isDark, onToast }: { isDark: boolean; onToast?: (msg: string) => void }) {
+  const { isOwner, pendingJoinRequests, respondJoinRequest } = useStaff();
+  const [busyId, setBusyId] = useState<string | null>(null);
+  if (!isOwner || pendingJoinRequests.length === 0) return null;
+
+  const bg = isDark ? "rgba(184,68,0,0.16)" : PALETTE.rustTint;
+  const text = isDark ? "#FFFFFF" : PALETTE.ink;
+  const sub = isDark ? "rgba(255,255,255,0.72)" : PALETTE.ash;
+
+  const handle = async (reqId: string, coachName: string, approve: boolean) => {
+    setBusyId(reqId);
+    haptic(approve ? "medium" : "light");
+    const res = await respondJoinRequest(reqId, approve);
+    setBusyId(null);
+    if (!res.ok) {
+      onToast?.(res.error || "Couldn't update request.");
+    } else {
+      const label = formatStaffCoachName(coachName);
+      onToast?.(approve ? `${label} joined the staff` : `Declined ${label}'s request`);
+    }
+  };
+
+  return (
+    <div
+      data-testid="staff-join-requests-card"
+      style={{
+        marginTop: 10,
+        borderRadius: 16,
+        padding: "12px 14px",
+        background: bg,
+        border: `1px solid ${isDark ? "rgba(255,155,92,0.35)" : "rgba(184,68,0,0.22)"}`,
+        fontFamily: PALETTE.sans,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+        <div style={{ fontSize: 13, fontWeight: 700, color: isDark ? "#FFB07C" : PALETTE.rust }}>
+          Join requests ({pendingJoinRequests.length})
+        </div>
+        <div style={{ fontSize: 12, color: sub }}>Head Coach approval</div>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {pendingJoinRequests.map(req => {
+          const label = formatStaffCoachName(req.coach_name);
+          const busy = busyId === req.id;
+          return (
+            <div
+              key={req.id}
+              data-testid="staff-join-request-row"
+              data-request-id={req.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                padding: "9px 10px",
+                borderRadius: 12,
+                background: isDark ? "rgba(11,36,20,0.55)" : PALETTE.white,
+              }}
+            >
+              <div
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 17,
+                  background: isDark ? "rgba(26,115,56,0.28)" : PALETTE.fieldTint,
+                  color: isDark ? "#9BE3B3" : PALETTE.field,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  flexShrink: 0,
+                }}
+              >
+                {coachInitials(label)}
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 14, fontWeight: 700, color: text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {label}
+                </div>
+                <div style={{ fontSize: 12, color: sub }}>Wants to join this staff</div>
+              </div>
+              <button
+                type="button"
+                data-testid="staff-request-decline"
+                disabled={busy}
+                onClick={() => { void handle(req.id, req.coach_name, false); }}
+                style={{
+                  minHeight: 34,
+                  padding: "0 10px",
+                  borderRadius: 10,
+                  border: `1px solid ${isDark ? "rgba(255,255,255,0.16)" : "rgba(11,36,20,0.14)"}`,
+                  background: "transparent",
+                  color: text,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  fontFamily: PALETTE.sans,
+                }}
+              >
+                Decline
+              </button>
+              <button
+                type="button"
+                data-testid="staff-request-approve"
+                disabled={busy}
+                onClick={() => { void handle(req.id, req.coach_name, true); }}
+                style={{
+                  minHeight: 34,
+                  padding: "0 12px",
+                  borderRadius: 10,
+                  border: "none",
+                  background: PALETTE.field,
+                  color: "#FFFFFF",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  fontFamily: PALETTE.sans,
+                }}
+              >
+                {busy ? "…" : "Approve"}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function StaffLibraryBar({
   isDark,
   staffs,
@@ -1059,6 +1211,7 @@ export function StaffLibraryBar({
   membersCount,
   onPickStaff,
   onMembersClick,
+  onToast,
 }: {
   isDark: boolean;
   staffs: { id: string; name: string }[];
@@ -1066,6 +1219,7 @@ export function StaffLibraryBar({
   membersCount: number;
   onPickStaff: (id: string) => void;
   onMembersClick: () => void;
+  onToast?: (msg: string) => void;
 }) {
   const text = isDark ? "#FFFFFF" : PALETTE.ink;
   const sec = isDark ? "rgba(255,255,255,0.62)" : PALETTE.ash;
@@ -1127,6 +1281,7 @@ export function StaffLibraryBar({
           </div>
         </div>
         {switcher}
+        <StaffJoinRequestsCard isDark={isDark} onToast={onToast} />
       </div>
     );
   }
@@ -1162,6 +1317,7 @@ export function StaffLibraryBar({
         {membersCount} {membersCount === 1 ? "coach" : "coaches"} · Members
       </button>
     </div>
+    <StaffJoinRequestsCard isDark={isDark} onToast={onToast} />
     </div>
   );
 }
@@ -1185,7 +1341,7 @@ export function StaffPlaybookView({
   onJoinClick: () => void;
   onMembersClick: () => void;
 }) {
-  const { staffs, activeStaff, setActiveStaffId, members, staffPlays, loading, currentUserId, isOwner, removeStaffPlay } = useStaff();
+  const { staffs, activeStaff, setActiveStaffId, members, staffPlays, myPendingRequests, loading, currentUserId, isOwner, removeStaffPlay } = useStaff();
   const [catFilter, setCatFilter] = useState<string>("All");
 
   const text = isDark ? "#FFFFFF" : PALETTE.ink;
@@ -1221,6 +1377,28 @@ export function StaffPlaybookView({
   // Empty state: not in any staff yet
   if (!activeStaff) {
     return (
+      <>
+      {myPendingRequests.length > 0 && (
+        <div
+          data-testid="staff-my-pending-request"
+          style={{
+            marginTop: 8,
+            marginBottom: 12,
+            borderRadius: 18,
+            padding: "16px 18px",
+            background: isDark ? "rgba(26,115,56,0.20)" : PALETTE.fieldTint,
+            border: `1px solid ${isDark ? "rgba(155,227,179,0.28)" : "rgba(26,115,56,0.22)"}`,
+            fontFamily: PALETTE.sans,
+          }}
+        >
+          <div style={{ fontSize: 14, fontWeight: 700, color: isDark ? "#9BE3B3" : PALETTE.field }}>
+            Join request sent
+          </div>
+          <div style={{ marginTop: 4, fontSize: 13.5, lineHeight: 1.4, color: text }}>
+            Waiting for the Head Coach{myPendingRequests[0].staff_name ? ` of ${myPendingRequests[0].staff_name}` : ""} to approve your request. Once approved, your staff playbook will appear here automatically.
+          </div>
+        </div>
+      )}
       <div
         data-testid="staff-empty-state"
         style={{
@@ -1314,6 +1492,7 @@ export function StaffPlaybookView({
           Join with Invite Link
         </button>
       </div>
+      </>
     );
   }
 
