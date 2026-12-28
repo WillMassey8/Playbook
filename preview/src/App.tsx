@@ -1,3 +1,13 @@
+import { OnboardingSchoolStep } from "./firstrun/OnboardingSchoolStep";
+import { PostTourSchoolOnboarding } from "./firstrun/PostTourSchoolOnboarding";
+import { getSavedCoachLevel, schoolOnboardingDone, tourPending } from "./firstrun/flags";
+import {
+  clearPendingSchoolStaff,
+  levelToSchoolFilter,
+  savePendingSchoolStaff,
+  SCHOOL_STAFF_READY_EVENT,
+  type SchoolSearchResult,
+} from "./lib/schools";
 import { useState, useRef, useEffect, useLayoutEffect, useContext, createContext, useMemo, useCallback, memo } from "react";
 import { createPortal } from "react-dom";
 import IPhoneSimulator from "./IPhoneSimulator";
@@ -498,6 +508,20 @@ function ToastProvider({ children }: { children: React.ReactNode }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [action, setAction] = useState<ToastAction | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const onSchoolStaffReady = (e: Event) => {
+      const detail = (e as CustomEvent<{ outcome?: string; staffName?: string }>).detail;
+      if (!detail?.staffName) return;
+      if (detail.outcome === "requested") {
+        showToast(`Request sent to join ${detail.staffName}`, { duration: 4000 });
+      } else if (detail.outcome === "created") {
+        showToast(`${detail.staffName} is ready`, { duration: 4000 });
+      }
+    };
+    window.addEventListener(SCHOOL_STAFF_READY_EVENT, onSchoolStaffReady);
+    return () => window.removeEventListener(SCHOOL_STAFF_READY_EVENT, onSchoolStaffReady);
+  }, []);
 
   function showToast(m: string, opts?: { action?: ToastAction; duration?: number }) {
     setMsg(m);
@@ -5363,7 +5387,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
   const { isDark } = useTheme();
   const { likedIds } = useLikes();
   const { plays, feed } = usePlays();
-  const { staffPlays, activeStaff, staffs: staffsList, members: staffMembers, setActiveStaffId, isOwner: staffIsOwner } = useStaff();
+  const { staffPlays, activeStaff, staffs: staffsList, members: staffMembers, pendingJoinRequests, setActiveStaffId, isOwner: staffIsOwner } = useStaff();
   const staffLibraryPlays = useMemo(() => staffPlays.map(staffPlayToFeedPlay) as UserPlayItem[], [staffPlays]);
   const staffInCat = (catId: string) => { const ids = descendantIds(catId); return staffLibraryPlays.filter(p => ids.has(p.categoryId)); };
   const staffRecentIn = (catId: string, n: number) => staffInCat(catId)
@@ -5440,7 +5464,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
             </>
           )}
         </div>
-        <StaffSegmentControl value={space} onChange={setSpace} isDark={isDark} staffCount={staffPlays.length} />
+        <StaffSegmentControl value={space} onChange={setSpace} isDark={isDark} staffCount={staffPlays.length} pendingRequestCount={staffIsOwner ? pendingJoinRequests.length : 0} />
         <SearchField value={query} onChange={setQuery} />
       </div>
 
@@ -5463,7 +5487,7 @@ function PlaybookScreen({ navigate, initialSpace, onSpaceConsumed }: { navigate:
         ) : space === "staff" && activeStaff ? (
           <div data-testid="staff-playbook-view">
           <StaffLibraryBar isDark={isDark} staffs={staffsList} activeStaff={activeStaff} membersCount={staffMembers.length}
-            onPickStaff={setActiveStaffId} onMembersClick={() => setShowStaffMembers(true)} />
+            onPickStaff={setActiveStaffId} onMembersClick={() => setShowStaffMembers(true)} onToast={msg => toast(msg)} />
           <StreakCard />
 
           <div data-testid="category-grid" style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"18px 12px", marginTop:16 }}>
@@ -8462,10 +8486,10 @@ const QS = {
   ease: "cubic-bezier(0.32, 0.72, 0, 1)",
 };
 const QS_KEY = "playbook.onboarding.v2";
-type QsStep = "welcome" | "name" | "role" | "level" | "side" | "sources" | "habit" | "goals" | "compare"
+type QsStep = "welcome" | "name" | "role" | "level" | "school" | "side" | "sources" | "habit" | "goals" | "compare"
   | "thanks" | "building" | "results" | "label" | "celebrate" | "promo" | "signin" | "paywall";
 // PLA-42: "promo" (Apple offer code) takes the slot right after the first save; "Save your progress" moves one step later.
-const QS_STEPS: QsStep[] = ["welcome", "name", "role", "level", "side", "sources", "habit", "goals", "compare",
+const QS_STEPS: QsStep[] = ["welcome", "name", "role", "level", "school", "side", "sources", "habit", "goals", "compare",
   "thanks", "building", "results", "label", "celebrate", "promo", "signin", "paywall"];
 type QsState = {
   step: QsStep; name: string; role: string | null; level: string | null; side: string | null;
@@ -9590,9 +9614,13 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
   useEffect(() => { if (s.step !== "thanks") return; const t = window.setTimeout(() => haptic("celebrate"), 180); return () => window.clearTimeout(t); }, [s.step]);
   useEffect(() => { if (s.step !== "welcome") writeQs(s); }, [s]);
 
+  const [pickedSchool, setPickedSchool] = useState<SchoolSearchResult | null>(null);
+  const [schoolConfirmOpen, setSchoolConfirmOpen] = useState(false);
+
   const go = (step: QsStep, patch: Partial<QsState> = {}) => setS(prev => ({ ...prev, ...patch, step }));
   const back = () => {
     if (s.step === "name") { clearQs(); go("welcome"); return; }
+    if (s.step === "side" && !levelToSchoolFilter(s.level)) { go("level"); return; }
     const prev = QS_STEPS[Math.max(0, stepIdx - 1)];
     go(prev === "building" ? "thanks" : prev === "celebrate" ? "label" : prev);
   };
@@ -9787,7 +9815,53 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
       );
       break;
     case "role": single("role", QS_ROLES, "What's your role?", "This helps us set up your folders.", "level"); break;
-    case "level": single("level", QS_LEVELS, "What level do you coach?", undefined, "side"); break;
+    case "level":
+      body = (
+        <>
+          <QsTitle title="What level do you coach?" />
+          <QsList>
+            {QS_LEVELS.map((v, k) => (
+              <QsChoice key={v} index={k} label={v} icon={QS_ICONS[v]} selected={s.level === v}
+                onPress={() => {
+                  setS(p => ({ ...p, level: v }));
+                }} />
+            ))}
+          </QsList>
+        </>
+      );
+      footer = cont(!!s.level, () => {
+        if (!s.level) return;
+        answer("level", s.level);
+        if (levelToSchoolFilter(s.level)) {
+          go("school");
+        } else {
+          setPickedSchool(null);
+          clearPendingSchoolStaff();
+          go("side");
+        }
+      });
+      break;
+    case "school":
+      body = (
+        <OnboardingSchoolStep
+          level={levelToSchoolFilter(s.level) ?? "high"}
+          initialSchool={pickedSchool}
+          onConfirmOpenChange={setSchoolConfirmOpen}
+          onConfirm={school => {
+            setPickedSchool(school);
+            savePendingSchoolStaff(school);
+            answer("school", school.id);
+            go("side");
+          }}
+          onSkip={() => {
+            setPickedSchool(null);
+            clearPendingSchoolStaff();
+            answer("school", "skipped");
+            go("side");
+          }}
+        />
+      );
+      break;
     case "side": single("side", QS_SIDES, "Which side of the ball?", undefined, "sources"); break;
     case "sources":
       body = (
@@ -9945,7 +10019,7 @@ function QuickStartOnboarding({ authed, onActivate, onFinish }: {
       height: "100%", display: "flex", flexDirection: "column",
       background: s.step === "celebrate" ? QS.ink : QS.bg, fontFamily: QS.sans, color: QS.ink, position: "relative", overflow: "hidden" }}>
       <style>{QS_CSS}</style>
-      {showBar && <QsTopBar index={stepIdx} total={progressTotal} onBack={canBack ? back : undefined} />}
+      {showBar && !schoolConfirmOpen && <QsTopBar index={stepIdx} total={progressTotal} onBack={canBack ? back : undefined} />}
       {/* Cal AI crossfades between questions (≈0.2 s) rather than sliding. */}
       <div key={s.step} className="qs-anim" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column",
         overflowY: "auto", animation: reduced ? undefined : "qsFade .22s ease-out both" }}>
@@ -10588,6 +10662,57 @@ function armFirstTourForNewCoach(skipAuth: boolean): void {
   } catch { /* private mode: no tour, Feed still works */ }
 }
 
+
+function PostTourSchoolGate({
+  armedAfterTour,
+  canShow,
+  authed,
+  onDone,
+}: {
+  armedAfterTour: boolean;
+  canShow: boolean;
+  authed: boolean;
+  onDone: () => void;
+}) {
+  const { staffs, myPendingRequests, loading, loadedOnce, currentUserCreatedAt } = useStaff();
+  const [dismissed, setDismissed] = useState(false);
+  // Capture whether the coach was already signed in when the app opened (true existing user on next open),
+  // rather than signing in mid-session during a save flow.
+  const openedSignedInRef = useRef<boolean | null>(null);
+  if (openedSignedInRef.current === null) openedSignedInRef.current = authed;
+
+  if (dismissed || !canShow || schoolOnboardingDone()) return null;
+
+  // 1. New user who just finished the original tutorial
+  const showForNew = armedAfterTour;
+  // 2. Existing signed-in user on next open who already finished the tutorial, has no staff, and no saved level (once)
+  const accountAgeMs = currentUserCreatedAt ? Date.now() - Date.parse(currentUserCreatedAt) : 0;
+  const isExistingAccount = accountAgeMs > 30 * 60 * 1000;
+  const showForExisting =
+    !armedAfterTour &&
+    openedSignedInRef.current === true &&
+    isExistingAccount &&
+    authed &&
+    loadedOnce &&
+    !loading &&
+    staffs.length === 0 &&
+    myPendingRequests.length === 0 &&
+    tourDone() &&
+    !tourPending() &&
+    !getSavedCoachLevel();
+
+  if (!showForNew && !showForExisting) return null;
+
+  return (
+    <PostTourSchoolOnboarding
+      onDone={() => {
+        setDismissed(true);
+        onDone();
+      }}
+    />
+  );
+}
+
 export default function App() {
   // ?skip=1 in the URL bypasses the auth screen for quick preview
   const skipAuth = import.meta.env.DEV && new URLSearchParams(window.location.search).get("skip") === "1";
@@ -10707,6 +10832,10 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
+  const [postTourSchoolArmed, setPostTourSchoolArmed] = useState(false);
+  const [showQuickStart, setShowQuickStart] = useState<boolean>(() => {
+    try { return new URLSearchParams(window.location.search).get("onboarding") === "1"; } catch { return false; }
+  });
   // PLA-52: no first-open screens. A new coach lands straight on the Feed (works signed out),
   // gets the original FirstRunTour once, and signs in on the first Save/Share.
   useState(() => { armFirstTourForNewCoach(skipAuth); return true; });
@@ -11694,6 +11823,22 @@ export default function App() {
             ? <AuthLanding link={authLink} onDone={() => setAuthLink(null)} />
             : !authReady
             ? <SessionRestoreScreen />
+            : showQuickStart
+            ? <QuickStartOnboarding
+                authed={authed}
+                onActivate={() => {}}
+                onFinish={(dest) => {
+                  setShowQuickStart(false);
+                  setScreen(dest);
+                  try {
+                    const u = new URL(window.location.href);
+                    if (u.searchParams.has("onboarding")) {
+                      u.searchParams.delete("onboarding");
+                      window.history.replaceState({}, "", u.pathname + u.search + u.hash);
+                    }
+                  } catch { /* ignore */ }
+                }}
+              />
             : <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
                   <ScreenStack screenKey={screenKey} depth={screenDepth}>
                   {screen.id === "feed"
@@ -11745,7 +11890,13 @@ export default function App() {
                   )}
                   <FirstRunTour
                     active={screen.id === "feed" && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
-                    onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }} />
+                    onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }}
+                    onFinished={(outcome) => { if (outcome === "completed" && !schoolOnboardingDone()) setPostTourSchoolArmed(true); }} />
+                  <PostTourSchoolGate
+                    armedAfterTour={postTourSchoolArmed}
+                    canShow={screen.id === "feed" && !showQuickStart && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
+                    authed={authed}
+                    onDone={() => setPostTourSchoolArmed(false)} />
                   <SaveNudge
                     active={screen.id === "feed" && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null} />
                   {deepImportUrl != null && (

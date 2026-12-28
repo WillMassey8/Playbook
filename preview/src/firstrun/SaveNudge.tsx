@@ -28,7 +28,7 @@ const TICK_MS = 200;
 /** Sheets, pickers, paywalls and pop-ups the nudge must never show over. */
 const OVERLAY_SEL = [
   '[data-testid="picker-grid"]', '[data-testid="picker-list"]', '[data-testid="clip-share-sheet"]',
-  '[data-testid="signup-gate"]', '[data-testid="limit-paywall"]', '[data-testid="upgrade-sheet"]',
+  '[data-testid="post-tour-school-onboarding"]', '[data-testid="signup-gate"]', '[data-testid="limit-paywall"]', '[data-testid="upgrade-sheet"]',
   '[data-testid="qs-paywall"]', '[data-testid="qs-free-sheet"]', '[data-testid="review-prompt"]',
   '[data-testid="welcome-aboard"]', '[data-testid="first-run-tour"][data-step]', '[role="dialog"]',
   '[aria-modal="true"]',

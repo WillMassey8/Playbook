@@ -3,6 +3,13 @@ import { supabase } from "./supabase";
 import { canonicalizeSourceUrl } from "./urls";
 import { coachLabel, getCoachName } from "./coachName";
 import { awaitEntitlementSync, announceFreeLimit, FREE_SAVED_EVENT } from "./freeLimit";
+import {
+  clearPendingSchoolStaff,
+  getPendingSchoolStaff,
+  PENDING_SCHOOL_SAVED_EVENT,
+  SCHOOL_STAFF_READY_EVENT,
+  type SchoolSearchResult,
+} from "./schools";
 
 export type Staff = {
   id: string;
@@ -15,7 +22,35 @@ export type Staff = {
   primary_color?: string | null;
   secondary_color?: string | null;
   subtitle?: string | null;
+  school_id?: string | null;
+  school_name?: string | null;
+  school_city?: string | null;
+  school_state?: string | null;
+  school_level?: string | null;
+  school_mascot?: string | null;
 };
+
+export type StaffJoinRequest = {
+  id: string;
+  staff_id: string;
+  user_id: string;
+  coach_name: string;
+  status: "pending" | "approved" | "declined";
+  created_at: string;
+};
+
+export type MyPendingJoinRequest = {
+  id: string;
+  staff_id: string;
+  staff_name?: string;
+  status: "pending" | "approved" | "declined";
+  created_at: string;
+};
+
+export type SchoolStaffOutcome =
+  | { ok: true; outcome: "created" | "already_member"; staff: Staff }
+  | { ok: true; outcome: "requested"; staffId: string; staffName: string; requestId: string }
+  | { ok: false; error: string };
 
 export type StaffMember = {
   staff_id: string;
@@ -140,11 +175,17 @@ type StaffContextValue = {
   setActiveStaffId: (id: string) => void;
   members: StaffMember[];
   staffPlays: StaffPlay[];
+  pendingJoinRequests: StaffJoinRequest[];
+  myPendingRequests: MyPendingJoinRequest[];
   loading: boolean;
+  loadedOnce: boolean;
   currentUserId: string | null;
+  currentUserCreatedAt: string | null;
   isOwner: boolean;
   refresh: () => Promise<void>;
   createNewStaff: (name: string) => Promise<{ ok: boolean; staff?: Staff; error?: string }>;
+  createOrRequestSchoolStaff: (school: SchoolSearchResult) => Promise<SchoolStaffOutcome>;
+  respondJoinRequest: (requestId: string, approve: boolean) => Promise<{ ok: boolean; error?: string }>;
   joinByToken: (token: string) => Promise<{ ok: boolean; staff?: Staff; error?: string }>;
   removeMember: (staffId: string, targetUserId: string) => Promise<{ ok: boolean; error?: string }>;
   resetInviteLink: (staffId: string) => Promise<{ ok: boolean; token?: string; error?: string }>;
@@ -160,11 +201,17 @@ const StaffCtx = createContext<StaffContextValue>({
   setActiveStaffId: () => {},
   members: [],
   staffPlays: [],
+  pendingJoinRequests: [],
+  myPendingRequests: [],
   loading: false,
+  loadedOnce: false,
   currentUserId: null,
+  currentUserCreatedAt: null,
   isOwner: false,
   refresh: async () => {},
   createNewStaff: async () => ({ ok: false, error: "Not ready" }),
+  createOrRequestSchoolStaff: async () => ({ ok: false, error: "Not ready" }),
+  respondJoinRequest: async () => ({ ok: false, error: "Not ready" }),
   joinByToken: async () => ({ ok: false, error: "Not ready" }),
   removeMember: async () => ({ ok: false, error: "Not ready" }),
   resetInviteLink: async () => ({ ok: false, error: "Not ready" }),
@@ -184,8 +231,13 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
   });
   const [members, setMembers] = useState<StaffMember[]>([]);
   const [staffPlays, setStaffPlays] = useState<StaffPlay[]>([]);
+  const [pendingJoinRequests, setPendingJoinRequests] = useState<StaffJoinRequest[]>([]);
+  const [myPendingRequests, setMyPendingRequests] = useState<MyPendingJoinRequest[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const fulfillingPendingRef = React.useRef(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentUserCreatedAt, setCurrentUserCreatedAt] = useState<string | null>(null);
 
   const activeStaff = staffs.find(s => s.id === activeId) ?? staffs[0] ?? null;
   const isOwner = !!(activeStaff && currentUserId && activeStaff.owner_id === currentUserId);
@@ -199,9 +251,10 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     if (!staffId) {
       setMembers([]);
       setStaffPlays([]);
+      setPendingJoinRequests([]);
       return;
     }
-    const [mRes, pRes] = await Promise.all([
+    const [mRes, pRes, rRes] = await Promise.all([
       supabase
         .from("staff_members")
         .select("staff_id, user_id, role, coach_name, joined_at")
@@ -212,6 +265,12 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         .select("id, staff_id, saved_by, saved_by_name, source_url, title, category_id, category_name, source_platform, embed_url, thumbnail_url, created_at")
         .eq("staff_id", staffId)
         .order("created_at", { ascending: false }),
+      supabase
+        .from("staff_join_requests")
+        .select("id, staff_id, user_id, coach_name, status, created_at")
+        .eq("staff_id", staffId)
+        .eq("status", "pending")
+        .order("created_at", { ascending: true }),
     ]);
     if (!mRes.error && mRes.data) {
       // Count each coach once, even if a membership row were ever repeated.
@@ -224,24 +283,51 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       setMembers(unique);
     }
     if (!pRes.error && pRes.data) setStaffPlays(pRes.data as StaffPlay[]);
+    if (!rRes.error && rRes.data) setPendingJoinRequests(rRes.data as StaffJoinRequest[]);
+    else setPendingJoinRequests([]);
   }, []);
 
   const refresh = useCallback(async () => {
     const { data: sessionData } = await supabase.auth.getSession();
     const uid = sessionData.session?.user?.id ?? null;
     setCurrentUserId(uid);
+    setCurrentUserCreatedAt(sessionData.session?.user?.created_at ?? null);
     if (!uid) {
       setStaffs([]);
       setMembers([]);
       setStaffPlays([]);
+      setPendingJoinRequests([]);
+      setMyPendingRequests([]);
       return;
     }
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from("staffs")
-        .select("id, name, owner_id, invite_token, created_at, logo_url, primary_color, secondary_color, subtitle")
-        .order("created_at", { ascending: true });
+      const [{ data, error }, myReqRes] = await Promise.all([
+        supabase
+          .from("staffs")
+          .select("id, name, owner_id, invite_token, created_at, logo_url, primary_color, secondary_color, subtitle, school_id, school_name, school_city, school_state, school_level, school_mascot")
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("staff_join_requests")
+          .select("id, staff_id, status, created_at")
+          .eq("user_id", uid)
+          .eq("status", "pending")
+          .order("created_at", { ascending: false }),
+      ]);
+      if (!myReqRes.error && myReqRes.data) {
+        const fetched = myReqRes.data as MyPendingJoinRequest[];
+        setMyPendingRequests(prev => {
+          if (fetched.length > 0) {
+            return fetched.map(r => {
+              const old = prev.find(p => p.id === r.id || p.staff_id === r.staff_id);
+              return old?.staff_name ? { ...r, staff_name: old.staff_name } : r;
+            });
+          }
+          // Preserve freshly-created optimistic request if refresh raced ahead of insert
+          const recent = prev.filter(p => Date.now() - Date.parse(p.created_at) < 10_000);
+          return recent.length > 0 ? recent : [];
+        });
+      }
       if (error || !data) {
         setStaffs([]);
         setMembers([]);
@@ -258,15 +344,20 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       await loadDetails(chosen);
     } finally {
       setLoading(false);
+      setLoadedOnce(true);
     }
   }, [activeId, loadDetails]);
 
   useEffect(() => {
     if (!authed) {
       setCurrentUserId(null);
+      setCurrentUserCreatedAt(null);
       setStaffs([]);
       setMembers([]);
       setStaffPlays([]);
+      setPendingJoinRequests([]);
+      setMyPendingRequests([]);
+      setLoadedOnce(false);
       return;
     }
     void refresh();
@@ -292,6 +383,95 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     await loadDetails(staff.id);
     return { ok: true, staff };
   }, [loadDetails, setActiveStaffId]);
+
+  const createOrRequestSchoolStaff = useCallback(async (school: SchoolSearchResult): Promise<SchoolStaffOutcome> => {
+    const { data, error } = await supabase.rpc("create_or_request_school_staff", {
+      p_school_id: school.id,
+      p_coach_name: currentCoachDisplayName(),
+      p_mascot: school.mascot ?? null,
+      p_logo_url: school.logo_url ?? null,
+      p_primary_color: school.primary_color ?? null,
+      p_secondary_color: school.secondary_color ?? null,
+    });
+    if (error || !data || typeof data !== "object") {
+      return { ok: false, error: error?.message || "Couldn't set up your staff." };
+    }
+    const res = data as {
+      outcome?: string;
+      staff?: Staff;
+      staff_id?: string;
+      staff_name?: string;
+      request_id?: string;
+    };
+    if ((res.outcome === "created" || res.outcome === "already_member") && res.staff) {
+      const staff = res.staff;
+      setStaffs(prev => [...prev.filter(s => s.id !== staff.id), staff]);
+      setActiveStaffId(staff.id);
+      await loadDetails(staff.id);
+      return { ok: true, outcome: res.outcome, staff };
+    }
+    if (res.outcome === "requested" && res.staff_id) {
+      setMyPendingRequests(prev => [
+        { id: res.request_id || res.staff_id!, staff_id: res.staff_id!, staff_name: res.staff_name, status: "pending", created_at: new Date().toISOString() },
+        ...prev.filter(r => r.staff_id !== res.staff_id),
+      ]);
+      return {
+        ok: true,
+        outcome: "requested",
+        staffId: res.staff_id,
+        staffName: res.staff_name || school.existing_staff_name || "Staff",
+        requestId: res.request_id || "",
+      };
+    }
+    return { ok: false, error: "Unexpected response setting up staff." };
+  }, [loadDetails, setActiveStaffId]);
+
+  const respondJoinRequest = useCallback(async (requestId: string, approve: boolean) => {
+    const { error } = await supabase.rpc("respond_staff_join_request", {
+      p_request_id: requestId,
+      p_approve: approve,
+    });
+    if (error) return { ok: false, error: error.message || "Couldn't update request." };
+    setPendingJoinRequests(prev => prev.filter(r => r.id !== requestId));
+    if (approve && activeStaff?.id) {
+      await loadDetails(activeStaff.id);
+    }
+    return { ok: true };
+  }, [activeStaff?.id, loadDetails]);
+
+  // Deferred (or immediate if already signed in) school staff fulfillment.
+  const fulfillPendingSchool = useCallback(() => {
+    if (!authed || !currentUserId) return;
+    const pending = getPendingSchoolStaff();
+    if (!pending || fulfillingPendingRef.current) return;
+    fulfillingPendingRef.current = true;
+    void (async () => {
+      try {
+        const res = await createOrRequestSchoolStaff(pending);
+        if (res.ok) {
+          clearPendingSchoolStaff();
+          if (typeof window !== "undefined") {
+            const detail = res.outcome === "requested"
+              ? { outcome: "requested", staffName: res.staffName }
+              : { outcome: res.outcome, staffName: res.staff.name };
+            window.dispatchEvent(new CustomEvent(SCHOOL_STAFF_READY_EVENT, { detail }));
+          }
+        }
+      } finally {
+        fulfillingPendingRef.current = false;
+      }
+    })();
+  }, [authed, currentUserId, createOrRequestSchoolStaff]);
+
+  useEffect(() => {
+    fulfillPendingSchool();
+  }, [fulfillPendingSchool]);
+
+  useEffect(() => {
+    const onSaved = () => fulfillPendingSchool();
+    window.addEventListener(PENDING_SCHOOL_SAVED_EVENT, onSaved);
+    return () => window.removeEventListener(PENDING_SCHOOL_SAVED_EVENT, onSaved);
+  }, [fulfillPendingSchool]);
 
   const joinByToken = useCallback(async (token: string) => {
     const clean = extractJoinToken(token);
@@ -393,11 +573,17 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         setActiveStaffId,
         members,
         staffPlays,
+        pendingJoinRequests,
+        myPendingRequests,
         loading,
+        loadedOnce,
         currentUserId,
+        currentUserCreatedAt,
         isOwner,
         refresh,
         createNewStaff,
+        createOrRequestSchoolStaff,
+        respondJoinRequest,
         joinByToken,
         removeMember,
         resetInviteLink,
