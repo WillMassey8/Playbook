@@ -11459,7 +11459,7 @@ export default function App() {
                   <FirstRunTour
                     active={screen.id === "feed" && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
                     onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }}
-                    onFinished={() => { if (!schoolOnboardingDone()) setPostTourSchoolArmed(true); }} />
+                    onFinished={(outcome) => { if (outcome === "completed" && !schoolOnboardingDone()) setPostTourSchoolArmed(true); }} />
                   <PostTourSchoolGate
                     armedAfterTour={postTourSchoolArmed}
                     canShow={screen.id === "feed" && !showQuickStart && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
