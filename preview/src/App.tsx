@@ -3286,11 +3286,7 @@ function pumpWarmQueue() {
 function warmVideoBytes(raw: string | null | undefined) {
   // PLA-63: CORS Range byte warmer disabled. It can race the media element request
   // for the same video.twimg.com URL inside WKWebView.
-  return;
-  if (!raw || !/^https:\/\/video\.twimg\.com\//.test(raw) || warmedUrls.has(raw)) return;
-  warmedUrls.add(raw);
-  warmQueue.push(raw);
-  pumpWarmQueue();
+  void raw;
 }
 function warmClipBytes(p: FeedPlay) {
   if (p.videoStoragePath) return;
