@@ -22,6 +22,8 @@ export const REVIEW_FIRST_USE_KEY = "pb.reviewFirstUse.v1";
 export const COACH_SHARED_EVENT = "pb-coach-shared";
 export const REVIEW_DELAY_MS = 900;
 export const DAY_ONE_MS = 24 * 60 * 60 * 1000;
+/** PLA-38b: the prompt may appear within 7 days of the coach's first open. */
+export const REVIEW_WINDOW_MS = 7 * DAY_ONE_MS;
 export const ANSWERED_COOLDOWN_MS = 90 * DAY_ONE_MS;
 export const DISMISSED_COOLDOWN_MS = 7 * DAY_ONE_MS;
 export const APP_STORE_ID = "6787467307";
@@ -80,6 +82,12 @@ export function isDayOne(session: SessionLike, now = Date.now()): boolean {
   return now - start < DAY_ONE_MS && now >= start - 5 * 60 * 1000;
 }
 
+/** PLA-38b: within 7 days of first open (account creation, else first seen on this device). */
+export function isWithinReviewWindow(session: SessionLike, now = Date.now()): boolean {
+  const start = dayOneStart(session, now);
+  return now - start < REVIEW_WINDOW_MS && now >= start - 5 * 60 * 1000;
+}
+
 /** Cooldown check. Returns null when the prompt may be shown, else why not. */
 export function cooldownBlock(state: ReviewState, now = Date.now()): string | null {
   if (!state.outcomeAt || !state.outcome) {
@@ -107,6 +115,10 @@ export const BLOCKING_SELECTOR = [
   '[data-testid="auth-sheet"]',
   // "Saved to … · Undo" toast stays up to 5 s; wait for it so it never covers the buttons.
   '[data-testid="toast"]',
+  // PLA-38b: post-tour school step, sign-in gate and the save prompt.
+  '[data-testid="post-tour-school-onboarding"]',
+  '[data-testid="signup-gate"]',
+  '[data-testid="save-nudge"]',
   '[role="dialog"][aria-modal="true"]',
   '[role="alertdialog"]',
 ].join(", ");

@@ -13,10 +13,16 @@ import { coachLabel, getCoachName } from "./lib/coachName";
 import { haptic } from "./lib/nativeBridge";
 import {
   COACH_SHARED_EVENT, FREE_SAVED_EVENT, REVIEW_DELAY_MS,
-  cooldownBlock, isDayOne, readReviewState, recordReviewOutcome, requestStoreReview,
-  screenBlock, syncReviewStateFromAccount, trackReview, writeReviewState,
+  cooldownBlock, readReviewState, recordReviewOutcome, requestStoreReview,
+  isWithinReviewWindow, screenBlock, syncReviewStateFromAccount, trackReview, writeReviewState,
   type ReviewAction,
 } from "./lib/reviewPrompt";
+import { evaluateReviewGate, installReviewGate, refreshServerSaves } from "./lib/reviewGate";
+import { getReviewVariant, tagReviewVariant, REVIEW_VARIANT_COPY, type ReviewVariant } from "./lib/reviewExperiment";
+
+// PLA-38b: count app sessions from this cold open.
+installReviewGate();
+getReviewVariant(); // PLA-38c: assign + store the variant on first open
 
 const C = { chalk: "#F3F8F1", ink: "#0B2414", orange: "#B84400", field: "#1A7338" };
 const GOLD = "#F5B700";
@@ -54,6 +60,8 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
   const openRef = useRef(false);
   openRef.current = open;
   const sessionRef = useRef<SessionLike>(null);
+  const gateChecking = useRef(false);
+  const gateReason = useRef<{ reason: string; session: number; saves: number } | null>(null);
   const authedRef = useRef(authed);
   authedRef.current = authed;
 
@@ -78,13 +86,42 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
       void supabase.auth.getSession().then(({ data }) => { sessionRef.current = data.session as SessionLike; if (data.session) tryShow(); else pending.current = null; });
       return;
     }
-    if (!isDayOne(sess, now)) { pending.current = null; return; }
+    if (!isWithinReviewWindow(sess, now)) { pending.current = null; return; }
     const cd = cooldownBlock(readReviewState(), now);
     if (cd) { pending.current = null; return; }
+    // PLA-38b: real-engagement gate (not the tour session, not within 10 min of
+    // the tour, not the first session, enough saves, within 7 days of first open).
+    if (gateChecking.current) return;
+    gateChecking.current = true;
+    const created = sess.user?.created_at ? Date.parse(sess.user.created_at) : NaN;
+    void refreshServerSaves().then(() => {
+      gateChecking.current = false;
+      if (pending.current !== p || openRef.current) return;
+      const gate = evaluateReviewGate(Number.isFinite(created) ? created : null, Date.now(), REVIEW_VARIANT_COPY[getReviewVariant()].minSaves);
+      if (!gate.ok) { pending.current = null; return; }
+      gateReason.current = gate;
+      showWhenClear();
+    });
+  }, []);
+
+  const showWhenClear = useCallback(() => {
+    if (timer.current != null) { window.clearTimeout(timer.current); timer.current = null; }
+    const p = pending.current;
+    if (!p || openRef.current) return;
+    const now = Date.now();
+    if (now - p.at > 10 * 60 * 1000) { pending.current = null; return; }
+    const retry = (ms: number) => { timer.current = window.setTimeout(() => showWhenClear(), ms); };
+    if (!authedRef.current) { pending.current = null; return; }
     const block = screenBlock();
     if (block) { p.clearSince = undefined; retry(250); return; }
     if (p.clearSince == null) p.clearSince = now;
     if (now - p.clearSince < REVIEW_DELAY_MS) { retry(REVIEW_DELAY_MS - (now - p.clearSince)); return; }
+    // Re-check right before showing (e.g. the tour finished while this waited behind a sheet).
+    const sess2 = sessionRef.current;
+    const created2 = sess2?.user?.created_at ? Date.parse(sess2.user.created_at) : NaN;
+    const gate2 = evaluateReviewGate(Number.isFinite(created2) ? created2 : null, now, REVIEW_VARIANT_COPY[getReviewVariant()].minSaves);
+    if (!gate2.ok || cooldownBlock(readReviewState(), now)) { pending.current = null; return; }
+    gateReason.current = gate2;
     pending.current = null;
     trigger.current = p.action;
     const st = readReviewState();
@@ -93,7 +130,15 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
     setStep("ask");
     setPhase("enter");
     setOpen(true);
-    trackReview("review_prompt_shown", { trigger: p.action });
+    const g = gateReason.current;
+    trackReview("review_prompt_shown", {
+      trigger: p.action,
+      review_gate_reason: g?.reason ?? null,
+      review_session: g?.session ?? null,
+      review_saves: g?.saves ?? null,
+      variant: getReviewVariant(),
+    });
+    tagReviewVariant(getReviewVariant());
   }, []);
 
   useEffect(() => {
@@ -136,12 +181,12 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
   const onYes = () => {
     haptic("success");
     finish("yes");
-    trackReview("review_prompt_yes", { trigger: trigger.current });
+    trackReview("review_prompt_yes", { trigger: trigger.current, variant: getReviewVariant() });
     closeSheet(() => {
       // Let the sheet finish leaving before Apple's prompt (or the App Store) appears.
       window.setTimeout(() => {
         const path = requestStoreReview();
-        trackReview("review_prompt_native_requested", { path });
+        trackReview("review_prompt_native_requested", { path, variant: getReviewVariant() });
       }, 180);
     });
   };
@@ -149,7 +194,7 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
   const onNo = () => {
     haptic("light");
     setStep("feedback");
-    trackReview("review_prompt_no", { trigger: trigger.current });
+    trackReview("review_prompt_no", { trigger: trigger.current, variant: getReviewVariant() });
   };
 
   const onDismiss = () => {
@@ -157,14 +202,14 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
     // Closing the feedback step still counts as "No" (they told us they're not enjoying it).
     if (step === "feedback") finish("no", { reasons: [], comment: null });
     else if (step === "ask") finish("dismissed");
-    trackReview("review_prompt_dismissed", { step, trigger: trigger.current });
+    trackReview("review_prompt_dismissed", { step, trigger: trigger.current, variant: getReviewVariant() });
     closeSheet();
   };
 
   const onSubmitFeedback = (reasons: string[], comment: string) => {
     haptic("success");
     finish("no", { reasons, comment });
-    trackReview("review_feedback_submitted", { reasons: reasons.length, has_text: !!comment.trim(), trigger: trigger.current });
+    trackReview("review_feedback_submitted", { reasons: reasons.length, has_text: !!comment.trim(), trigger: trigger.current, variant: getReviewVariant() });
     setStep("thanks");
     window.setTimeout(() => { if (openRef.current) closeSheet(); }, 1900);
   };
@@ -175,15 +220,15 @@ export default function ReviewPrompt({ authed }: { authed: boolean }) {
   if (!open) return null;
   const host = document.getElementById("pb-sheet-host") ?? document.body;
   return createPortal(
-    <Sheet step={step} phase={phase} coach={coach} trigger={trigger.current}
+    <Sheet step={step} phase={phase} coach={coach} trigger={trigger.current} gateReason={gateReason.current?.reason} variant={getReviewVariant()}
       onYes={onYes} onNo={onNo} onDismiss={onDismiss} onSubmit={onSubmitFeedback}
       onThanksDone={() => closeSheet()} />,
     host,
   );
 }
 
-function Sheet({ step, phase, coach, trigger, onYes, onNo, onDismiss, onSubmit, onThanksDone }: {
-  step: Step; phase: "enter" | "open" | "exit"; coach: string; trigger: ReviewAction | null;
+function Sheet({ step, phase, coach, trigger, gateReason, variant, onYes, onNo, onDismiss, onSubmit, onThanksDone }: {
+  step: Step; phase: "enter" | "open" | "exit"; coach: string; trigger: ReviewAction | null; gateReason?: string; variant: ReviewVariant;
   onYes: () => void; onNo: () => void; onDismiss: () => void;
   onSubmit: (reasons: string[], comment: string) => void; onThanksDone: () => void;
 }) {
@@ -231,7 +276,7 @@ function Sheet({ step, phase, coach, trigger, onYes, onNo, onDismiss, onSubmit, 
     : `Let us know how it's going, ${coach}.`;
 
   return (
-    <div data-testid="review-prompt" data-step={step} data-phase={phase}
+    <div data-testid="review-prompt" data-step={step} data-phase={phase} data-gate-reason={gateReason} data-variant={variant}
       style={{ position: "absolute", inset: 0, pointerEvents: "auto", zIndex: 5, fontFamily: SANS }}>
       <div aria-hidden="true" data-testid="review-scrim" onClick={step === "thanks" ? undefined : onDismiss}
         style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.55)",
@@ -273,16 +318,16 @@ function Sheet({ step, phase, coach, trigger, onYes, onNo, onDismiss, onSubmit, 
                   </svg>
                 ))}
               </div>
-              <h2 id="rp-title" data-testid="review-title" style={{ margin: "14px 0 0", fontSize: 28, lineHeight: 1.15, fontWeight: 800,
-                letterSpacing: "-0.02em", color: C.chalk, whiteSpace: "nowrap" }}>
-                Loving PlaySave?
+              <h2 id="rp-title" data-testid="review-title" style={{ margin: "14px 0 0", lineHeight: 1.15, fontWeight: 800,
+                letterSpacing: "-0.02em", color: C.chalk, whiteSpace: variant === "enjoying_coach" ? "normal" : "nowrap", fontSize: variant === "enjoying_coach" ? 26 : 28 }}>
+                {REVIEW_VARIANT_COPY[variant].title}
               </h2>
               <p style={{ margin: "8px auto 0", maxWidth: 320, fontSize: 16, lineHeight: 1.35, color: "rgba(243,248,241,0.62)", fontWeight: 500 }}>
                 {subtitle}
               </p>
               <button type="button" data-testid="review-yes" data-haptic="none" onClick={onYes}
                 style={{ ...cta, marginTop: 24 }}>
-                YES, I LOVE IT!
+                {REVIEW_VARIANT_COPY[variant].yes}
               </button>
               <button type="button" data-testid="review-no" data-haptic="none" onClick={onNo}
                 style={{ ...textBtn, marginTop: 6 }}>
