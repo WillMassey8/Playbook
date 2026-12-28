@@ -483,7 +483,7 @@ export function CreateStaffSheet({
           value={name}
           maxLength={80}
           autoFocus
-          placeholder="Lincoln HS Football"
+          placeholder="Mosley Dolphins Staff"
           onChange={e => {
             haptic("selection");
             setName(e.target.value);
