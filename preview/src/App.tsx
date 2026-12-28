@@ -941,9 +941,11 @@ function pickMp4Variant(variants: Array<Record<string, unknown>>): string | null
       return { url, bitrate: (v.bitrate as number) ?? 0, shortSide: mp4UrlShortSide(url) };
     });
   if (mp4s.length === 0) return null;
+  // PLA-63: 720p hard minimum, pick the smallest >=720p variant first (720p over
+  // 2.7K/1080p) so LTE and iOS hardware decoders start clips instantly.
   const hd = mp4s
     .filter(v => v.shortSide >= 720)
-    .sort((a, b) => b.shortSide - a.shortSide || b.bitrate - a.bitrate);
+    .sort((a, b) => a.shortSide - b.shortSide || a.bitrate - b.bitrate);
   if (hd.length > 0) return hd[0].url;
   if (mp4s.every(v => v.shortSide === 0)) {
     return mp4s.sort((a, b) => b.bitrate - a.bitrate)[0].url;
@@ -975,7 +977,7 @@ const streamInFlight = new Map<string, Promise<string | null>>();
 // Resolved X media is remembered on the device so a repeat visit starts without
 // the lookup. X's file paths are stable (no signature), so a long TTL is fine;
 // a clip that fails is dropped (forgetTwitterStream) and looked up again.
-const XMEDIA_KEY = "pb.xmedia.v5."; // v5: re-pick highest >=720p variant
+const XMEDIA_KEY = "pb.xmedia.v6."; // v6: smallest >=720p (720p first, not 2.7K)
 const XMEDIA_TTL_MS = 12 * 3600e3;
 function readXMedia(id: string): { video: string; poster: string | null } | null {
   try {
@@ -1534,6 +1536,15 @@ const VIDEO_POOL_SIZE = 11;
  *  warm window is fully buffered with its first frame decoded, and starts on arrival. */
 const FEED_PLAY_RADIUS = 1;
 const videoPool: HTMLVideoElement[] = [];
+/** True once the opening clip has actually advanced a frame, so +2..+5 don't compete with cold launch. */
+let firstClipAdvanced = false;
+const firstClipListeners = new Set<() => void>();
+function markFirstClipAdvanced() {
+  if (firstClipAdvanced) return;
+  firstClipAdvanced = true;
+  for (const fn of firstClipListeners) fn();
+  firstClipListeners.clear();
+}
 
 function configureVideoAttrs(v: HTMLVideoElement) {
   v.className = "pb-clip-video";
@@ -1608,8 +1619,10 @@ function playWithMutedFallback(v: HTMLVideoElement, wantUnmuted: boolean, onStil
 /** Plays the active clip AND all warm neighbours (prev/next, muted) right inside
  *  the user's swipe/tap gesture (and from the iOS shell's __pbKick). */
 function unlockVideos() {
+  const now = Date.now();
   for (const v of gestureVideos) {
-    if (!v.isConnected || !v.src || v.dataset.pbPaused === "1") continue;
+    if (!v.isConnected || !v.src) continue;
+    if (v.dataset.pbPaused === "1") continue;
     const isActiveWant = v.dataset.pbWant === "1";
     if (isActiveWant) {
       const wantSound = feedSoundOn && v.playbackRate === 1;
@@ -1619,15 +1632,33 @@ function unlockVideos() {
       } else if (!wantSound && !v.muted) {
         v.muted = true;
       }
-      if (v.paused) playWithMutedFallback(v, wantSound);
+      if (v.paused) {
+        delete v.dataset.pbStuckAt;
+        playWithMutedFallback(v, wantSound);
+      } else if (v.readyState >= 2) {
+        const lastT = Number(v.dataset.pbLastT ?? "-1");
+        if (Math.abs(v.currentTime - lastT) < 0.01) {
+          const since = Number(v.dataset.pbStuckAt || "0") || now;
+          v.dataset.pbStuckAt = String(since);
+          if (now - since >= 600) {
+            v.dataset.pbStuckAt = String(now);
+            try { v.pause(); v.currentTime = v.currentTime > 0.05 ? v.currentTime : 0.001; } catch { /* ignore */ }
+            playWithMutedFallback(v, wantSound);
+          }
+        } else {
+          v.dataset.pbLastT = String(v.currentTime);
+          delete v.dataset.pbStuckAt;
+          if (v.currentTime > 0.05) markFirstClipAdvanced();
+        }
+      }
     } else if (v.dataset.pbWarm === "1") {
       if (!v.muted) v.muted = true;
       if (v.paused) playWithMutedFallback(v, false);
-    } else if (v.dataset.pbBuffer === "1" && v.paused && v.readyState < 2) {
-      // Buffered-only neighbour that iOS would not load without a gesture: start decoding
-      // inside the swipe; its loadeddata handler holds it on the first frame.
+    } else {
+      // Buffer-only (±2..±5) or inactive: NEVER call play() (prevents AbortError thrashing
+      // and iOS hardware decoder exhaustion). Pause any stray playing element immediately.
       if (!v.muted) v.muted = true;
-      playWithMutedFallback(v, false);
+      if (!v.paused) { try { v.pause(); } catch { /* ignore */ } }
     }
   }
 }
@@ -1842,6 +1873,15 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRa
 
     // Always set attributes BEFORE src so iOS WKWebView honors inline autoplay.
     configureVideoAttrs(v);
+    // Priority preload: active + ±1 always "auto"; +2..+5 wait until the opening clip moves;
+    // -2..-5 stay "metadata" (already cached from viewing) so they never steal LTE bandwidth.
+    if (shouldRun) {
+      v.preload = "auto";
+    } else if (bufferOnly && warmRank > 0) {
+      v.preload = firstClipAdvanced ? "auto" : "none";
+    } else {
+      v.preload = "metadata";
+    }
     const wantUnmuted = shouldPlay && feedSoundOn && !soundNeedsGesture && v.playbackRate === 1;
     v.muted = !wantUnmuted;
     v.loop = v.playbackRate === 1;
@@ -1952,6 +1992,15 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRa
       try { v.load(); } catch { /* ignore */ }
     }
 
+    const onFirstClip = () => {
+      if (bufferOnly && warmRank > 0 && v.isConnected && v.dataset.pbBuffer === "1") {
+        v.preload = "auto";
+      }
+    };
+    if (bufferOnly && warmRank > 0 && !firstClipAdvanced) {
+      firstClipListeners.add(onFirstClip);
+    }
+
     if (shouldRun) {
       // If this warm neighbour was ALREADY playing when swiped onto, reveal immediately!
       if (shouldPlay && !v.paused && v.readyState >= 2) {
@@ -1959,20 +2008,11 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRa
       } else {
         kick();
       }
-    } else if (bufferOnly) {
-      // Buffer-only neighbour: decode the first frame, then hold it.
-      v.muted = true;
-      const holdFrame = () => {
-        if (v.dataset.pbBuffer !== "1") return;
-        if (v.readyState >= 2 && !v.paused) v.pause();
-      };
-      if (v.readyState >= 2) holdFrame();
-      else {
-        v.addEventListener("loadeddata", holdFrame, { once: true });
-        if (v.paused) v.play().catch(() => { /* stays buffered */ });
-      }
     } else {
-      v.pause();
+      // Buffer-only (±2..±5) or inactive: stay paused so we never exceed 3 active decoders
+      // or trigger AbortError thrashing on iOS WebKit.
+      v.muted = true;
+      if (!v.paused) { try { v.pause(); } catch { /* ignore */ } }
     }
 
     // Safety fallback: never let a poster sit forever over a playing video.
@@ -1980,13 +2020,44 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRa
       if (!revealed && v.readyState >= 2 && !v.paused) reveal();
     }, 1500) : 0;
 
-    // Silent retry: nudge any active or warm video that should be moving.
+    // Silent retry + wedged-decoder watchdog: if iOS leaves an active clip at paused=false,
+    // rs>=2, currentTime stuck (e.g. 0.0), nudge pause/play at 600ms and fail over direct
+    // video.twimg.com to /api/tw-video at 2200ms instead of stalling for 6+ seconds.
+    let lastWatchT = v.currentTime;
+    let stuckSince = 0;
+    let nudged = false;
     const retry = shouldRun ? window.setInterval(() => {
-      if (v.paused && v.dataset.pbPaused !== "1") kick();
-      else if (shouldPlay && !revealed && v.readyState >= 2 && v.currentTime > 0) reveal();
+      if (v.paused && v.dataset.pbPaused !== "1") {
+        stuckSince = 0;
+        kick();
+        return;
+      }
+      if (!shouldPlay) return;
+      if (v.currentTime > 0.05) markFirstClipAdvanced();
+      if (!revealed && v.readyState >= 2 && v.currentTime > 0) reveal();
+      if (!v.paused && v.readyState >= 2) {
+        if (Math.abs(v.currentTime - lastWatchT) < 0.01) {
+          const now = Date.now();
+          if (!stuckSince) stuckSince = now;
+          const elapsed = now - stuckSince;
+          if (elapsed >= 600 && !nudged) {
+            nudged = true;
+            try { v.pause(); v.currentTime = v.currentTime > 0.05 ? v.currentTime : 0.001; } catch { /* ignore */ }
+            kick();
+          } else if (elapsed >= 2200 && v.currentTime < 0.05 && isTwimgDirect(v.currentSrc || v.src) && !reported.current) {
+            reported.current = true;
+            failedRef.current?.();
+          }
+        } else {
+          lastWatchT = v.currentTime;
+          stuckSince = 0;
+          nudged = false;
+        }
+      }
     }, 400) : 0;
 
     return () => {
+      firstClipListeners.delete(onFirstClip);
       if (retry) window.clearInterval(retry);
       if (stallTimer) window.clearTimeout(stallTimer);
       if (posterFallback) window.clearTimeout(posterFallback);
