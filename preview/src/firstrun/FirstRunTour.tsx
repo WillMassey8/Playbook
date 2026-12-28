@@ -70,7 +70,7 @@ const HAND = (size: number, stroke = "#fff") => (
   </svg>
 );
 
-export default function FirstRunTour({ active, onShareSetup }: { active: boolean; onShareSetup: () => void }) {
+export default function FirstRunTour({ active, onShareSetup, onFinished }: { active: boolean; onShareSetup: () => void; onFinished?: (outcome: "completed" | "skipped", openedShare: boolean) => void }) {
   const welcomeOpen = useWelcomeOpen();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -226,7 +226,12 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
     tap(open ? "success" : "light");
     setCelebrate(true);
     finish("completed");
-    if (open) window.setTimeout(onShareSetup, 900);
+    if (open) {
+      onFinished?.("completed", true);
+      window.setTimeout(onShareSetup, 900);
+    } else {
+      window.setTimeout(() => onFinished?.("completed", false), 950);
+    }
   };
   useEffect(() => {
     if (!celebrate) return;
@@ -251,7 +256,7 @@ export default function FirstRunTour({ active, onShareSetup }: { active: boolean
   const { root, save, tab } = rects;
   const n = steps!.length, k = i + 1;
   const skip = (
-    <button type="button" data-testid="tour-skip" onClick={() => { tap("light"); finish("skipped"); }}
+    <button type="button" data-testid="tour-skip" onClick={() => { tap("light"); finish("skipped"); onFinished?.("skipped", false); }}
       style={{ position: "absolute", pointerEvents: "auto", top: "calc(10px + var(--pb-safe-top, env(safe-area-inset-top, 0px)))", right: 14, zIndex: 5,
         minHeight: 36, padding: "0 16px", borderRadius: 999, border: "none", background: "rgba(255,255,255,0.18)", color: "#fff",
         fontFamily: SANS, fontSize: 15, fontWeight: 600, cursor: "pointer", backdropFilter: "blur(12px)", WebkitBackdropFilter: "blur(12px)" }}>
