@@ -10371,6 +10371,9 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
+  const [showQuickStart, setShowQuickStart] = useState<boolean>(() => {
+    try { return new URLSearchParams(window.location.search).get("onboarding") === "1"; } catch { return false; }
+  });
   // PLA-52: no first-open screens. A new coach lands straight on the Feed (works signed out),
   // gets the original FirstRunTour once, and signs in on the first Save/Share.
   useState(() => { armFirstTourForNewCoach(skipAuth); return true; });
@@ -11334,6 +11337,22 @@ export default function App() {
             ? <AuthLanding link={authLink} onDone={() => setAuthLink(null)} />
             : !authReady
             ? <SessionRestoreScreen />
+            : showQuickStart
+            ? <QuickStartOnboarding
+                authed={authed}
+                onActivate={() => {}}
+                onFinish={(dest) => {
+                  setShowQuickStart(false);
+                  setScreen(dest);
+                  try {
+                    const u = new URL(window.location.href);
+                    if (u.searchParams.has("onboarding")) {
+                      u.searchParams.delete("onboarding");
+                      window.history.replaceState({}, "", u.pathname + u.search + u.hash);
+                    }
+                  } catch { /* ignore */ }
+                }}
+              />
             : <div style={{ flex:1, overflow:"hidden", position:"relative" }}>
                   <ScreenStack screenKey={screenKey} depth={screenDepth}>
                   {screen.id === "feed"
