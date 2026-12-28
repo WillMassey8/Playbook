@@ -213,7 +213,16 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         .eq("staff_id", staffId)
         .order("created_at", { ascending: false }),
     ]);
-    if (!mRes.error && mRes.data) setMembers(mRes.data as StaffMember[]);
+    if (!mRes.error && mRes.data) {
+      // Count each coach once, even if a membership row were ever repeated.
+      const seen = new Set<string>();
+      const unique = (mRes.data as StaffMember[]).filter(m => {
+        if (seen.has(m.user_id)) return false;
+        seen.add(m.user_id);
+        return true;
+      });
+      setMembers(unique);
+    }
     if (!pRes.error && pRes.data) setStaffPlays(pRes.data as StaffPlay[]);
   }, []);
 
