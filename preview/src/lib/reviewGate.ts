@@ -172,7 +172,7 @@ export type ReviewGateResult = {
  * Engagement check. `accountCreatedAt` (ms) is used as the first open when it is
  * earlier than this device's first open, so an older account never gets a fresh window.
  */
-export function evaluateReviewGate(accountCreatedAt?: number | null, now = Date.now()): ReviewGateResult {
+export function evaluateReviewGate(accountCreatedAt?: number | null, now = Date.now(), minSaves = MIN_SAVES_SESSION_2): ReviewGateResult {
   const s = ensure();
   syncTour(s, now);
   write(s);
@@ -189,7 +189,9 @@ export function evaluateReviewGate(accountCreatedAt?: number | null, now = Date.
   if (s.tourDoneAt != null && s.tourDoneAt > 0 && now - s.tourDoneAt < TOUR_QUIET_MS) return res(false, "within_10_min_of_tour");
   if (session < 2) return res(false, "first_session");
 
-  if (session >= 2 && saves >= MIN_SAVES_SESSION_2) return res(true, "session2_plus_2_saves");
+  // PLA-38c: the A/B variant may require 3 saves instead of 2.
+  const need = Math.max(MIN_SAVES_SESSION_2, minSaves);
+  if (session >= 2 && saves >= need) return res(true, need === MIN_SAVES_SESSION_2 ? "session2_plus_2_saves" : `session2_plus_${need}_saves`);
   if (saves >= MIN_SAVES_ANY_SESSION) return res(true, "4_saves_outside_tour_session");
   return res(false, "not_enough_saves");
 }

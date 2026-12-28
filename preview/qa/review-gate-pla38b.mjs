@@ -63,7 +63,7 @@ async function session({ createdDaysAgo = 0, tourDone = true, tourPending = fals
   return { ctx, page, errors, inserts };
 }
 async function open(page) {
-  await page.goto(`${BASE}?skip=1`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${BASE}?skip=1&review_variant=${process.env.REVIEW_VARIANT ?? "loving_2_saves"}`, { waitUntil: "domcontentloaded" });
   await page.locator('button[aria-label="Playbook"]').waitFor({ timeout: 25000 });
   await page.waitForTimeout(800);
 }
