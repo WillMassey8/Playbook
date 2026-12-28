@@ -270,7 +270,7 @@ begin
 
   -- Format staff name: "{School} {Mascot} Staff" (never "Coach X's")
   v_base_name := coalesce(nullif(trim(v_school.short_name), ''), trim(v_school.name));
-  v_base_name := regexp_replace(v_base_name, '\s+(High School|Middle School|Junior High School|Senior High School|School)$', '', 'i');
+  v_base_name := regexp_replace(v_base_name, '\s+(High School|Middle School|Junior High School|Senior High School|Senior High|Junior High|High|Middle|School)$', '', 'i');
   if v_mascot is not null and position(lower(v_mascot) in lower(v_base_name)) = 0 then
     v_staff_name := left(trim(v_base_name || ' ' || v_mascot) || ' Staff', 80);
     v_subtitle   := left(trim(v_base_name || ' ' || v_mascot) || case when v_school.city <> '' then ' · ' || v_school.city || ', ' || v_school.state else '' end, 120);

@@ -61,7 +61,7 @@ export function schoolDisplayName(s: Pick<SchoolSearchResult, "name" | "short_na
 
 export function schoolTeamTitle(s: Pick<SchoolSearchResult, "name" | "short_name" | "mascot">): string {
   const base = schoolDisplayName(s)
-    .replace(/\s+(High School|Middle School|Junior High School|Senior High School|School)$/i, "")
+    .replace(/\s+(High School|Middle School|Junior High School|Senior High School|Senior High|Junior High|High|Middle|School)$/i, "")
     .trim();
   if (s.mascot && !base.toLowerCase().includes(s.mascot.toLowerCase())) {
     return `${base} ${s.mascot}`;

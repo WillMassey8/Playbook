@@ -466,7 +466,7 @@ export function OnboardingSchoolStep({
         </svg>
         <input
           ref={inputRef}
-          type="search"
+          type="text" inputMode="search"
           data-testid="school-search-input"
           value={query}
           onChange={e => {
