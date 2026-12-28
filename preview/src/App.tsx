@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import IPhoneSimulator from "./IPhoneSimulator";
 import { supabase } from "./lib/supabase";
 import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, readCachedFeedPool, saveErrorMessage, type FeedPlayRow, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
+import { getCachedVideoUrlSync, hasCachedVideo, invalidateCachedVideo, isCachedVideoUrl, rememberTweetVideoUrl, getOfflineTweetVideoUrl, scheduleFeedPrefetch, setActiveClipBuffering, subscribeVideoCache, type PrefetchItem } from "./lib/videoCache";
 import { searchPlays } from "./lib/searchPlays";
 import { parsePlaySaveLink, type DeepLink } from "./lib/deepLinks";
 import { canonicalLikeUrl, fetchLikeCounts, fetchOwnLikedUrls, setRemoteLike } from "./lib/likesRemote";
@@ -979,19 +980,31 @@ const streamInFlight = new Map<string, Promise<string | null>>();
 // a clip that fails is dropped (forgetTwitterStream) and looked up again.
 const XMEDIA_KEY = "pb.xmedia.v6."; // v6: smallest >=720p (720p first, not 2.7K)
 const XMEDIA_TTL_MS = 12 * 3600e3;
-function readXMedia(id: string): { video: string; poster: string | null } | null {
+function readXMedia(id: string, allowStale = false): { video: string; poster: string | null } | null {
+  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
   try {
     const raw = localStorage.getItem(XMEDIA_KEY + id);
-    if (!raw) return null;
-    const o = JSON.parse(raw) as { t: number; video: string | null; poster: string | null };
-    if (!o || Date.now() - o.t > XMEDIA_TTL_MS || !o.video) return null;
-    // 720p floor: a remembered file below 720 on the short side is never reused.
-    const short = mp4UrlShortSide(o.video);
-    if (short > 0 && short < 720) { dropXMedia(id); return null; }
-    return { video: o.video, poster: o.poster ?? null };
-  } catch { return null; }
+    if (raw) {
+      const o = JSON.parse(raw) as { t: number; video: string | null; poster: string | null };
+      if (o && o.video) {
+        const fresh = Date.now() - o.t <= XMEDIA_TTL_MS;
+        if (fresh || allowStale || offline || hasCachedVideo(o.video)) {
+          // 720p floor: a remembered file below 720 on the short side is never reused.
+          const short = mp4UrlShortSide(o.video);
+          if (short > 0 && short < 720) { dropXMedia(id); return null; }
+          return { video: o.video, poster: o.poster ?? null };
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  if (allowStale || offline) {
+    const fallback = getOfflineTweetVideoUrl(id);
+    if (fallback && hasCachedVideo(fallback)) return { video: fallback, poster: null };
+  }
+  return null;
 }
 function writeXMedia(id: string, video: string, poster: string | null) {
+  rememberTweetVideoUrl(id, video);
   try { localStorage.setItem(XMEDIA_KEY + id, JSON.stringify({ t: Date.now(), video, poster })); } catch { /* full / private mode */ }
 }
 function dropXMedia(id: string) { try { localStorage.removeItem(XMEDIA_KEY + id); } catch { /* ignore */ } }
@@ -1125,7 +1138,18 @@ function resolveTwitterStream(sourceUrl: string): Promise<string | null> {
   if (pending) return pending;
   const lookup = fetchTwitterMedia(id).then(async m => {
     // One quiet retry for a transient failure before calling the clip unavailable.
-    if (m.failed) { await new Promise(r => setTimeout(r, 700)); m = await fetchTwitterMedia(id); }
+    if (m.failed) {
+      const stale = readXMedia(id, true);
+      if (stale?.video) {
+        const s = videoSrcFor(stale.video);
+        streamCache.set(id, s);
+        if (stale.poster && !posterCache.has(id)) posterCache.set(id, stale.poster);
+        streamInFlight.delete(id);
+        return s;
+      }
+      await new Promise(r => setTimeout(r, 700));
+      m = await fetchTwitterMedia(id);
+    }
     streamCache.set(id, m.stream);
     if (!posterCache.has(id)) posterCache.set(id, m.poster);
     streamInFlight.delete(id);
@@ -1178,6 +1202,27 @@ function useTwitterAutoplay(
   }, [wanted, play, play?.platform, play?.sourceUrl, play?.videoStoragePath, attempt]);
 
   return src;
+}
+
+/** Resolve an on-device cached URL for rawUrl when available (native playsave-cache://,
+ *  SW /__pb_vcache/*.mp4, or WKWebView blob:). Upgrades seamlessly when a clip finishes
+ *  caching if allowUpgrade is true (e.g. while buffered ahead or before first frame),
+ *  never interrupting an already-playing clip on screen. */
+function useCachedVideoUrl(rawUrl: string | null | undefined, allowUpgrade: boolean): string | null {
+  const [localUrl, setLocalUrl] = useState<string | null>(() => getCachedVideoUrlSync(rawUrl));
+  const allowRef = useRef(allowUpgrade);
+  allowRef.current = allowUpgrade;
+
+  useEffect(() => {
+    const sync = getCachedVideoUrlSync(rawUrl);
+    setLocalUrl(sync);
+    if (!rawUrl || isCachedVideoUrl(rawUrl)) return;
+    return subscribeVideoCache(rawUrl, (readyUrl) => {
+      if (allowRef.current) setLocalUrl(readyUrl);
+    });
+  }, [rawUrl]);
+
+  return localUrl;
 }
 
 /** TikTok's official embed player: autoplay, loop, muted, no controls/play button. */
@@ -1875,7 +1920,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRa
     configureVideoAttrs(v);
     // Priority preload: active + ±1 always "auto"; +2..+5 wait until the opening clip moves;
     // -2..-5 stay "metadata" (already cached from viewing) so they never steal LTE bandwidth.
-    if (shouldRun) {
+    if (shouldRun || isCachedVideoUrl(src)) {
       v.preload = "auto";
     } else if (bufferOnly && warmRank > 0) {
       v.preload = firstClipAdvanced ? "auto" : "none";
@@ -1959,10 +2004,13 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRa
     let stallTimer = 0;
     const clearStall = () => {
       if (stallTimer) { window.clearTimeout(stallTimer); stallTimer = 0; }
+      if (isActive) setActiveClipBuffering(false);
       stalledCb.current?.(false);
     };
     const onWaiting = () => {
-      if (!isActive || stallTimer) return;
+      if (!isActive) return;
+      if (!isCachedVideoUrl(src)) setActiveClipBuffering(true);
+      if (stallTimer) return;
       stallTimer = window.setTimeout(() => { stallTimer = 0; stalledCb.current?.(true); }, 1000);
     };
 
@@ -2946,7 +2994,10 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const fbPending = fb === undefined;
   const fbVideo = fb && fb.kind === "video" && !fbFailed ? fb.video : null;
   const baseSrc = userVideo || streamSrc || igVideo || fbVideo;
-  const autoplaySrc = playbackSrc || baseSrc;
+  // Upgrade to on-device cache immediately when not yet playing on screen, or when buffered ahead.
+  const canUpgradeToCache = !videoReady || (!isActive && Math.abs(warmRank) > FEED_PLAY_RADIUS);
+  const cachedSrc = useCachedVideoUrl(baseSrc, canUpgradeToCache);
+  const autoplaySrc = playbackSrc || cachedSrc || baseSrc;
   const embedUrl = !autoplaySrc && !igPending && !fbPending && !igImage ? officialEmbedUrl(play as FeedPlay) : null;
   const [embedFailed, setEmbedFailed] = useState(false);
   const initialPoster = () => {
@@ -2995,7 +3046,14 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   };
 
   const handleVideoFailed = () => {
-    const current = playbackSrc || baseSrc || "";
+    const current = playbackSrc || cachedSrc || baseSrc || "";
+    // Evicted/corrupt local cache entry: drop it and fall back cleanly to network.
+    if (isCachedVideoUrl(current) && baseSrc && !isCachedVideoUrl(baseSrc)) {
+      invalidateCachedVideo(baseSrc);
+      setVideoReady(false);
+      setPlaybackSrc(baseSrc);
+      return;
+    }
     // Direct X stream refused or broken: one try through the relay, and every
     // later clip in this session goes through the relay first.
     if (isTwimgDirect(current)) {
@@ -3333,41 +3391,25 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
  *  Anything further is unmounted (decoder and buffer released). */
 const FEED_WARM_BEHIND = 5;
 const FEED_WARM_AHEAD = 5;
-/** Clips further ahead only get their stream address and poster fetched. */
-const FEED_PREFETCH_AHEAD = 8;
-const FEED_PREFETCH_BEHIND = 6;
-/** PLA-63: pull the first bytes of upcoming clips into the browser HTTP cache (video.twimg.com
- *  serves them cacheable for 7 days with CORS), nearest first, two at a time, so that when a
- *  clip's <video> asks for its data the first bytes are already on the device. Nothing is stored
- *  or re-hosted: this is the same CDN file the <video> streams. */
-const WARMED_BYTES = 1_500_000;
-const warmedUrls = new Set<string>();
-const warmQueue: string[] = [];
-let warmActive = 0;
-function pumpWarmQueue() {
-  while (warmActive < 2 && warmQueue.length) {
-    const url = warmQueue.shift()!;
-    warmActive++;
-    fetch(url, { headers: { Range: "bytes=0-" + (WARMED_BYTES - 1) }, mode: "cors", credentials: "omit", referrerPolicy: "no-referrer" })
-      .then(r => r.arrayBuffer())
-      .catch(() => { warmedUrls.delete(url); })
-      .finally(() => { warmActive--; pumpWarmQueue(); });
-  }
-}
-function warmVideoBytes(raw: string | null | undefined) {
-  // PLA-63: CORS Range byte warmer disabled. It can race the media element request
-  // for the same video.twimg.com URL inside WKWebView.
-  void raw;
-}
-function warmClipBytes(p: FeedPlay) {
-  if (p.videoStoragePath) return;
+/** Clips further ahead get their stream address, poster, and full MP4 cached on device:
+ *  next 10 ahead + 3 behind so weak LTE swipes stay instant and cached clips play offline. */
+const FEED_PREFETCH_AHEAD = 10;
+const FEED_PREFETCH_BEHIND = 3;
+
+function knownRawVideoUrl(p: FeedPlay): string | null {
+  if (p.videoStoragePath) return p.videoStoragePath;
   if (p.platform === "twitter") {
     const id = extractTweetId(p.sourceUrl);
-    if (!id) return;
-    const known = streamCache.get(id) ?? readXMedia(id)?.video ?? null;
-    if (known) { warmVideoBytes(known); return; }
-    void resolveTwitterStream(p.sourceUrl).then(u => warmVideoBytes(u));
+    if (!id) return null;
+    return streamCache.get(id) ?? readXMedia(id)?.video ?? null;
   }
+  return null;
+}
+
+function isClipCachedOnDevice(p: FeedPlay): boolean {
+  if (p.videoStoragePath) return true;
+  const raw = knownRawVideoUrl(p);
+  return !!raw && hasCachedVideo(raw);
 }
 
 const preloadedImages = new Map<string, HTMLImageElement>();
@@ -3460,18 +3502,32 @@ function FeedScreen() {
     const src = (playsRef.current ?? []).filter(p => p?.id && !hiddenIds.current.has(p.id) && !exclude?.has(p.id));
     try {
       const ranked = rankFeed(src, p => feedRankMeta(p, now), getSeen(), { seed, now, categoryBoost: boost });
-      // PLA-59: on return opens, promote up to 2 already-resolved clips (still fresh/unseen)
-      // to the top so clip 0 & clip 1 start with 0ms API wait while keeping every open fresh.
+      // PLA-63 offline mode: put on-device cached clips first so offline opens play immediately.
+      if (!exclude && typeof navigator !== "undefined" && navigator.onLine === false) {
+        const offlineReady: FeedPlay[] = [];
+        const offlineRest: FeedPlay[] = [];
+        for (const p of ranked) {
+          if (isClipCachedOnDevice(p)) offlineReady.push(p);
+          else offlineRest.push(p);
+        }
+        if (offlineReady.length) return [...offlineReady, ...offlineRest];
+      }
+      // PLA-59 + PLA-63: on return opens, promote up to 2 already-cached/resolved unseen clips
+      // to the top so clip 0 & clip 1 start with 0ms API/network wait while keeping every open fresh.
       if (!exclude && ranked.length > 2) {
         const seen = getSeen();
-        const hot: FeedPlay[] = [];
+        const diskHot: FeedPlay[] = [];
+        const metaHot: FeedPlay[] = [];
         const rest: FeedPlay[] = [];
         for (const p of ranked) {
+          const unseen = !seen.has(clipKey(p.sourceUrl));
+          if (diskHot.length < 2 && unseen && isClipCachedOnDevice(p)) { diskHot.push(p); continue; }
           const id = p.platform === "twitter" ? extractTweetId(p.sourceUrl) : null;
-          const cached = id ? (streamCache.has(id) || !!readXMedia(id)) : false;
-          if (hot.length < 2 && cached && !seen.has(clipKey(p.sourceUrl))) hot.push(p);
+          const resolved = id ? (streamCache.has(id) || !!readXMedia(id)) : false;
+          if (diskHot.length + metaHot.length < 2 && unseen && resolved) metaHot.push(p);
           else rest.push(p);
         }
+        const hot = [...diskHot, ...metaHot].slice(0, 2);
         if (hot.length) return [...hot, ...rest];
       }
       return ranked;
@@ -3527,8 +3583,9 @@ function FeedScreen() {
     if (more.length) setFeedOrder(o => [...o, ...more]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeIdx, feedOrder.length]);
-  // Look ahead: batch-resolve upcoming uncached X clips in 1 edge round trip, then warm posters/streams.
+  // Look ahead: batch-resolve upcoming uncached X clips (+10 / -3) and prefetch MP4s onto device.
   useEffect(() => {
+    let cancelled = false;
     const batchUrls: string[] = [];
     for (let d = 0; d <= FEED_PREFETCH_AHEAD; d++) {
       const p = feedOrder[activeIdx + d];
@@ -3543,16 +3600,53 @@ function FeedScreen() {
       const p = feedOrder[activeIdx + d];
       if (p) prefetchClipAssets(p);
     }
-    const warmOrder: number[] = [0];
-    for (let d = 1; d <= Math.max(FEED_PREFETCH_AHEAD, FEED_PREFETCH_BEHIND); d++) {
-      if (d <= FEED_PREFETCH_AHEAD) warmOrder.push(d);
-      if (d <= FEED_PREFETCH_BEHIND) warmOrder.push(-d);
+
+    const pushToDeviceCache = () => {
+      if (cancelled) return;
+      // Priority order: +1, +2, 0 (active clip once playing), +3..+10, -1..-3, then saved plays.
+      const slots: Array<{ play: FeedPlay; priority: number; pinned?: boolean }> = [];
+      const addOffset = (d: number, priority: number) => {
+        const p = feedOrder[activeIdx + d];
+        if (p) slots.push({ play: p, priority });
+      };
+      addOffset(1, 1);
+      addOffset(2, 2);
+      addOffset(0, 3);
+      for (let d = 3; d <= FEED_PREFETCH_AHEAD; d++) addOffset(d, d + 1);
+      for (let d = 1; d <= FEED_PREFETCH_BEHIND; d++) addOffset(-d, FEED_PREFETCH_AHEAD + 1 + d);
+      // Also pin the coach's saved plays (up to 15) at lower priority so saved plays work offline.
+      const saved = (libraryPlays as unknown as FeedPlay[]).filter(p => p?.savedAt).slice(0, 15);
+      saved.forEach((p, idx) => slots.push({ play: p, priority: 25 + idx, pinned: true }));
+
+      const opts = { proxyFor: proxiedVideoUrl, isDirectTwimg: isTwimgDirect };
+      const immediate: PrefetchItem[] = [];
+      for (const s of slots) {
+        if (s.play.videoStoragePath) continue;
+        const known = knownRawVideoUrl(s.play);
+        if (known) {
+          immediate.push({ url: known, priority: s.priority, pinned: s.pinned });
+        } else if (s.play.platform === "twitter") {
+          void resolveTwitterStream(s.play.sourceUrl).then((u) => {
+            if (!cancelled && u) scheduleFeedPrefetch([{ url: u, priority: s.priority, pinned: s.pinned }], opts);
+          });
+        }
+      }
+      if (immediate.length) scheduleFeedPrefetch(immediate, opts);
+    };
+
+    // Never compete with the opening clip's first frame; start caching the instant clip 0 advances
+    // (or right away if clip 0 is already cached on device).
+    const activePlay = feedOrder[activeIdx];
+    if (firstClipAdvanced || (activePlay && isClipCachedOnDevice(activePlay))) {
+      pushToDeviceCache();
+      return () => { cancelled = true; };
     }
-    for (const d of warmOrder) {
-      const p = feedOrder[activeIdx + d];
-      if (p) warmClipBytes(p);
-    }
-  }, [activeIdx, feedOrder]);
+    firstClipListeners.add(pushToDeviceCache);
+    return () => {
+      cancelled = true;
+      firstClipListeners.delete(pushToDeviceCache);
+    };
+  }, [activeIdx, feedOrder, libraryPlays]);
   // Nudge playback immediately whenever the active index advances on swipe.
   useEffect(() => {
     const t = window.setTimeout(() => unlockVideos(), 30);

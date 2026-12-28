@@ -83,6 +83,8 @@ declare global {
   interface Window {
     __pbPendingCategorized?: PendingShareItem[];
     __pbPro?: boolean;
+    /** Build 24+ (cap "videoCache"): map of raw video URL → playsave-cache://clip/<key>.mp4 */
+    __pbVideoCacheReady?: Record<string, string>;
     webkit?: {
       messageHandlers?: {
         playbook?: { postMessage: (msg: Record<string, unknown>) => void };

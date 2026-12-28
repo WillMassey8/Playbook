@@ -126,39 +126,45 @@ const FEED_POOL_CACHE_KEY = "pb.feedPoolCache.v1";
 const FEED_POOL_CACHE_TTL_MS = 12 * 3600e3;
 let pendingFeedPool: Promise<FeedPlayRow[]> | null = null;
 
-/** Synchronous read of cached feed rows for instant t=0 first render on return opens. */
-export function readCachedFeedPool(): FeedPlayRow[] {
+/** Synchronous read of cached feed rows for instant t=0 first render and offline opens. */
+export function readCachedFeedPool(opts?: { allowStale?: boolean }): FeedPlayRow[] {
   try {
     const raw = localStorage.getItem(FEED_POOL_CACHE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as { t?: number; rows?: FeedPlayRow[] };
-    if (!parsed || !Array.isArray(parsed.rows) || !parsed.t || Date.now() - parsed.t > FEED_POOL_CACHE_TTL_MS) return [];
+    if (!parsed || !Array.isArray(parsed.rows) || !parsed.t) return [];
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (!opts?.allowStale && !offline && Date.now() - parsed.t > FEED_POOL_CACHE_TTL_MS) return [];
     return parsed.rows;
   } catch { return []; }
 }
 
-/** Save top feed rows locally so the next open starts playing with zero RPC wait. */
+/** Save top feed rows locally so the next open (or an offline open) starts playing with zero RPC wait. */
 export function writeCachedFeedPool(rows: FeedPlayRow[]): void {
   if (!rows.length) return;
   try {
-    localStorage.setItem(FEED_POOL_CACHE_KEY, JSON.stringify({ t: Date.now(), rows: rows.slice(0, 80) }));
+    localStorage.setItem(FEED_POOL_CACHE_KEY, JSON.stringify({ t: Date.now(), rows: rows.slice(0, 120) }));
   } catch { /* storage full or private mode */ }
 }
 
 async function fetchGlobalFeedRaw(limit = 1000): Promise<FeedPlayRow[]> {
   // PLA-52: feed_pool & feed_plays are public (zero PII) so logged-out coaches can watch the live feed.
   // PLA-37: the whole candidate pool (the app ranks it per coach); older servers fall back.
-  const pool = await supabase.rpc("feed_pool", { max_rows: limit });
-  if (!pool.error && Array.isArray(pool.data)) {
-    const rows = pool.data as FeedPlayRow[];
-    writeCachedFeedPool(rows);
-    return rows;
-  }
-  const { data, error } = await supabase.rpc("feed_plays", { max_rows: Math.min(limit, 200) });
-  if (error || !data) return [];
-  const rows = data as FeedPlayRow[];
-  writeCachedFeedPool(rows);
-  return rows;
+  try {
+    const pool = await supabase.rpc("feed_pool", { max_rows: limit });
+    if (!pool.error && Array.isArray(pool.data) && pool.data.length) {
+      const rows = pool.data as FeedPlayRow[];
+      writeCachedFeedPool(rows);
+      return rows;
+    }
+    const { data, error } = await supabase.rpc("feed_plays", { max_rows: Math.min(limit, 200) });
+    if (!error && Array.isArray(data) && data.length) {
+      const rows = data as FeedPlayRow[];
+      writeCachedFeedPool(rows);
+      return rows;
+    }
+  } catch { /* network/offline failure — fall back to cached feed */ }
+  return readCachedFeedPool({ allowStale: true });
 }
 
 /** Kick off feed_pool before React mounts so cold opens don't wait for mount. */
