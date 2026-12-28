@@ -44,6 +44,7 @@ import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT
 // PLA-38: recordFreeShare also signals a completed share to the review prompt.
 import { recordFreeShare } from "./lib/reviewPrompt";
 import ReviewPrompt from "./ReviewPrompt";
+import PushPrePrompt from "./PushPrePrompt";
 import { signalWebReady, installSplashRelease } from "./lib/splash";
 import { cleanCoachName, coachLabel, coachDisplayName, setCoachName, getCoachName, useCoachName, pushCoachNameToAccount, adoptCoachNameFromAccount } from "./lib/coachName";
 import { AuthLanding } from "./AuthLanding";
@@ -11610,6 +11611,8 @@ export default function App() {
         <WelcomeAboard onContinue={() => { if (authed) setScreen({ id: "feed" }); }} />
       {/* PLA-38: day-1 "Enjoying PlaySave?" after a save or share. */}
       <ReviewPrompt authed={authed} />
+      {/* PLA-66: push pre-permission screen (A/B), never over tour, paywall, sign-in or school step. */}
+      <PushPrePrompt authed={authed} />
       </PhoneFrame>
       {activeIntake && !showUpgrade && !(showLimit && !effectivePro) && (
         <FilePlaySheet

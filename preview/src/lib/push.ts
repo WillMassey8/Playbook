@@ -11,9 +11,9 @@ const listeners = new Set<(s: PushStatus) => void>();
 let installed = false;
 
 async function saveToken(token: string, environment: string) {
-  const { data } = await supabase.auth.getSession();
-  if (!data.session) return;
-  await supabase.rpc("register_device_token", { p_token: token, p_environment: environment });
+  // PLA-66: keeps the token if the coach isn't signed in yet, and tracks token_saved.
+  const { saveDeviceToken } = await import("./pushPrePrompt");
+  await saveDeviceToken(token, environment);
 }
 
 /** Install once at app start: listens for native push events and stores the device token. */
@@ -34,6 +34,7 @@ export function installPushBridge() {
 /** Call after sign-in so an already-granted device re-registers under this account. */
 export function refreshPushRegistration() {
   if (NativeBridge.available) NativeBridge.pushStatus();
+  void import("./pushPrePrompt").then(m => m.flushPendingToken()).catch(() => {});
 }
 
 export function onPushStatus(fn: (s: PushStatus) => void) {

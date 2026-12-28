@@ -98,6 +98,79 @@ async function prefsFor(userIds: string[]) {
   return (id: string) => m.get(id) ?? { saves: true, feed: true, updates: true, last_feed_push_at: null };
 }
 
+
+// ─── PLA-66 DRAFT: day-1 / day-3 / day-7 return reminders (A/B wording) ─────────
+// Flag key "playsave-return-reminder-copy"; variant R1/R2/R3 is a stable hash of the user id,
+// so a coach sees the same wording style on day 1, 3 and 7 and opens can be compared per variant.
+// Nothing here runs until the draft migration is applied, the kill switch is turned on,
+// and the paused cron is resumed — all need Will's OK.
+type ReminderVariant = "R1" | "R2" | "R3";
+const REMINDER_FLAG_KEY = "playsave-return-reminder-copy";
+
+function reminderVariant(userId: string): ReminderVariant {
+  let h = 0x811c9dc5;
+  const id = `${REMINDER_FLAG_KEY}:${userId}`;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return (["R1", "R2", "R3"] as ReminderVariant[])[h % 3];
+}
+
+function coachLabelFrom(raw: string): string {
+  const full = String(raw ?? "").replace(/^\s*(head\s+)?coach\b[\s.,:;-]*/i, "").replace(/\s+/g, " ").trim().slice(0, 24);
+  const suffixes = new Set(["jr", "sr", "ii", "iii", "iv"]);
+  const words = full.split(" ").filter(Boolean);
+  if (words.length >= 2) { while (words.length > 1 && suffixes.has(words[words.length - 1].replace(/[.,]+$/, "").toLowerCase())) words.pop(); }
+  let n = words.length >= 2 ? words[words.length - 1].replace(/,+$/, "") : (words[0] ?? "");
+  if (n && n === n.toLowerCase()) n = n.charAt(0).toUpperCase() + n.slice(1);
+  return n ? `Coach ${n}` : "Coach";
+}
+
+const REMINDER_COPY: Record<number, Record<ReminderVariant, (coach: string) => { title: string; body: string }>> = {
+  1: {
+    R1: () => ({ title: "New plays for you", body: "Coaches added new plays since yesterday. Come see what's in the feed." }),
+    R2: (c) => ({ title: `${c}, your feed has new plays`, body: "Tap to watch them and save the ones you like." }),
+    R3: () => ({ title: "Don't miss the new plays", body: "Fresh football plays are waiting in your PlaySave feed." }),
+  },
+  3: {
+    R1: () => ({ title: "New plays for you", body: "It's been a few days. New plays from other coaches are in your feed." }),
+    R2: (c) => ({ title: `${c}, new plays just dropped`, body: "Come back and save a few for this week's practice." }),
+    R3: () => ({ title: "Your playbook could use a new play", body: "See what coaches are saving and add one to your Playbook." }),
+  },
+  7: {
+    R1: () => ({ title: "New plays for you", body: "A week of new plays is waiting in your feed." }),
+    R2: (c) => ({ title: `${c}, check out this week's new plays`, body: "Open PlaySave and save the ones that fit your team." }),
+    R3: () => ({ title: "This week's new plays are in", body: "Last reminder: see what's new and save a play." }),
+  },
+};
+
+async function runReturnReminders(dryRun: boolean) {
+  const { data: settings } = await admin.from("push_reminder_settings").select("enabled").maybeSingle();
+  if (!settings?.enabled && !dryRun) return json({ skipped: "reminders_disabled" });
+  const { data: due, error } = await admin.rpc("push_reminder_candidates");
+  if (error) return json({ error: error.message }, 500);
+  const plan = (due ?? []).map((r: { user_id: string; day: number; coach_name: string }) => {
+    const variant = reminderVariant(r.user_id);
+    const coach = coachLabelFrom(r.coach_name);
+    const copy = REMINDER_COPY[r.day][variant](coach);
+    return { user_id: r.user_id, day: r.day, variant, ...copy };
+  });
+  if (dryRun) return json({ dry_run: true, due: plan.map((p: { user_id: string; day: number; variant: string; title: string; body: string }) => ({ ...p, user_id: p.user_id.slice(0, 8) })) });
+  const out: unknown[] = [];
+  for (const p of plan) {
+    // Claim first (unique user_id+day) so a coach never gets the same day's reminder twice.
+    const { error: claimErr } = await admin.from("push_reminder_log").insert({ user_id: p.user_id, day: p.day, variant: p.variant, title: p.title, body: p.body });
+    if (claimErr) continue;
+    const res = await sendToUsers([p.user_id], {
+      title: p.title, body: p.body,
+      data: { kind: "reminder", pk: "reminder", pv: p.variant, pd: String(p.day), variant: p.variant, day: p.day,
+        url: `playsave://feed?pk=reminder&pv=${p.variant}&pd=${p.day}` },
+    });
+    await admin.from("push_reminder_log").update({ delivered: res.sent, failed: res.failed }).eq("user_id", p.user_id).eq("day", p.day);
+    await admin.from("notification_prefs").upsert({ user_id: p.user_id, last_any_push_at: new Date().toISOString() }, { onConflict: "user_id" });
+    out.push({ user_id: p.user_id.slice(0, 8), day: p.day, variant: p.variant, ...res });
+  }
+  return json({ sent: out.length, results: out });
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   const payload = await req.json().catch(() => ({}));
@@ -116,6 +189,19 @@ Deno.serve(async (req) => {
     const ids = [...new Set((rows ?? []).map((r) => r.user_id))];
     const pref = await prefsFor(ids);
     return json(await sendToUsers(ids.filter((id) => pref(id).updates), { title: payload.title, body: payload.body }));
+  }
+
+  if (payload.type === "return_reminders") {
+    // Service role, or the cron secret header (checked against the vault by the DB).
+    const auth = req.headers.get("Authorization") === `Bearer ${serviceKey}`;
+    let cronOk = false;
+    const cronHeader = req.headers.get("x-cron-secret") ?? "";
+    if (!auth && cronHeader) {
+      const { data: secret } = await admin.rpc("x_feed_cron_secret");
+      cronOk = !!secret && String(secret) === cronHeader;
+    }
+    if (!auth && !cronOk) return json({ error: "forbidden" }, 403);
+    return await runReturnReminders(payload.dry_run === true);
   }
 
   if (payload.type === "play_saved" && typeof payload.play_id === "string") {
@@ -147,7 +233,7 @@ Deno.serve(async (req) => {
         if (n) coach = `Coach ${n}`;
       } catch { /* keep the plain greeting */ }
       results.owner = await sendToUsers([play.user_id], {
-        title: `Saved to your Playbook, ${coach}`, body: title, data: { play_id: play.id, kind: "saved" },
+        title: `Saved to your Playbook, ${coach}`, body: title, data: { play_id: play.id, kind: "saved", pk: "saved", url: `playsave://playbook?pk=saved` },
       });
     }
 
@@ -165,7 +251,7 @@ Deno.serve(async (req) => {
         { onConflict: "user_id", ignoreDuplicates: false },
       );
       results.feed = await sendToUsers(due, {
-        title: "New play in the feed", body: title, data: { play_id: play.id, kind: "feed" },
+        title: "New play in the feed", body: title, data: { play_id: play.id, kind: "feed", pk: "feed", url: `playsave://feed?pk=feed` },
       });
     }
     return json(results);
