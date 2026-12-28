@@ -311,8 +311,9 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
           .order("created_at", { ascending: false }),
       ]);
       if (!myReqRes.error && myReqRes.data) {
-        setMyPendingRequests(myReqRes.data as MyPendingJoinRequest[]);
-      } else {
+        const fetched = myReqRes.data as MyPendingJoinRequest[];
+        setMyPendingRequests(prev => (fetched.length > 0 ? fetched : (fulfillingPendingRef.current ? prev : [])));
+      } else if (!fulfillingPendingRef.current) {
         setMyPendingRequests([]);
       }
       if (error || !data) {
