@@ -312,9 +312,17 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       ]);
       if (!myReqRes.error && myReqRes.data) {
         const fetched = myReqRes.data as MyPendingJoinRequest[];
-        setMyPendingRequests(prev => (fetched.length > 0 ? fetched : (fulfillingPendingRef.current ? prev : [])));
-      } else if (!fulfillingPendingRef.current) {
-        setMyPendingRequests([]);
+        setMyPendingRequests(prev => {
+          if (fetched.length > 0) {
+            return fetched.map(r => {
+              const old = prev.find(p => p.id === r.id || p.staff_id === r.staff_id);
+              return old?.staff_name ? { ...r, staff_name: old.staff_name } : r;
+            });
+          }
+          // Preserve freshly-created optimistic request if refresh raced ahead of insert
+          const recent = prev.filter(p => Date.now() - Date.parse(p.created_at) < 10_000);
+          return recent.length > 0 ? recent : [];
+        });
       }
       if (error || !data) {
         setStaffs([]);
