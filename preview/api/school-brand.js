@@ -99,7 +99,7 @@ async function getStateLinks(st) {
 function parseMaxPrepsPage(html) {
   if (!html) return null;
   const get = (key) => {
-    const m = html.match(new RegExp(`\\\\?"${key}\\\\?"\\s*:\\s*\\\\?"([^"\\\\]+)\\\\?"`));
+    const m = html.match(new RegExp(`\\\\?"${key}\\\\?"\\s*:\\s*\\\\?"((?:[^"\\\\]|\\\\u[0-9a-fA-F]{4})+)\\\\?"`));
     return m ? m[1].replace(/\\u0026/g, "&") : null;
   };
   const mascot = get("schoolMascot");
