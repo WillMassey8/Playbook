@@ -2009,7 +2009,7 @@ function NativeClipVideo({ src, isActive, paused, videoRef, warm = false, warmRa
       if (poolSlot === undefined) gestureVideos.delete(v);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive, paused, src, videoRef, warm, mounted, elReady, poolSlot]);
+  }, [isActive, paused, src, videoRef, warm, warmRank, mounted, elReady, poolSlot]);
 
   // Hold-for-2x. Leaving the clip always drops back to 1x.
   useEffect(() => {
