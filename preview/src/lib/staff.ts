@@ -6,6 +6,7 @@ import { awaitEntitlementSync, announceFreeLimit, FREE_SAVED_EVENT } from "./fre
 import {
   clearPendingSchoolStaff,
   getPendingSchoolStaff,
+  PENDING_SCHOOL_SAVED_EVENT,
   SCHOOL_STAFF_READY_EVENT,
   type SchoolSearchResult,
 } from "./schools";
@@ -177,6 +178,7 @@ type StaffContextValue = {
   pendingJoinRequests: StaffJoinRequest[];
   myPendingRequests: MyPendingJoinRequest[];
   loading: boolean;
+  loadedOnce: boolean;
   currentUserId: string | null;
   isOwner: boolean;
   refresh: () => Promise<void>;
@@ -201,6 +203,7 @@ const StaffCtx = createContext<StaffContextValue>({
   pendingJoinRequests: [],
   myPendingRequests: [],
   loading: false,
+  loadedOnce: false,
   currentUserId: null,
   isOwner: false,
   refresh: async () => {},
@@ -229,6 +232,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
   const [pendingJoinRequests, setPendingJoinRequests] = useState<StaffJoinRequest[]>([]);
   const [myPendingRequests, setMyPendingRequests] = useState<MyPendingJoinRequest[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const fulfillingPendingRef = React.useRef(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
@@ -327,6 +331,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       await loadDetails(chosen);
     } finally {
       setLoading(false);
+      setLoadedOnce(true);
     }
   }, [activeId, loadDetails]);
 
@@ -338,6 +343,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       setStaffPlays([]);
       setPendingJoinRequests([]);
       setMyPendingRequests([]);
+      setLoadedOnce(false);
       return;
     }
     void refresh();
@@ -419,8 +425,8 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     return { ok: true };
   }, [activeStaff?.id, loadDetails]);
 
-  // Deferred school staff fulfillment: runs right after sign-in if the coach picked a school during onboarding.
-  useEffect(() => {
+  // Deferred (or immediate if already signed in) school staff fulfillment.
+  const fulfillPendingSchool = useCallback(() => {
     if (!authed || !currentUserId) return;
     const pending = getPendingSchoolStaff();
     if (!pending || fulfillingPendingRef.current) return;
@@ -442,6 +448,16 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       }
     })();
   }, [authed, currentUserId, createOrRequestSchoolStaff]);
+
+  useEffect(() => {
+    fulfillPendingSchool();
+  }, [fulfillPendingSchool]);
+
+  useEffect(() => {
+    const onSaved = () => fulfillPendingSchool();
+    window.addEventListener(PENDING_SCHOOL_SAVED_EVENT, onSaved);
+    return () => window.removeEventListener(PENDING_SCHOOL_SAVED_EVENT, onSaved);
+  }, [fulfillPendingSchool]);
 
   const joinByToken = useCallback(async (token: string) => {
     const clean = extractJoinToken(token);
@@ -546,6 +562,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         pendingJoinRequests,
         myPendingRequests,
         loading,
+        loadedOnce,
         currentUserId,
         isOwner,
         refresh,

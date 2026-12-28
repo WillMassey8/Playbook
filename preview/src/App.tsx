@@ -1,4 +1,6 @@
 import { OnboardingSchoolStep } from "./firstrun/OnboardingSchoolStep";
+import { PostTourSchoolOnboarding } from "./firstrun/PostTourSchoolOnboarding";
+import { getSavedCoachLevel, schoolOnboardingDone, tourPending } from "./firstrun/flags";
 import {
   clearPendingSchoolStaff,
   levelToSchoolFilter,
@@ -10252,6 +10254,49 @@ function armFirstTourForNewCoach(skipAuth: boolean): void {
   } catch { /* private mode: no tour, Feed still works */ }
 }
 
+
+function PostTourSchoolGate({
+  armedAfterTour,
+  canShow,
+  authed,
+  onDone,
+}: {
+  armedAfterTour: boolean;
+  canShow: boolean;
+  authed: boolean;
+  onDone: () => void;
+}) {
+  const { staffs, myPendingRequests, loading, loadedOnce } = useStaff();
+  const [dismissed, setDismissed] = useState(false);
+
+  if (dismissed || !canShow || schoolOnboardingDone()) return null;
+
+  // 1. New user who just finished the original tutorial
+  const showForNew = armedAfterTour;
+  // 2. Existing signed-in user who already finished the tutorial, has no staff, and no saved level (once)
+  const showForExisting =
+    !armedAfterTour &&
+    authed &&
+    loadedOnce &&
+    !loading &&
+    staffs.length === 0 &&
+    myPendingRequests.length === 0 &&
+    tourDone() &&
+    !tourPending() &&
+    !getSavedCoachLevel();
+
+  if (!showForNew && !showForExisting) return null;
+
+  return (
+    <PostTourSchoolOnboarding
+      onDone={() => {
+        setDismissed(true);
+        onDone();
+      }}
+    />
+  );
+}
+
 export default function App() {
   // ?skip=1 in the URL bypasses the auth screen for quick preview
   const skipAuth = import.meta.env.DEV && new URLSearchParams(window.location.search).get("skip") === "1";
@@ -10371,6 +10416,7 @@ export default function App() {
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, [skipAuth]);
   const [screen, setScreen]   = useState<Screen>({ id:"feed" });
+  const [postTourSchoolArmed, setPostTourSchoolArmed] = useState(false);
   const [showQuickStart, setShowQuickStart] = useState<boolean>(() => {
     try { return new URLSearchParams(window.location.search).get("onboarding") === "1"; } catch { return false; }
   });
@@ -11404,7 +11450,13 @@ export default function App() {
                   )}
                   <FirstRunTour
                     active={screen.id === "feed" && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
-                    onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }} />
+                    onShareSetup={() => { if (NativeBridge.available && shellCan("shareSetup")) NativeBridge.post({ type: "shareSetup", action: "open" }); else navigate({ id: "share-ext" }); }}
+                    onFinished={() => { if (!schoolOnboardingDone()) setPostTourSchoolArmed(true); }} />
+                  <PostTourSchoolGate
+                    armedAfterTour={postTourSchoolArmed}
+                    canShow={screen.id === "feed" && !showQuickStart && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null}
+                    authed={authed}
+                    onDone={() => setPostTourSchoolArmed(false)} />
                   <SaveNudge
                     active={screen.id === "feed" && !authGate && !postAuthBusy && !activeIntake && !pickerReq && !showUpgrade && !showLimit && !pendingMilestone && deepImportUrl == null} />
                   {deepImportUrl != null && (

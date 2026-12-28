@@ -20,3 +20,11 @@ export function tourDone(): boolean { return !forced() && get(TOUR_DONE) === "1"
 export function markTourPending() { set(TOUR_DONE, null); set(TOUR_PENDING, "1"); }
 export function tourPending(): boolean { return forced() || (get(TOUR_PENDING) === "1" && get(TOUR_DONE) !== "1"); }
 export function markTourDone() { set(TOUR_DONE, "1"); set(TOUR_PENDING, null); }
+
+const SCHOOL_ONB_DONE = "playbook.schoolOnboardingDone.v1";
+const COACH_LEVEL_KEY = "playbook.coachLevel.v1";
+
+export function schoolOnboardingDone(): boolean { return get(SCHOOL_ONB_DONE) === "1"; }
+export function markSchoolOnboardingDone() { set(SCHOOL_ONB_DONE, "1"); }
+export function getSavedCoachLevel(): string | null { return get(COACH_LEVEL_KEY); }
+export function saveCoachLevel(level: string) { set(COACH_LEVEL_KEY, level); }

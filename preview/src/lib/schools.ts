@@ -45,6 +45,7 @@ export type PendingSchoolStaff = {
 const PENDING_SCHOOL_KEY = "playbook.pendingSchoolStaff.v1";
 
 export const SCHOOL_STAFF_READY_EVENT = "playsave:school-staff-ready";
+export const PENDING_SCHOOL_SAVED_EVENT = "playsave:pending-school-saved";
 
 export function levelToSchoolFilter(qsLevel: string | null | undefined): SchoolLevel | null {
   if (!qsLevel) return null;
@@ -164,6 +165,9 @@ export function savePendingSchoolStaff(school: SchoolSearchResult): void {
   try {
     const payload: PendingSchoolStaff = { ...school, selectedAt: Date.now() };
     localStorage.setItem(PENDING_SCHOOL_KEY, JSON.stringify(payload));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(PENDING_SCHOOL_SAVED_EVENT, { detail: payload }));
+    }
   } catch { /* ignore */ }
 }
 
