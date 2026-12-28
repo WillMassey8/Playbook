@@ -1532,7 +1532,7 @@ let gestureUnlockInstalled = false;
 const VIDEO_POOL_SIZE = 11;
 /** Neighbours within this distance play muted and loop in the background; the rest of the
  *  warm window is fully buffered with its first frame decoded, and starts on arrival. */
-const FEED_PLAY_RADIUS = 5;
+const FEED_PLAY_RADIUS = 1;
 const videoPool: HTMLVideoElement[] = [];
 
 function configureVideoAttrs(v: HTMLVideoElement) {
@@ -3284,6 +3284,9 @@ function pumpWarmQueue() {
   }
 }
 function warmVideoBytes(raw: string | null | undefined) {
+  // PLA-63: CORS Range byte warmer disabled. It can race the media element request
+  // for the same video.twimg.com URL inside WKWebView.
+  return;
   if (!raw || !/^https:\/\/video\.twimg\.com\//.test(raw) || warmedUrls.has(raw)) return;
   warmedUrls.add(raw);
   warmQueue.push(raw);
