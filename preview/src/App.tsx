@@ -4123,10 +4123,12 @@ type ClipMenuTarget = { play: UserPlayItem; from: Screen; anchor?: MenuAnchor; s
  * ("Remove from Playbook") is last and red. Removing happens at once and an Undo toast
  * stays up for 5 s, so a mistaken remove is one tap to fix.
  */
-function ClipActionsSheet({ target, onClose, onDeleted, onSelect }: {
+function ClipActionsSheet({ target, onClose, onDeleted, onSelect, onRemoved }: {
   target: ClipMenuTarget; onClose: () => void; onDeleted?: () => void;
   /** Shown as "Select" when the grid can enter Select mode. */
   onSelect?: (p: UserPlayItem) => void;
+  /** Viewer: called with the Undo function instead of leaving the viewer. */
+  onRemoved?: (undo: () => void) => void;
 }) {
   const { isDark } = useTheme();
   const toast = useToast();
@@ -4178,19 +4180,21 @@ function ClipActionsSheet({ target, onClose, onDeleted, onSelect }: {
       const raw = staffPlays.find(sp => "staff-" + sp.id === play.id);
       void removeStaffPlay(play.id.replace(/^staff-/, "")).then(r => {
         if (!r.ok) { toast("Couldn't remove this play. Try again."); return; }
-        onDeleted?.();
+        const undo = () => { haptic("light"); void restoreStaffPlays(raw ? [raw] : []).then(ok => { if (!ok) toast("Couldn't undo. Try again."); else window.dispatchEvent(new CustomEvent("pb-viewer-undo", { detail: { id: play.id } })); }); };
+        if (onRemoved) onRemoved(undo); else onDeleted?.();
         toast("Removed from Staff Playbook", {
           duration: 5000,
-          action: raw ? { label: "Undo", onPress: () => { haptic("light"); void restoreStaffPlays([raw]).then(ok => { if (!ok) toast("Couldn't undo. Try again."); }); } } : undefined,
+          action: raw ? { label: "Undo", onPress: undo } : undefined,
         });
       });
       return;
     }
     const snapshot = removePlay(play.id);
-    onDeleted?.();
+    const undo = () => { haptic("light"); if (snapshot) restorePlay(snapshot); window.dispatchEvent(new CustomEvent("pb-viewer-undo", { detail: { id: play.id } })); };
+    if (onRemoved) onRemoved(undo); else onDeleted?.();
     toast("Removed from Playbook", {
       duration: 5000,
-      action: snapshot ? { label: "Undo", onPress: () => { haptic("light"); restorePlay(snapshot); } } : undefined,
+      action: snapshot ? { label: "Undo", onPress: undo } : undefined,
     });
   }
 
@@ -6081,6 +6085,9 @@ function ClipPage({ play, isActive, warm = false, paused, onTogglePause }: {
   );
 }
 
+/** Set when the viewer closed because its last play was removed; Undo reopens that play. */
+let viewerReturn: { from: Screen; playId: string } | null = null;
+
 function ClipPlayerScreen({ playId, from, navigate }:
   { playId:string; from:Screen; navigate:(s:Screen)=>void }) {
   const { isDark } = useTheme();
@@ -6094,26 +6101,118 @@ function ClipPlayerScreen({ playId, from, navigate }:
 
   // Opening a clip enters the whole set it came from, so a coach can keep
   // swiping through the rest of the category instead of backing out each time.
-  const reel = useMemo<FeedPlay[]>(() => {
+  // Keep the list the viewer opened with, so removing the play that was opened doesn't empty it.
+  // Removed plays drop out of this list; Undo puts them back in the same slot.
+  const orderRef = useRef<FeedPlay[] | null>(null);
+
+  const liveReel = useMemo<FeedPlay[]>(() => {
     const catId = (from as { catId?:string } | undefined)?.catId;
+    const staffFrom = !!(from as { staff?: boolean } | undefined)?.staff;
     const source: FeedPlay[] =
       from?.id === "liked"
         ? (allSavedPlays(libraryPlays, feed, likedIds) as FeedPlay[])
+        : catId && staffFrom
+        ? (staffFeedPlays.filter(p => descendantIds(catId).has(p.categoryId)) as FeedPlay[])
         : catId
         ? (playsInCat(catId) as FeedPlay[])
         : (plays as FeedPlay[]);
-    return source.some(p => p.id === playId)
-      ? source
-      : (plays.filter(p => p.id === playId) as FeedPlay[]);
+    if (source.some(p => p.id === playId)) return source;
+    // The opened play was removed: keep the rest of its list so the viewer can move on.
+    if (orderRef.current !== null && source.length > 0) return source;
+    return plays.filter(p => p.id === playId) as FeedPlay[];
     // likedIds is only read to seed the list; re-ordering mid-swipe would be jarring.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [from, plays, playId]);
+
+  if (orderRef.current === null && liveReel.length > 0) orderRef.current = liveReel;
+  const reel = useMemo<FeedPlay[]>(() => {
+    const order = orderRef.current;
+    if (!order) return liveReel;
+    const byId = new Map(liveReel.map(p => [p.id, p] as const));
+    const byUrl = new Map(liveReel.map(p => [p.sourceUrl, p] as const));
+    const staff = order.some(p => p.id.startsWith("staff-"));
+    const out: FeedPlay[] = [];
+    const used = new Set<string>();
+    for (const o of order) {
+      const hit = byId.get(o.id) ?? (staff === o.id.startsWith("staff-") ? byUrl.get(o.sourceUrl) : undefined);
+      if (hit && !used.has(hit.id)) { out.push(hit); used.add(hit.id); }
+    }
+    // Plays saved while the viewer is open go on the end.
+    for (const p of liveReel) if (!used.has(p.id) && !order.some(o => o.id === p.id)) out.push(p);
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveReel]);
+  const reelRef = useRef<FeedPlay[]>(reel);
+  reelRef.current = reel;
 
   const startIdx = Math.max(0, reel.findIndex(p => p.id === playId));
   const [activeIdx, setActiveIdx] = useState(startIdx);
   const [paused, setPaused]       = useState(false);
   const [menu, setMenu]           = useState<ClipMenuTarget | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeIdxRef = useRef(startIdx);
+  activeIdxRef.current = activeIdx;
+  const pendingUndo = useRef<{ id: string; undo: () => void } | null>(null);
+  const leftForEmpty = useRef(false);
+
+  const scrollToIdx = (idx: number) => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = idx * el.clientHeight;
+    setActiveIdx(idx);
+    setPaused(false);
+  };
+
+  // Photos-style: after a delete, the next item slides in (the previous one if it was the last).
+  const onViewerRemoved = (id: string, undo: () => void) => {
+    const list = reelRef.current;
+    const idx = list.findIndex(p => p.id === id);
+    if (idx < 0) return;
+    pendingUndo.current = { id, undo };
+    const cur = activeIdxRef.current;
+    if (list.length <= 1) return; // the empty check below goes back to the list
+    if (idx < cur) { activeIdxRef.current = cur - 1; setActiveIdx(cur - 1); }
+    else if (idx === cur && cur === list.length - 1) { activeIdxRef.current = cur - 1; setActiveIdx(cur - 1); }
+  };
+  const onViewerRemovedRef = useRef(onViewerRemoved);
+  onViewerRemovedRef.current = onViewerRemoved;
+
+  useEffect(() => {
+    const onRemoved = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string; undo: () => void }>).detail;
+      if (d) onViewerRemovedRef.current(d.id, d.undo);
+    };
+    const onUndo = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string }>).detail;
+      if (!d) return;
+      window.setTimeout(() => {
+        const idx = reelRef.current.findIndex(p => p.id === d.id);
+        if (idx >= 0) scrollToIdx(idx);
+      }, 60);
+    };
+    window.addEventListener("pb-viewer-removed", onRemoved);
+    window.addEventListener("pb-viewer-undo", onUndo);
+    return () => { window.removeEventListener("pb-viewer-removed", onRemoved); window.removeEventListener("pb-viewer-undo", onUndo); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // After the list changes, line the scroll up with the play that should be showing.
+  useLayoutEffect(() => {
+    if (reel.length === 0) {
+      if (leftForEmpty.current || orderRef.current === null) return;
+      leftForEmpty.current = true;
+      // Nothing left in this list: go back to the playbook list. Undo reopens this play.
+      if (pendingUndo.current) viewerReturn = { from, playId: pendingUndo.current.id };
+      navigate(from ?? { id:"playbook" });
+      return;
+    }
+    const el = scrollRef.current;
+    if (!el) return;
+    const want = Math.min(activeIdxRef.current, reel.length - 1);
+    if (want !== activeIdxRef.current) { activeIdxRef.current = want; setActiveIdx(want); }
+    const target = want * el.clientHeight;
+    if (Math.abs(el.scrollTop - target) > 2) el.scrollTop = target;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reel]);
 
   // Open on the clip that was tapped rather than the top of the category.
   useEffect(() => {
@@ -6138,6 +6237,10 @@ function ClipPlayerScreen({ playId, from, navigate }:
     return () => el.removeEventListener("scroll", onScroll);
   }, [reel.length]);
 
+  if (reel.length === 0 && leftForEmpty.current) {
+    // Removed the last play in this list (or it is gone): never show the empty "no longer in your playbook" screen.
+    return <div style={{ width:"100%", height:"100%", background:"#000" }} data-testid="viewer-leaving" />;
+  }
   if (reel.length === 0) {
     return (
       <div style={{ width:"100%", height:"100%", background:T.bg,
@@ -6226,7 +6329,7 @@ function ClipPlayerScreen({ playId, from, navigate }:
         <ClipActionsSheet
           target={menu}
           onClose={() => setMenu(null)}
-          onDeleted={() => navigate(from ?? { id:"playbook" })}
+          onRemoved={(undo) => onViewerRemoved(menu.play.id, undo)}
         />
       )}
     </div>
@@ -6279,9 +6382,11 @@ function UnlikeSavedSheet({ play, onClose }: { play: UserPlayItem; onClose: () =
             haptic("warning");
             onClose();
             const snapshot = removePlay(play.id);
+            const undo = () => { haptic("light"); if (snapshot) restorePlay(snapshot); window.dispatchEvent(new CustomEvent("pb-viewer-undo", { detail: { id: play.id } })); };
+            window.dispatchEvent(new CustomEvent("pb-viewer-removed", { detail: { id: play.id, undo } }));
             toast("Removed from Playbook", {
               duration: 5000,
-              action: snapshot ? { label: "Undo", onPress: () => { haptic("light"); restorePlay(snapshot); } } : undefined,
+              action: snapshot ? { label: "Undo", onPress: undo } : undefined,
             });
           }}
             style={{ width:"100%", height:56, border:"none", background:"none", cursor:"pointer",
@@ -10987,6 +11092,7 @@ export default function App() {
   // reload can't bring the play back; the entry stays listed while its Undo toast is up so a
   // library refresh in that window doesn't re-add it. Undo re-saves the clip without counting a save.
   const pendingRemovals = useRef(new Map<string, { play: UserPlayItem; timer: number; committed: boolean }>());
+  const removedIndex = useRef(new Map<string, number>());
   const commitRemoval = (id: string) => {
     const item = pendingRemovals.current.get(id);
     if (!item) return;
@@ -11006,6 +11112,7 @@ export default function App() {
   const removePlay = (id: string) => {
     const removed = USER_PLAYS.find(p => p.id === id);
     if (!removed) return undefined;
+    removedIndex.current.set(id, USER_PLAYS.findIndex(p => p.id === id));
     unlikeKey(removed); // PLA-62: removing a play from the playbook also unlikes it
     USER_PLAYS = USER_PLAYS.filter(p => p.id !== id);
     setUserPlays(USER_PLAYS);
@@ -11023,7 +11130,16 @@ export default function App() {
   };
   // Restore a just-deleted clip without consuming a free save (undo, not a new save).
   const restorePlay = (p: UserPlayItem) => {
-    addPlay(p);
+    // Put it back where it was in the library, so Undo returns it to the same spot in its category.
+    const at = removedIndex.current.get(p.id);
+    if (at === undefined) addPlay(p);
+    else {
+      removedIndex.current.delete(p.id);
+      const rest = USER_PLAYS.filter(x => x.id !== p.id && x.sourceUrl !== p.sourceUrl);
+      rest.splice(Math.min(at, rest.length), 0, p);
+      USER_PLAYS = rest;
+      setUserPlays(USER_PLAYS);
+    }
     markLiked(p.sourceUrl); // PLA-62: Undo puts the like back too
     const pend = pendingRemovals.current.get(p.id);
     if (pend && !pend.committed) {
@@ -11364,6 +11480,19 @@ export default function App() {
   const acknowledgeMilestone = (_m: number) => setPendingMilestone(null);
 
   function navigate(s: Screen) { setScreen(s); }
+
+  // Undo after the last play in a list was removed reopens the viewer on that play.
+  useEffect(() => {
+    const onUndo = (e: Event) => {
+      const d = (e as CustomEvent<{ id: string }>).detail;
+      const back = viewerReturn;
+      if (!d || !back || back.playId !== d.id) return;
+      viewerReturn = null;
+      window.setTimeout(() => setScreen({ id: "clip", playId: d.id, from: back.from }), 40);
+    };
+    window.addEventListener("pb-viewer-undo", onUndo);
+    return () => window.removeEventListener("pb-viewer-undo", onUndo);
+  }, []);
 
   // One sheet at a time (HIG): the paywall replaces the picker.
   useEffect(() => { if (showUpgrade || showLimit) setPickerReq(null); }, [showUpgrade, showLimit]);
