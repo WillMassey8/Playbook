@@ -117,15 +117,53 @@ check("different coaches get varied clips at the same slot", picks.size >= 2, [.
 // Copy.
 const af = { team: "Air Force", play: "QB throwback", category: "Trick Plays", hook: "crazy trick play" };
 const w1 = HL.buildHighlightCopy("W1", af), w2 = HL.buildHighlightCopy("W2", af), w3 = HL.fillCoach(HL.buildHighlightCopy("W3", af, "{last_name}"), "Will Massey");
-check("W1 is a question hook naming team + play", /\?$/.test(w1.title) && w1.title.includes("Air Force") && w1.title.includes("throwback"), w1.title);
-check("W2 statement hook: 'Air Force ran a crazy trick play'", w2.title === "Air Force ran a crazy trick play", w2.title);
+check("W1 is a question hook naming team + play", /\? 🎯$/u.test(w1.title) && w1.title.includes("Air Force") && w1.title.includes("throwback"), w1.title);
+check("W2 statement hook: 'Air Force ran a crazy trick play'", w2.title === "Air Force ran a crazy trick play 🎯", w2.title);
 check("W3 coach angle uses last name", w3.title.startsWith("Coach Massey"), w3.title);
 const noTeam = HL.buildHighlightCopy("W2", { team: null, play: "rocket toss", category: "Jet & Sweep", hook: null });
 check("no team in post -> no team named", !/Alabama|Air Force/.test(noTeam.title) && noTeam.title.includes("rocket toss"), noTeam.title);
 const all = [w1, w2, w3, noTeam];
-check("titles <= ~40 chars and bodies <= 90", all.every(m => m.title.length <= 44 && m.body.length <= 90), JSON.stringify(all.map(m => [m.title.length, m.body.length])));
+check("titles <= ~40 chars and bodies <= 90", all.every(m => HL.titleLength(m.title) <= 40 && m.body.length <= 90), JSON.stringify(all.map(m => [m.title.length, m.body.length])));
 check("never says steal", all.every(m => !/steal/i.test(m.title + m.body)));
 check("W3 without a coach name says plain Coach", HL.fillCoach(HL.buildHighlightCopy("W3", af, "{last_name}"), "").title.startsWith("Coach,") || HL.fillCoach(HL.buildHighlightCopy("W3", af, "{last_name}"), "").title.startsWith("Coach:"));
+
+const emojiCases: [string | null, string, string][] = [
+  ["Trick Plays", "QB throwback", "🎯"],
+  ["RPOs", "RPO", "🔥"],
+  ["Glance RPO", "glance RPO", "🔥"],
+  ["Play Action", "bootleg", "🔥"],
+  ["Pass Coverage", "Cover 1", "🛡️"],
+  ["Pressure & Blitz", "blitz", "🛡️"],
+  ["Fronts & Technique", "defensive front", "🛡️"],
+  ["Defense", "play", "🛡️"],
+  ["Run Defense", "run fit", "🛡️"],
+  ["Inside Zone", "split zone", "💪"],
+  ["Gap Schemes", "power", "💪"],
+  ["QB Runs", "QB run", "💪"],
+  ["Run Plays", "run play", "💪"],
+  ["Screen Game", "screen", "🎯"],
+  ["Pass Plays", "pass play", "🏈"],
+  [null, "play", "🏈"],
+  ["Field Goals", "field goal", "🏈"],
+];
+for (const [category, play, emoji] of emojiCases) {
+  const msgs: HL.HighlightMsg[] = [];
+  for (const arm of HL.COPY_ARMS) {
+    for (const team of ["Kansas City", "North Carolina A&T", null]) {
+      const stored = HL.buildHighlightCopy(arm, { team, play, category, hook: null }, arm === "W3" ? "Coach {last_name}" : undefined);
+      msgs.push(HL.fillCoach(stored, "Will Holsenbeck", { team, play, category }, arm));
+    }
+  }
+  const good = msgs.every(m => {
+    const suffix = " " + emoji;
+    return m.title.endsWith(suffix) && !HL.hasEmoji(m.title.slice(0, -suffix.length)) && !HL.hasEmoji(m.body)
+      && HL.titleLength(m.title) <= 40 && !m.title.includes("…") && !m.title.includes("{last_name}");
+  });
+  check("all arms, " + (category ?? "uncategorized") + ": one ending emoji " + emoji + " and title fits", good, JSON.stringify(msgs));
+}
+const legacy = HL.fillCoach({ title: "🔥 Alabama ran a crazy trick play 🔥", body: "Tap to watch. 🎯" }, "Will Massey",
+  { category: "Trick Plays", team: "Alabama", play: "trick play" }, "W2");
+check("sender leaves exactly one ending emoji", legacy.title === "Alabama ran a crazy trick play 🎯" && legacy.body === "Tap to watch.", JSON.stringify(legacy));
 
 const pl = HL.highlightPayload({ clipId: "bc1fe016-11a9-4b64-8505-2486364eb44f", sourceUrl: "https://x.com/a/status/1" }, "F2", "W1", "42");
 check("payload deep link opens the feed on the clip", pl.url.startsWith("playsave://feed?clip_id=bc1fe016-11a9-4b64-8505-2486364eb44f") && pl.pk === "highlight" && pl.pv === "F2-W1", pl.url);

@@ -13,12 +13,12 @@
  *    HIGHLIGHT_LLM_BASE_URL (default https://api.openai.com/v1; Vercel AI Gateway is
  *    https://ai-gateway.vercel.sh/v1), HIGHLIGHT_LLM_MODEL (default gpt-4o-mini).
  *    With no key it uses the rule-based writer below and marks model = "rules".
- * 4. Validates every line: length, no links/emoji, never "steal", and any team named must appear
+ * 4. Validates every line: length, no links, one category emoji at the end of the title only, never "steal", and any team named must appear
  *    in the post text. Lines that fail fall back to the rule-based writer.
  * 5. Writes JSON for review and, with --sql, INSERT statements for push_highlight_lines
  *    (NOT run anywhere; the table only exists in the DRAFT migration).
  */
-import { buildHighlightCopy, type CopyArm, type LineFacts } from "../functions/_shared/playHighlights.ts";
+import { buildHighlightCopy, highlightEmoji, titleLength, type CopyArm, type LineFacts } from "../functions/_shared/playHighlights.ts";
 
 const SUPABASE_URL = "https://riwjijzjqfdsfocnzria.supabase.co";
 const ANON = "sb_publishable_dDyrNmILRObvGMTsDTLb2g_uj94nVXj";
@@ -133,10 +133,10 @@ const LLM_MODEL = Deno.env.get("HIGHLIGHT_LLM_MODEL") ?? "gpt-4o-mini";
 
 const SYSTEM = `You write push notifications for PlaySave, an iPhone app where football coaches swipe real football play clips and save them to their Playbook.
 For one clip, write three notifications, one per style:
-W1 question hook, like: title "Have you seen that TCU flea flicker?" body "Tap to watch."
-W2 statement hook, like: title "Alabama ran a crazy trick play" body "Tap to watch."
-W3 coach angle, like: title "Coach {last_name}, here's a trick play worth saving" body "Tap to watch and save it." Keep the literal placeholder {last_name}.
-Rules: title at most 40 characters, body at most 90. Name the team or play ONLY if it is in the post text; never invent a team, player or result. No links, no hashtags, no emoji. Plain coach language. Never use the word "steal". Each body ends with a tap-to-watch or save hook.
+W1 question hook, like: title "Have you seen that TCU flea flicker? 🎯" body "Tap to watch."
+W2 statement hook, like: title "Alabama ran a crazy trick play 🎯" body "Tap to watch."
+W3 coach angle, like: title "Coach {last_name}, watch this trick play 🎯" body "Tap to watch and save it." Keep the literal placeholder {last_name}.
+Rules: title at most 40 characters including one space and the ending emoji, body at most 90. For W3, count {last_name} as 8 letters. Name the team or play ONLY if it is in the post text; never invent a team, player or result. No links, no hashtags. Every title in W1, W2 and W3 ends with exactly one emoji, placed after any punctuation. Never put emoji anywhere else in the title or in the body. Use only the emoji given for this clip. Plain coach language. Never use the word "steal". Each body ends with a tap-to-watch or save hook.
 Return JSON only: {"team": string|null, "play": string|null, "W1": {"title","body"}, "W2": {"title","body"}, "W3": {"title","body"}}`;
 
 async function llmLines(post: string, category: string | null): Promise<Record<string, unknown> | null> {
@@ -146,7 +146,7 @@ async function llmLines(post: string, category: string | null): Promise<Record<s
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + LLM_KEY },
       body: JSON.stringify({ model: LLM_MODEL, temperature: 0.7, response_format: { type: "json_object" },
-        messages: [{ role: "system", content: SYSTEM }, { role: "user", content: "Category: " + (category ?? "unknown") + "\nPost text: " + post }] }),
+        messages: [{ role: "system", content: SYSTEM }, { role: "user", content: "Category: " + (category ?? "unknown") + "\nEnding title emoji: " + highlightEmoji(factsFor(post, category)) + "\nPost text: " + post }] }),
     });
     if (!res.ok) return null;
     const j = await res.json();
@@ -154,14 +154,18 @@ async function llmLines(post: string, category: string | null): Promise<Record<s
   } catch { return null; }
 }
 
-export function validate(msg: { title: string; body: string }, post: string): string[] {
+export function validate(msg: { title: string; body: string }, post: string, expectedEmoji?: string): string[] {
   const errs: string[] = [];
-  const t = msg.title.replace(/Coach \{last_name\}|Coach [A-Z][\w'-]+/, "Coach X");
-  if (!msg.title || t.length > 40) errs.push("title_length");
+  const title = msg.title.trim();
+  const ending = title.match(/ (🎯|🔥|🛡️|💪|🏈)$/u);
+  const allowed = !!ending && (!expectedEmoji || ending[1] === expectedEmoji);
+  if (!msg.title || titleLength(title) > 40) errs.push("title_length");
   if (!msg.body || msg.body.length > 90) errs.push("body_length");
   const all = msg.title + " " + msg.body;
   if (/https?:|www\./i.test(all)) errs.push("link");
-  if (new RegExp(EMOJI.source, "u").test(all)) errs.push("emoji");
+  const titleText = allowed && ending ? title.slice(0, title.length - ending[0].length) : title;
+  const hasEmoji = (v: string) => new RegExp(EMOJI.source, "u").test(v);
+  if (!allowed || hasEmoji(titleText) || hasEmoji(msg.body) || /\p{Regional_Indicator}/u.test(titleText + " " + msg.body)) errs.push("emoji");
   if (/steal/i.test(all)) errs.push("steal");
   if (/#\w/.test(all)) errs.push("hashtag");
   for (const team of ALL_TEAMS) {
@@ -202,7 +206,7 @@ if (import.meta.main) {
     for (const arm of ["W1", "W2", "W3"] as CopyArm[]) {
       const cand = llm && typeof llm === "object" ? (llm[arm] as { title: string; body: string } | undefined) : undefined;
       if (cand?.title && cand?.body) {
-        const errs = validate(cand, text);
+        const errs = validate(cand, text, highlightEmoji(facts));
         if (!errs.length) { variants[arm] = { title: cand.title.trim(), body: cand.body.trim(), source: "llm" }; llmUsed++; continue; }
         variants[arm] = { ...rule(arm), source: "rules_fallback", errors: errs }; fallbacks++; continue;
       }

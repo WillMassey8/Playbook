@@ -233,6 +233,72 @@ function fit(s: string, max: number): string {
   return (sp > 10 ? cut.slice(0, sp) : cut).replace(/[,;:\-–]+$/, "") + "…";
 }
 
+/** One emoji per highlight title, chosen from the clip's category (or its play if uncategorized). */
+function emojiForLabel(label: string | null | undefined): string | null {
+  const s = (label ?? "").toLowerCase().replace(/[-_]+/g, " ");
+  if (!s.trim()) return null;
+  if (/\btrick|flea flick|throwback|double pass|philly special|fake punt|fake field goal/.test(s)) return "🎯";
+  if (/defen[sc]|coverage|pressure|\bfronts?\b|blitz|\bcover\b|bracket|run fit/.test(s)) return "🛡️";
+  if (/\brpos?\b|play action|bootleg|\bpap\b/.test(s)) return "🔥";
+  if (/screen|shot play|deep shot/.test(s)) return "🎯";
+  if (/pass|quick game|route|\bmesh\b|\bsmash\b|\bflood\b/.test(s)) return "🏈";
+  if (/\bruns?\b|\brun game\b|\bqb run|\bzone\b|\bgap|\btrap\b|\biso\b|counter|\bpower\b|\bduo\b|sweep|\btoss\b|pin and pull|jet/.test(s)) return "💪";
+  return null;
+}
+
+export function highlightEmoji(f: { category?: string | null; play?: string | null }): string {
+  return emojiForLabel(f.category) ?? (f.category && /field goal|returns?|punt|kick/.test(f.category.toLowerCase()) ? "🏈" : emojiForLabel(f.play)) ?? "🏈";
+}
+
+const TITLE_EMOJI = /(?:\p{Extended_Pictographic}|\p{Emoji_Presentation}|\p{Regional_Indicator}|[\uFE0F\u200D\u20E3\u{1F3FB}-\u{1F3FF}])/gu;
+
+export function hasEmoji(s: string): boolean {
+  return new RegExp(TITLE_EMOJI.source, "u").test(s);
+}
+
+export function stripEmoji(s: string): string {
+  if (!hasEmoji(s)) return s;
+  return s.replace(TITLE_EMOJI, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Visible length: the ending emoji counts as one character. */
+export function titleLength(s: string): number {
+  const t = s.replace("{last_name}", "Thompson");
+  const m = t.match(/ (🎯|🔥|🛡️|💪|🏈|🤝|✅)$/u);
+  return m ? [...t.slice(0, t.length - m[0].length)].length + 2 : [...t].length;
+}
+
+/** Shorten the wording before giving it a single ending emoji; the emoji never gets cut off. */
+export function withTitleEmoji(title: string, emoji: string, fallback?: string): string {
+  let t = stripEmoji(title).trim();
+  const max = TITLE_MAX - 2;
+  const len = (s: string) => s.replace("{last_name}", "Thompson").length;
+  const steps: ((s: string) => string)[] = [
+    (s) => s.replace(/^Have you (seen|noticed) (that|this) /, "Seen $2 "),
+    (s) => s.replace(/ yet\?$/, "?"),
+    (s) => s.replace(/^Coach [^,:]+, /, (m) => m.replace(/, $/, ": ")),
+    (s) => s.replace(/^Coach [^,:]+: here's /, (m) => m.replace(": here's", ",")),
+    (s) => s.replace(/\b(a|an) (.+) worth saving$/, (_m, _a, play) => "watch this " + play),
+  ];
+  for (const step of steps) {
+    if (len(t) <= max) break;
+    t = step(t);
+  }
+  if (len(t) > max && /^Coach\b[^,:]*[,:] /.test(t)) {
+    const rest = t.replace(/^Coach\b[^,:]*[,:] /, "");
+    t = "Coach, " + rest;
+  }
+  if (len(t) > max && fallback) t = stripEmoji(fallback);
+  if (len(t) > max && /^Coach\b[^,:]*[,:] /.test(t)) t = "Coach, " + t.replace(/^Coach\b[^,:]*[,:] /, "");
+  if (len(t) > max) {
+    const words = t.split(" ");
+    while (words.length > 1 && len(words.join(" ")) > max) words.pop();
+    t = words.join(" ").replace(/[,;:\-–]+$/, "");
+    if (len(t) > max) t = t.slice(0, max);
+  }
+  return t ? t + " " + emoji : emoji;
+}
+
 /**
  * Build the notification for one wording arm. Falls back gracefully when team or play is unknown.
  * coachName may be the literal "{last_name}" to produce a template stored in push_highlight_lines;
@@ -244,45 +310,67 @@ export function buildHighlightCopy(arm: CopyArm, f: LineFacts, coachName?: strin
   const phrase = playPhrase(f.play, f.category);
   const defense = DEFENSE.test(((f.category ?? "") + " " + phrase).toLowerCase());
   const verb = defense ? "showed" : "ran";
+  const max = TITLE_MAX - 2; // reserve a space and one emoji
   let title = "", body = "";
   if (arm === "W1") {
-    // Question hook: "Have you seen that TCU flea flicker?"
+    // Question hook: "Have you seen that TCU flea flicker? 🎯"
     const opts = [
       team ? "Have you seen that " + team + " " + phrase + "?" : "Have you seen this " + phrase + "?",
       team ? "Seen that " + team + " " + phrase + " yet?" : "Seen this " + phrase + " yet?",
       team ? "Seen that " + team + " " + phrase + "?" : "Seen this " + phrase + "?",
+      team ? team + ": " + phrase + "?" : cap(phrase) + "?",
+      team ? "Seen that " + team + " play?" : "Seen this play yet?",
     ];
-    title = opts.find((o) => o.length <= TITLE_MAX) ?? (team ? "Seen that " + team + " play?" : "Seen this play yet?");
+    title = opts.find((o) => o.length <= max) ?? "Seen this play yet?";
     body = "Tap to watch it, then save it to your Playbook.";
   } else if (arm === "W2") {
-    // Statement hook: "Alabama ran a crazy trick play. Tap to watch"
+    // Statement hook: "Alabama ran a crazy trick play 🎯"
     const hype = f.hook && !defense ? f.hook : null;
     const thing = hype ?? phrase;
     const opts = team
-      ? [team + " " + verb + " " + withArticle(thing), team + " " + verb + " " + withArticle(phrase), team + ": " + withArticle(phrase)]
+      ? [team + " " + verb + " " + withArticle(thing), team + " " + verb + " " + withArticle(phrase), team + ": " + withArticle(phrase), team + ": " + phrase]
       : [cap(withArticle(phrase)) + " worth watching", "A play worth watching"];
-    title = opts.find((o) => o.length <= TITLE_MAX) ?? opts[opts.length - 1];
+    title = opts.find((o) => o.length <= max) ?? "A play worth watching";
     body = "Tap to watch." + (team && hype && phrase !== hype && !hype.includes(phrase) && !phrase.includes(hype) ? " It's " + withArticle(phrase) + "." : "") + " Save it to your Playbook if you like it.";
     if (body.length > BODY_MAX) body = "Tap to watch and save it to your Playbook.";
   } else {
-    // Coach angle: "Coach {last name}, here's a {category} worth saving"
+    // Coach angle: "Coach {last name}, save this {category}"
     const last = coachName === "{last_name}" ? "{last_name}" : coachLastName(coachName);
     const who = last ? "Coach " + last : "Coach";
-    const opts = [who + ", here's " + withArticle(phrase) + " worth saving", who + ", " + withArticle(phrase) + " worth saving", who + ": " + withArticle(phrase) + " worth saving", "Coach, " + withArticle(phrase) + " worth saving", "Coach, here's " + withArticle(phrase) + " worth saving"];
-    const len = (o: string) => o.length - (o.includes("{last_name}") ? MEASURED : 0);
-    title = opts.find((o) => len(o) <= TITLE_MAX + 4) ?? opts[opts.length - 1];
+    const opts = [
+      who + ", here's " + withArticle(phrase) + " worth saving",
+      who + ", " + withArticle(phrase) + " worth saving",
+      who + ", watch this " + phrase,
+      who + ": " + phrase + " worth saving",
+      who + ", see this " + phrase,
+      who + ": " + phrase,
+      "Coach, " + withArticle(phrase) + " worth saving",
+      "Coach, watch this " + phrase,
+      "Coach, watch this play",
+    ];
+    const len = (o: string) => o.replace("{last_name}", "Thompson").length;
+    title = opts.find((o) => len(o) <= max) ?? opts[opts.length - 1];
     body = (team ? team + " " + (defense ? "shows" : "runs") + " it here. " : "") + "Tap to watch and save it to your Playbook.";
   }
-  return { title: (title.includes("{last_name}") ? title : fit(title, TITLE_MAX)), body: fit(body, BODY_MAX) };
+  return { title: withTitleEmoji(title, highlightEmoji(f)), body: fit(stripEmoji(body), BODY_MAX) };
 }
 
 /** Swap the stored {last_name} placeholder for the coach's last name (or drop it). */
-export function fillCoach(msg: HighlightMsg, coachName: string | null | undefined): HighlightMsg {
-  const last = coachLastName(coachName);
-  let title = last ? msg.title.replace("{last_name}", last) : msg.title.replace(/Coach \{last_name\}/, "Coach");
-  if (title.length > TITLE_MAX + 4 && /^Coach \S+, /.test(title)) title = title.replace(/^(Coach \S+), /, "$1: ");
-  if (title.length > TITLE_MAX + 4) title = title.replace(/^Coach \S+[:,] /, "Coach, ");
-  return { title: fit(title, TITLE_MAX + 4), body: msg.body };
+export function fillCoach(msg: HighlightMsg, coachName: string | null | undefined, facts?: Partial<LineFacts>, arm?: CopyArm): HighlightMsg {
+  const last = coachLastName(stripEmoji(coachName ?? ""));
+  let title = last ? msg.title.replace("{last_name}", last) : msg.title.replace(/Coach \{last_name\}/g, "Coach");
+  const existing = title.match(/ (🎯|🔥|🛡️|💪|🏈)$/u)?.[1];
+  const emoji = facts ? highlightEmoji(facts) : existing ?? "🏈";
+  if (titleLength(title) > TITLE_MAX || [...stripEmoji(title)].length > TITLE_MAX - 2) {
+    // Rebuild older cached lines that are too long once the emoji is added.
+    if (facts && arm) {
+      const rebuilt = buildHighlightCopy(arm, {
+        team: facts.team ?? null, play: facts.play ?? null, category: facts.category ?? null, hook: facts.hook ?? null,
+      }, last ? "Coach " + last : "");
+      title = rebuilt.title;
+    }
+  }
+  return { title: withTitleEmoji(title, emoji), body: stripEmoji(msg.body) };
 }
 
 /** Push payload. url is what the PLA-66 native tap patch forwards to the web as pb-deep-link. */

@@ -223,7 +223,10 @@ async function runReturnReminders(dryRun: boolean) {
     const coach = coachLabelFrom(r.coach_name);
     const has_staff = withStaff.has(r.user_id);
     const copy = (has_staff ? REMINDER_COPY : NO_STAFF_REMINDER_COPY)[r.day][variant](coach);
-    return { user_id: r.user_id, day: r.day, variant, has_staff, ...copy };
+    let title = HL.stripEmoji(copy.title);
+    if (title.startsWith("Coach ") && title.length > 38) title = title.replace(/^Coach [^,]+,/, "Coach,");
+    return { user_id: r.user_id, day: r.day, variant, has_staff, ...copy,
+      title: HL.withTitleEmoji(title, "🏈"), body: HL.stripEmoji(copy.body) };
   });
   if (dryRun) return json({ dry_run: true, due: plan.map((p: { user_id: string; day: number; variant: string; title: string; body: string }) => ({ ...p, user_id: p.user_id.slice(0, 8) })) });
   const out: unknown[] = [];
@@ -313,7 +316,15 @@ async function deliverStaff(kind: StaffKind, recipients: string[], refId: string
       if (recent?.length) continue;
     }
     const variant = staffVariant(uid);
-    const msg = await copy(variant, uid);
+    const raw = await copy(variant, uid);
+    const staffEmoji: Record<StaffKind, string> = {
+      staff_play: "🔥", join_request: "🤝", join_approved: "✅", staff_saved_yours: "🎯",
+    };
+    const shortTitles: Record<StaffKind, string> = {
+      staff_play: "New play in your staff Playbook", join_request: "New join request",
+      join_approved: "Request approved", staff_saved_yours: "A coach saved your play",
+    };
+    const msg = { ...raw, title: HL.withTitleEmoji(raw.title, staffEmoji[kind], shortTitles[kind]), body: HL.stripEmoji(raw.body) };
     const { data: log } = await admin.from("push_event_log")
       .insert({ user_id: uid, kind, variant, ref_id: refId, actor_id: actorId, title: msg.title, body: msg.body })
       .select("id").maybeSingle();
@@ -423,7 +434,7 @@ async function runPlayHighlights(dryRun: boolean, nowOverride?: string) {
     admin.from("push_event_log").select("user_id, sent_at").in("user_id", ids).gte("sent_at", since),
     admin.from("push_reminder_log").select("user_id, sent_at").in("user_id", ids).gte("sent_at", since),
     admin.from("plays").select("user_id, source_url").in("user_id", ids),
-    admin.from("push_highlight_lines").select("clip_id, source_url, category_name, quality, w1_title, w1_body, w2_title, w2_body, w3_title, w3_body, approved, x_feed_clips!inner(posted_at, hidden)")
+    admin.from("push_highlight_lines").select("clip_id, source_url, category_name, team, play_name, quality, w1_title, w1_body, w2_title, w2_body, w3_title, w3_body, approved, x_feed_clips!inner(posted_at, hidden)")
       .eq("approved", true).order("generated_at", { ascending: false }).limit(300),
   ]);
   const clips: HL.HighlightClip[] = (lines ?? [])
@@ -458,7 +469,8 @@ async function runPlayHighlights(dryRun: boolean, nowOverride?: string) {
     if (!clip) { skips.no_clip = (skips.no_clip ?? 0) + 1; continue; }
     const l = lineById.get(clip.clipId) as Record<string, string>;
     const k = d.copy.toLowerCase();
-    const msg = HL.fillCoach({ title: l[k + "_title"], body: l[k + "_body"] }, c.coach_name);
+    const facts = { category: (l.category_name as string | null) ?? null, team: (l.team as string | null) ?? null, play: (l.play_name as string | null) ?? null };
+    const msg = HL.fillCoach({ title: l[k + "_title"], body: l[k + "_body"] }, c.coach_name, facts, d.copy);
     plan.push({ user_id: c.user_id, slot: d.slot, local_day: d.localDay, freq: d.freq, copy: d.copy, clip_id: clip.clipId, source_url: clip.sourceUrl, ...msg });
   }
   if (dryRun) return json({ dry_run: true, coaches: ids.length, clips_available: clips.length, planned: plan.length, skips,
