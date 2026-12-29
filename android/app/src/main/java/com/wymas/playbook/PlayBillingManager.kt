@@ -15,7 +15,8 @@ import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
 import com.android.billingclient.api.acknowledgePurchase
-import com.android.billingclient.api.queryProductDetails
+import com.android.billingclient.api.QueryProductDetailsResult
+import com.android.billingclient.api.ProductDetailsResponseListener
 import com.android.billingclient.api.queryPurchasesAsync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +29,7 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 
 /**
- * Google Play Billing Library 7 integration for PlaySave subscriptions.
+ * Google Play Billing Library 8 integration for PlaySave subscriptions.
  *
  * Mirrors iOS StoreManager.swift:
  *   Weekly:  productId = "com.wymas.playbook.sub.individual.weekly",  basePlanId = "weekly"  ($4.99/week, no trial)
@@ -78,6 +79,7 @@ class PlayBillingManager(
 
     private val billingClient: BillingClient = BillingClient.newBuilder(context.applicationContext)
         .setListener(this)
+        .enableAutoServiceReconnection()
         .enablePendingPurchases(
             PendingPurchasesParams.newBuilder()
                 .enableOneTimeProducts()
@@ -98,7 +100,7 @@ class PlayBillingManager(
     fun onResume() {
         scope.launch {
             if (ensureConnected()) {
-                if (productDetailsByPlan.isEmpty()) loadProducts()
+                if (productDetailsByPlan.size < PRODUCT_IDS.size) loadProducts()
                 refreshEntitlements()
             }
         }
@@ -158,13 +160,32 @@ class PlayBillingManager(
             .setProductList(productList)
             .build()
 
-        val result = billingClient.queryProductDetails(params)
-        if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
-            Log.w(TAG, "queryProductDetails failed: ${result.billingResult.debugMessage}")
+        val (billingResult, result) = suspendCancellableCoroutine<Pair<BillingResult, QueryProductDetailsResult>> { cont ->
+            billingClient.queryProductDetailsAsync(params, object : ProductDetailsResponseListener {
+                override fun onProductDetailsResponse(
+                    billingResult: BillingResult,
+                    queryProductDetailsResult: QueryProductDetailsResult
+                ) {
+                    if (cont.isActive) cont.resume(billingResult to queryProductDetailsResult)
+                }
+            })
+        }
+        if (billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+            Log.w(TAG, "queryProductDetails failed: ${billingResult.responseCode} ${billingResult.debugMessage}")
             return
         }
 
-        val list = result.productDetailsList.orEmpty()
+        for (unfetched in result.unfetchedProductList) {
+            Log.w(TAG, "Play product unavailable: ${unfetched.productId} (status ${unfetched.statusCode})")
+            for ((plan, cached) in productDetailsByPlan.entries.toList()) {
+                if (cached.productId == unfetched.productId) {
+                    productDetailsByPlan.remove(plan)
+                    displayPrices.remove(plan)
+                }
+            }
+        }
+
+        val list = result.productDetailsList
         for (details in list) {
             val plan = when (details.productId) {
                 WEEKLY_PRODUCT_ID -> "weekly"
