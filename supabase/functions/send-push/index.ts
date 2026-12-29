@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import * as HL from "../_shared/playHighlights.ts";
+import { factsFor } from "../_shared/highlightLineFacts.ts";
 
 /**
  * send-push — APNs sender for PlaySave.
@@ -218,7 +219,15 @@ async function runReturnReminders(dryRun: boolean) {
   if (error) return json({ error: error.message }, 500);
   const candidates = (due ?? []) as { user_id: string; day: number; coach_name: string }[];
   const withStaff = candidates.length ? await recipientsWithStaff(candidates.map((r) => r.user_id)) : new Set<string>();
-  const plan = candidates.map((r) => {
+  const tzByUser = new Map<string, string | null>();
+  if (candidates.length) {
+    const { data: tzRows } = await admin.from("notification_prefs").select("user_id, tz").in("user_id", candidates.map((r) => r.user_id));
+    for (const row of tzRows ?? []) tzByUser.set(row.user_id as string, (row.tz as string | null) ?? null);
+  }
+  const reminderNow = new Date();
+  const awake = candidates.filter((r) => !HL.inQuietHours(HL.localTime(reminderNow, tzByUser.get(r.user_id) ?? null).minutes));
+  const quietSkipped = candidates.length - awake.length;
+  const plan = awake.map((r) => {
     const variant = reminderVariant(r.user_id);
     const coach = coachLabelFrom(r.coach_name);
     const has_staff = withStaff.has(r.user_id);
@@ -228,7 +237,7 @@ async function runReturnReminders(dryRun: boolean) {
     return { user_id: r.user_id, day: r.day, variant, has_staff, ...copy,
       title: HL.withTitleEmoji(title, "🏈"), body: HL.stripEmoji(copy.body) };
   });
-  if (dryRun) return json({ dry_run: true, due: plan.map((p: { user_id: string; day: number; variant: string; title: string; body: string }) => ({ ...p, user_id: p.user_id.slice(0, 8) })) });
+  if (dryRun) return json({ dry_run: true, quiet_skipped: quietSkipped, due: plan.map((p: { user_id: string; day: number; variant: string; title: string; body: string; has_staff: boolean }) => ({ ...p, user_id: p.user_id.slice(0, 8) })) });
   const out: unknown[] = [];
   for (const p of plan) {
     // Claim first (unique user_id+day) so a coach never gets the same day's reminder twice.
@@ -413,6 +422,40 @@ async function runStaffEvent(payload: Record<string, unknown>) {
 }
 
 
+
+/** Rule-based lines for visible feed clips that do not have a cached line yet. No AI key required. */
+async function ensureHighlightLines(): Promise<number> {
+  const { data: clips, error } = await admin.from("x_feed_clips")
+    .select("id, source_url, category_name, post_text")
+    .eq("hidden", false)
+    .order("created_at", { ascending: false })
+    .limit(1000);
+  if (error || !clips?.length) return 0;
+  const ids = clips.map((c: { id: string }) => c.id);
+  const have = new Set<string>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data: existing } = await admin.from("push_highlight_lines").select("clip_id").in("clip_id", ids.slice(i, i + 200));
+    for (const row of existing ?? []) have.add(row.clip_id as string);
+  }
+  const rows = [];
+  for (const c of clips) {
+    if (have.has(c.id)) continue;
+    const facts = factsFor(String(c.post_text ?? ""), (c.category_name as string | null) ?? null);
+    const w1 = HL.buildHighlightCopy("W1", facts);
+    const w2 = HL.buildHighlightCopy("W2", facts);
+    const w3 = HL.buildHighlightCopy("W3", facts, "Coach {last_name}");
+    rows.push({
+      clip_id: c.id, source_url: c.source_url, category_name: c.category_name, post_text: c.post_text,
+      team: facts.team, play_name: facts.play, quality: facts.quality, model: "rules",
+      w1_title: w1.title, w1_body: w1.body, w2_title: w2.title, w2_body: w2.body, w3_title: w3.title, w3_body: w3.body,
+    });
+  }
+  if (!rows.length) return 0;
+  const { error: insErr } = await admin.from("push_highlight_lines").upsert(rows, { onConflict: "clip_id", ignoreDuplicates: true });
+  if (insErr) console.error("highlight lines fallback failed", insErr.message);
+  return insErr ? 0 : rows.length;
+}
+
 // ─── PLA-67 DRAFT: play highlight pushes (A/B: frequency F1/F2/F3 x wording W1/W2/W3) ──
 // Will, Dec 28 (call): several short hype notifications a day from feed plays, each opening that
 // exact clip. Logic lives in ../_shared/playHighlights.ts. Sends nothing until the DRAFT migration
@@ -427,6 +470,8 @@ async function runPlayHighlights(dryRun: boolean, nowOverride?: string) {
   if (error) return json({ error: error.message }, 500);
   const ids: string[] = (coaches ?? []).map((c: { user_id: string }) => c.user_id);
   if (!ids.length) return json({ dry_run: dryRun, planned: 0, results: [] });
+
+  try { await ensureHighlightLines(); } catch (e) { console.error("highlight lines fallback failed", e instanceof Error ? e.message : String(e)); }
 
   const since = new Date(now.getTime() - 36 * 3600 * 1000).toISOString();
   const [{ data: hlog }, { data: elog }, { data: rlog }, { data: saved }, { data: lines }] = await Promise.all([
@@ -512,6 +557,66 @@ async function runPlayHighlights(dryRun: boolean, nowOverride?: string) {
   return json({ sent: out.length, skips, results: out });
 }
 
+
+/** Dry-run only: recent staff events and the copy each recipient would get. Never claims, logs, or sends. */
+async function previewStaffEvents() {
+  const since = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+  const previews: Record<string, unknown>[] = [];
+  const emoji: Record<string, string> = { staff_play: "🔥", join_request: "🤝", join_approved: "✅", staff_saved_yours: "🎯" };
+  const short: Record<string, string> = {
+    staff_play: "New play in your staff Playbook", join_request: "New join request",
+    join_approved: "Request approved", staff_saved_yours: "A coach saved your play",
+  };
+  const finish = (kind: string, uid: string, raw: { title: string; body: string }) => {
+    const variant = staffVariant(uid);
+    return {
+      user_id: uid.slice(0, 8), variant,
+      title: HL.withTitleEmoji(raw.title, emoji[kind], short[kind]),
+      body: HL.stripEmoji(raw.body),
+    };
+  };
+
+  const { data: plays } = await admin.from("staff_plays")
+    .select("id, staff_id, saved_by, saved_by_name, title, staff_added_at, created_at")
+    .gte("staff_added_at", since).order("staff_added_at", { ascending: false }).limit(8);
+  for (const sp of plays ?? []) {
+    const { data: staff } = await admin.from("staffs").select("name").eq("id", sp.staff_id).maybeSingle();
+    const { data: members } = await admin.from("staff_members").select("user_id").eq("staff_id", sp.staff_id).neq("user_id", sp.saved_by);
+    const ids = [...new Set((members ?? []).map((m: { user_id: string }) => m.user_id))];
+    const actor = actorLabel(sp.saved_by_name && sp.saved_by_name !== "Coach" ? sp.saved_by_name : await coachNameOf(sp.saved_by, sp.staff_id));
+    const staffName = (staff?.name ?? "").trim() || "staff";
+    const play = clip(sp.title, "New play");
+    const copiedOld = new Date(sp.created_at).getTime() < new Date(sp.staff_added_at).getTime() - 10 * 60 * 1000;
+    previews.push({
+      kind: "staff_play", staff: staffName, recipients: ids.length, skipped_as_backfill: copiedOld,
+      messages: ids.map((uid) => finish("staff_play", uid, staffVariant(uid) === "N1"
+        ? { title: actor + " added a play", body: play + " is now in the " + staffName + " Playbook." }
+        : { title: "New play in the " + staffName + " Playbook", body: actor + " added " + play + "." })),
+    });
+  }
+
+  const { data: reqs } = await admin.from("staff_join_requests")
+    .select("id, staff_id, user_id, coach_name, status").order("created_at", { ascending: false }).limit(8);
+  for (const rq of reqs ?? []) {
+    const { data: staff } = await admin.from("staffs").select("name, owner_id").eq("id", rq.staff_id).maybeSingle();
+    if (!staff) continue;
+    const staffName = (staff.name ?? "").trim() || "staff";
+    if (rq.status === "pending" && staff.owner_id !== rq.user_id) {
+      const actor = actorLabel(rq.coach_name && rq.coach_name !== "Coach" ? rq.coach_name : await coachNameOf(rq.user_id));
+      const uid = staff.owner_id as string;
+      previews.push({ kind: "join_request", staff: staffName, recipients: 1, messages: [finish("join_request", uid, staffVariant(uid) === "N1"
+        ? { title: actor + " wants to join your staff", body: "Open PlaySave to approve or decline." }
+        : { title: "New join request", body: actor + " asked to join the " + staffName + " staff." })] });
+    } else if (rq.status === "approved") {
+      const uid = rq.user_id as string;
+      previews.push({ kind: "join_approved", staff: staffName, recipients: 1, messages: [finish("join_approved", uid, staffVariant(uid) === "N1"
+        ? { title: "You're on the " + staffName + " staff", body: "Your request was approved. The staff Playbook is ready for you." }
+        : { title: "Request approved", body: "You joined the " + staffName + " staff. See the plays your staff saved." })] });
+    }
+  }
+  return json({ dry_run: true, staff_pushes_enabled: await staffPushesOn(), events: previews.length, previews });
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   const payload = await req.json().catch(() => ({}));
@@ -556,6 +661,18 @@ Deno.serve(async (req) => {
     }
     if (!auth && !cronOk) return json({ error: "forbidden" }, 403);
     return await runPlayHighlights(payload.dry_run === true, typeof payload.now === "string" ? payload.now : undefined);
+  }
+
+  if (payload.type === "staff_preview") {
+    const auth = req.headers.get("Authorization") === "Bearer " + serviceKey;
+    let cronOk = false;
+    const cronHeader = req.headers.get("x-cron-secret") ?? "";
+    if (!auth && cronHeader) {
+      const { data: secret } = await admin.rpc("x_feed_cron_secret");
+      cronOk = !!secret && String(secret) === cronHeader;
+    }
+    if (!auth && !cronOk) return json({ error: "forbidden" }, 403);
+    return await previewStaffEvents();
   }
 
   if (["staff_play", "join_request", "join_approved", "staff_saved_yours"].includes(payload.type)) {

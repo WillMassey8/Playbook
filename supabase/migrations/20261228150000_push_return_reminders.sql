@@ -89,7 +89,7 @@ grant execute on function public.push_reminder_candidates() to service_role;
 
 -- 5) Hourly cron → send-push { type: "return_reminders" }. Created, then PAUSED.
 -- Uses the same cron secret pattern as x-feed-pull; send-push must check it before sending.
-select cron.schedule(
+select cron.schedule_in_database(
   'push-return-reminders',
   '5 * * * *',
   $job$
@@ -100,6 +100,8 @@ select cron.schedule(
     timeout_milliseconds := 120000
   )
   where exists (select 1 from public.push_reminder_settings s where s.enabled);
-  $job$
+  $job$,
+  'postgres',
+  'postgres',
+  false
 );
-update cron.job set active = false where jobname = 'push-return-reminders';

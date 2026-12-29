@@ -81,7 +81,7 @@ $$;
 revoke all on function public.push_highlight_coaches() from public, anon, authenticated;
 grant execute on function public.push_highlight_coaches() to service_role;
 
-select cron.schedule(
+select cron.schedule_in_database(
   'push-play-highlights',
   '2,17,32,47 * * * *',
   $job$
@@ -92,6 +92,8 @@ select cron.schedule(
     timeout_milliseconds := 120000
   )
   where exists (select 1 from public.push_reminder_settings s where s.highlight_pushes_enabled);
-  $job$
+  $job$,
+  'postgres',
+  'postgres',
+  false
 );
-update cron.job set active = false where jobname = 'push-play-highlights';
