@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PlaySave" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/forest_ink</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="colorPrimary">@color/field_green</item>
+        <item name="colorAccent">@color/burnt_orange</item>
+    </style>
+</resources>
