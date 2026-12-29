@@ -477,6 +477,23 @@ async function runPlayHighlights(dryRun: boolean, nowOverride?: string) {
       data: HL.highlightPayload({ clipId: p.clip_id as string, sourceUrl: p.source_url as string }, p.freq as HL.FreqArm, p.copy as HL.CopyArm, String(row.id)),
     });
     await admin.from("push_highlight_log").update({ delivered: res.sent, failed: res.failed }).eq("id", row.id);
+    if (res.sent > 0) {
+      try {
+        const host = Deno.env.get("POSTHOG_HOST") ?? "https://us.i.posthog.com";
+        await fetch(host.replace(/\/$/, "") + "/capture/", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            api_key: Deno.env.get("POSTHOG_KEY") ?? "phc_sV4c4RE8hgk5mSfPevgBZnNRyuqBet4PJHxYPDyBn3RA",
+            event: "highlight_push_sent",
+            properties: {
+              distinct_id: p.user_id, flag: HL.HIGHLIGHT_FLAG_KEY,
+              variant: HL.variantLabel(p.freq as HL.FreqArm, p.copy as HL.CopyArm),
+              freq_arm: p.freq, copy_arm: p.copy, clip_id: p.clip_id, send_id: String(row.id), delivered: res.sent,
+            },
+          }),
+        });
+      } catch { /* analytics must not stop sending */ }
+    }
     await admin.from("notification_prefs").upsert({ user_id: p.user_id, last_any_push_at: new Date().toISOString() }, { onConflict: "user_id" });
     out.push({ user_id: String(p.user_id).slice(0, 8), variant: HL.variantLabel(p.freq as HL.FreqArm, p.copy as HL.CopyArm), ...res });
   }

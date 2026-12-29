@@ -123,6 +123,16 @@ async function session({ variant = "A", signedIn = true, pushStatus = "notDeterm
 }
 const setStatus = (page, status) => page.evaluate((s) => window.dispatchEvent(new CustomEvent("pb-push-status", { detail: { status: s } })), status);
 const pre = (page) => page.getByTestId("push-preprompt");
+// PLA-67 adds a required consent disclosure to the same screen. Verify it, then check the original copy separately.
+async function preText(s) {
+  const all = await pre(s.page).innerText();
+  const d = s.page.getByTestId("push-pre-highlight-consent");
+  expect(await d.count() === 1, "missing Play highlights consent disclosure");
+  const disclosure = await d.innerText();
+  expect(/play highlights/i.test(disclosure) && /Profile/.test(disclosure), "consent disclosure: " + disclosure);
+  expect(!/steal/i.test(disclosure), "steal in consent disclosure");
+  return all.replace(disclosure, "");
+}
 const oneButton = async (page) => (await pre(page).locator("button").count()) === 1 && (await page.getByTestId("push-pre-no").count()) === 0 && !/not now/i.test(await pre(page).innerText());
 async function saveFromFeed(page) {
   const save = page.locator('[data-testid="feed-save"]').filter({ visible: true }).first();
@@ -145,7 +155,7 @@ await test("A: nothing before the first save; shows after the 1st save; Duolingo
   await pre(s.page).waitFor({ timeout: 8000 });
   await s.page.waitForTimeout(500);
   await shot(s.page, "01-preprompt-A-after-first-save");
-  const txt = await pre(s.page).innerText();
+  const txt = await preText(s);
   expect(await s.page.getByTestId("push-pre-bubble").innerText() === EXPECTED.none.A, "A copy: " + txt);
   expect(!/staff/i.test(txt), "A no-staff copy mentions staff: " + txt);
   expect(/CONTINUE/.test(txt), "buttons");
@@ -233,7 +243,7 @@ await test("B: not on 1st session even after a save; shows on 2nd session", asyn
   await pre(s.page).waitFor({ timeout: 8000 }).catch(async (e) => { console.log("DBGB", await s.page.evaluate(() => localStorage.getItem("pb.pushPre.v1")), (await s.page.locator("body").innerText()).slice(-300).replace(/\n/g, " | ")); await shot(s.page, "dbg-B"); throw e; });
   await s.page.waitForTimeout(400);
   await shot(s.page, "03-preprompt-B-second-session");
-  const txt = await pre(s.page).innerText();
+  const txt = await preText(s);
   expect(/Welcome back!/.test(txt) && await s.page.getByTestId("push-pre-bubble").innerText() === EXPECTED.none.B && /CONTINUE/.test(txt), "B copy: " + txt);
   expect(!/staff/i.test(txt), "B no-staff copy mentions staff: " + txt);
   expect(await oneButton(s.page), "B must have one button");
@@ -255,7 +265,7 @@ await test("C: not after 1st save; shows after 2nd save", async () => {
   await pre(s.page).waitFor({ timeout: 8000 });
   await s.page.waitForTimeout(400);
   await shot(s.page, "04-preprompt-C-after-second-save");
-  const txt = await pre(s.page).innerText();
+  const txt = await preText(s);
   expect(/Nice saves!/.test(txt) && await s.page.getByTestId("push-pre-bubble").innerText() === EXPECTED.none.C && /CONTINUE/.test(txt), "C copy: " + txt);
   expect(!/staff/i.test(txt), "C no-staff copy mentions staff: " + txt);
   expect(await oneButton(s.page), "C must have one button");
@@ -276,7 +286,7 @@ async function checkStaffCase(variant, staff, withStaff) {
     const bubble = (await s.page.getByTestId("push-pre-bubble").innerText()).trim();
     const expected = EXPECTED[withStaff ? "staff" : "none"][variant];
     expect(bubble === expected, `copy: ${bubble}`);
-    const txt = await pre(s.page).innerText();
+    const txt = await preText(s);
     expect(await oneButton(s.page), "must have exactly one CONTINUE button");
     expect((await s.page.getByTestId("push-pre-yes").innerText()).trim() === "CONTINUE", "button text");
     expect(!/feed|drop|steal|sends you/i.test(txt), "bad copy: " + txt);

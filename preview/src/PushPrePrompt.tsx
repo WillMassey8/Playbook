@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
 import { coachLabel } from "./lib/coachName";
 import { hasStaffWithOthers, useStaff } from "./lib/staff";
-import { onPushStatus, type PushStatus } from "./lib/push";
+import { onPushStatus, recordHighlightConsent, type PushStatus } from "./lib/push";
 import {
   FREE_SAVED_EVENT, PREPROMPT_DELAY_MS, prePromptCopy, VARIANT_TIMING,
   assignVariant, eligibility, installOsResultTracking, installPushOpenTracking, markAwaitingOs,
@@ -105,7 +105,7 @@ export default function PushPrePrompt({ authed }: { authed: boolean }) {
     if (!variant) return;
     const s = readPushState(); s.outcome = "yes"; s.outcomeAt = Date.now(); writePushState(s);
     trackPush("push_preprompt_yes", variant, { timing: VARIANT_TIMING[variant], cta: "continue", has_staff: hasStaff });
-    markAwaitingOs(); requestOsPermission();
+    void recordHighlightConsent(); markAwaitingOs(); requestOsPermission();
     setOpen(false);
   }, [variant, hasStaff]);
 
@@ -129,6 +129,9 @@ export default function PushPrePrompt({ authed }: { authed: boolean }) {
       </div>
       <div style={{ flex: 1 }} />
       <div style={{ padding: "0 16px calc(env(safe-area-inset-bottom, 0px) + 14px)" }}>
+        <div data-testid="push-pre-highlight-consent" style={{ textAlign: "center", fontSize: 14, lineHeight: 1.4, color: C.ink, marginBottom: 12 }}>
+          By tapping CONTINUE, you agree that PlaySave can also send you up to 3 play highlights a day: featured plays from the feed. You can turn Play highlights off anytime in Profile.
+        </div>
         <button type="button" data-testid="push-pre-yes" data-haptic="medium" onClick={answer}
           style={{ width: "100%", height: 54, borderRadius: 16, border: "none", cursor: "pointer",
             background: C.field, boxShadow: "0 4px 0 #115226", color: "#FFFFFF", fontFamily: SANS,

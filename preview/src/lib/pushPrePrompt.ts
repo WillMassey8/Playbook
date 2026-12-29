@@ -267,6 +267,7 @@ export function parsePushOpen(href: string | null | undefined): Omit<PushOpen, "
 }
 
 export function recordPushOpen(info: Omit<PushOpen, "at">, via: string) {
+  if (info.kind === "highlight") return; // lib/playHighlight.ts records highlight opens with the clip id
   const variant = info.variant ?? readPushState().variant;
   writeJSON(PUSH_OPEN_KEY, { ...info, variant, at: Date.now() } satisfies PushOpen);
   trackPush("push_opened", variant, { kind: info.kind ?? "unknown", day: info.day ?? null, via,

@@ -9,7 +9,7 @@
 --   * notification_prefs.highlights  the coach's own "Play highlights" toggle (Profile -> Notifications)
 --   * notification_prefs.tz          the coach's IANA time zone, for local send slots and quiet hours
 --   * push_reminder_settings.highlight_pushes_enabled  kill switch, OFF by default
---   * an hourly cron -> send-push { type: "play_highlights" }, created PAUSED
+--   * a cron every 15 minutes -> send-push { type: "play_highlights" }, created PAUSED
 
 create table if not exists public.push_highlight_lines (
   clip_id uuid primary key references public.x_feed_clips(id) on delete cascade,
@@ -50,6 +50,9 @@ alter table public.push_highlight_log enable row level security; -- service role
 
 alter table public.notification_prefs add column if not exists highlights boolean not null default true;
 alter table public.notification_prefs add column if not exists tz text;
+-- Recorded only when the coach continues from the consent disclosure or turns Play highlights on.
+-- Coaches who allowed notifications before this feature shipped get no highlights until they opt in.
+alter table public.notification_prefs add column if not exists highlights_consent_at timestamptz;
 
 create or replace function public.set_my_timezone(p_tz text)
 returns void language plpgsql security definer set search_path = public as $$
@@ -68,7 +71,7 @@ alter table public.push_reminder_settings add column if not exists highlight_pus
 create or replace function public.push_highlight_coaches()
 returns table(user_id uuid, tz text, highlights boolean, last_active_at timestamptz, coach_name text)
 language sql security definer set search_path = public, auth as $$
-  select distinct on (d.user_id) d.user_id, p.tz, coalesce(p.highlights, true), p.last_active_at,
+  select distinct on (d.user_id) d.user_id, p.tz, (coalesce(p.highlights, false) and p.highlights_consent_at is not null), p.last_active_at,
          coalesce(u.raw_user_meta_data->>'coach_name', '')
   from public.device_tokens d
   join auth.users u on u.id = d.user_id
@@ -80,7 +83,7 @@ grant execute on function public.push_highlight_coaches() to service_role;
 
 select cron.schedule(
   'push-play-highlights',
-  '2 * * * *',
+  '2,17,32,47 * * * *',
   $job$
   select net.http_post(
     url := 'https://riwjijzjqfdsfocnzria.supabase.co/functions/v1/send-push',

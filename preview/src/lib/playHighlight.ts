@@ -156,6 +156,28 @@ export function installHighlightDeepLinks() {
     if (!clipId && !sourceUrl) return;
     accept({ clipId: clipId ? String(clipId).replace(/^global-/, "") : undefined, sourceUrl, variant: d.variant ?? d.pv, freq: d.hf ?? d.freq_arm, copy: d.hw ?? d.copy_arm, sendId: d.send_id ?? d.hs, via: "native_event" });
   });
+  // OS permission revoked (authorized -> denied) counts as an opt-out.
+  window.addEventListener("pb-push-status", (e) => {
+    try {
+      const status = (e as CustomEvent).detail?.status as string | undefined;
+      if (!status) return;
+      const key = "pb.highlightOsStatus.v1";
+      const before = localStorage.getItem(key);
+      localStorage.setItem(key, status);
+      if ((before === "authorized" || before === "provisional") && status === "denied") {
+        void supabase.auth.getSession().then(({ data }) => trackHighlightOptOut("os_denied", data.session?.user?.id)).catch(() => {});
+      }
+    } catch { /* ignore */ }
+  });
+  // Keep the time zone current after sign-in.
+  try {
+    supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" && session) {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (tz) window.setTimeout(() => { void supabase.rpc("set_my_timezone", { p_tz: tz }).then(() => {}, () => {}); }, 0);
+      }
+    });
+  } catch { /* ignore */ }
   // Report the phone's time zone so send slots and quiet hours use the coach's local time.
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -200,6 +222,10 @@ export function noteSaveAfterHighlight(savedSourceUrl?: string) {
 }
 
 export function trackHighlightOptOut(reason: "toggle_off" | "os_denied", userId?: string | null) {
-  const a = assignHighlightArms(userId);
-  track("highlight_push_opt_out", { flag: HIGHLIGHT_FLAG_KEY, variant: a.variant, freq_arm: a.freq, copy_arm: a.copy, reason });
+  const send = (id: string | null | undefined) => {
+    const a = assignHighlightArms(id);
+    track("highlight_push_opt_out", { flag: HIGHLIGHT_FLAG_KEY, variant: a.variant, freq_arm: a.freq, copy_arm: a.copy, reason });
+  };
+  if (userId) send(userId);
+  else void supabase.auth.getSession().then(({ data }) => send(data.session?.user?.id)).catch(() => send(null));
 }

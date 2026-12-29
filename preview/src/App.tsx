@@ -18,7 +18,7 @@ import { parsePlaySaveLink, type DeepLink } from "./lib/deepLinks";
 import { installHighlightDeepLinks, peekHighlightTarget, clearHighlightTarget, clipMatches, noteFeedClipShown, noteHighlightClipMissing, noteSaveAfterHighlight, HIGHLIGHT_OPEN_EVENT, trackHighlightOptOut } from "./lib/playHighlight";
 import { canonicalLikeUrl, fetchLikeCounts, fetchOwnLikedUrls, setRemoteLike } from "./lib/likesRemote";
 import { canonicalizeSourceUrl } from "./lib/urls";
-import { installPushBridge, refreshPushRegistration, onPushStatus, loadPrefs, savePrefs, DEFAULT_PREFS, type PushStatus, type NotificationPrefs } from "./lib/push";
+import { installPushBridge, refreshPushRegistration, onPushStatus, loadPrefs, savePrefs, recordHighlightConsent, DEFAULT_PREFS, type PushStatus, type NotificationPrefs } from "./lib/push";
 import {
   deleteAccount,
   signOutAccount,
@@ -6461,7 +6461,7 @@ function NotificationsGroup() {
     const next = { ...prefs, [k]: !cur };
     if (k === "highlights" && cur) { try { trackHighlightOptOut("toggle_off"); } catch { /* ignore */ } }
     setPrefs(next);
-    void savePrefs(next).catch(() => toast("Couldn't save. Try again."));
+    void savePrefs(next, k).catch(() => toast("Couldn't save. Try again."));
   };
   const bell = (c: string) => (
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
@@ -6474,7 +6474,7 @@ function NotificationsGroup() {
       {!enabled ? (
         <SettingsRow iconBg="rgba(255,154,60,0.18)" iconEl={bell("#ff9a3c")} last
           label="Push Notifications" value={status === "denied" ? "Off in Settings" : "Turn on"}
-          onPress={() => status === "denied" ? NativeBridge.openSettings() : NativeBridge.requestPush()} />
+          onPress={() => { if (status === "denied") NativeBridge.openSettings(); else { void recordHighlightConsent().then(() => loadPrefs()).then(setPrefs).catch(() => {}); NativeBridge.requestPush(); } }} />
       ) : (
         <>
           <SettingsRow iconBg="rgba(76,217,100,0.18)" iconEl={bell("#4cd964")}
@@ -6488,7 +6488,7 @@ function NotificationsGroup() {
         </>
       )}
       <div style={{ padding:"2px 16px 10px", fontSize:12, color:"rgba(128,128,128,0.9)" }}>
-        {coachL}, we'll tell you when a play is saved, when your staff adds a play, and send play highlights: standout plays from the feed worth watching and saving. Turn any of these off here anytime.
+        {coachL}, we'll tell you when a play is saved and when your staff adds a play. {enabled ? (prefs.highlights ? 'Play highlights is on: PlaySave sends' : 'If you turn on Play highlights, PlaySave also sends') : 'By turning on Push Notifications, you agree that PlaySave can also send you'} up to 3 play highlights a day: featured plays from the feed. Turn any of these off here anytime.
       </div>
     </SettingsGroup>
   );
