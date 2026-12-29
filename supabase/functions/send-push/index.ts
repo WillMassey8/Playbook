@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import * as HL from "../_shared/playHighlights.ts";
 
 /**
  * send-push — APNs sender for PlaySave.
@@ -400,6 +401,88 @@ async function runStaffEvent(payload: Record<string, unknown>) {
   return json({ error: "bad staff event" }, 400);
 }
 
+
+// ─── PLA-67 DRAFT: play highlight pushes (A/B: frequency F1/F2/F3 x wording W1/W2/W3) ──
+// Will, Dec 28 (call): several short hype notifications a day from feed plays, each opening that
+// exact clip. Logic lives in ../_shared/playHighlights.ts. Sends nothing until the DRAFT migration
+// 20261228210000 is applied, send-push is deployed, highlight_pushes_enabled is on and the paused
+// cron is resumed — all need Will's OK. dry_run returns the plan and never sends.
+async function runPlayHighlights(dryRun: boolean, nowOverride?: string) {
+  const { data: settings } = await admin.from("push_reminder_settings").select("highlight_pushes_enabled").maybeSingle();
+  if (!settings?.highlight_pushes_enabled && !dryRun) return json({ skipped: "highlights_disabled" });
+  const now = dryRun && nowOverride ? new Date(nowOverride) : new Date();
+
+  const { data: coaches, error } = await admin.rpc("push_highlight_coaches");
+  if (error) return json({ error: error.message }, 500);
+  const ids: string[] = (coaches ?? []).map((c: { user_id: string }) => c.user_id);
+  if (!ids.length) return json({ dry_run: dryRun, planned: 0, results: [] });
+
+  const since = new Date(now.getTime() - 36 * 3600 * 1000).toISOString();
+  const [{ data: hlog }, { data: elog }, { data: rlog }, { data: saved }, { data: lines }] = await Promise.all([
+    admin.from("push_highlight_log").select("user_id, clip_id, local_day, slot_min, sent_at").in("user_id", ids),
+    admin.from("push_event_log").select("user_id, sent_at").in("user_id", ids).gte("sent_at", since),
+    admin.from("push_reminder_log").select("user_id, sent_at").in("user_id", ids).gte("sent_at", since),
+    admin.from("plays").select("user_id, source_url").in("user_id", ids),
+    admin.from("push_highlight_lines").select("clip_id, source_url, category_name, quality, w1_title, w1_body, w2_title, w2_body, w3_title, w3_body, approved, x_feed_clips!inner(posted_at, hidden)")
+      .eq("approved", true).order("generated_at", { ascending: false }).limit(300),
+  ]);
+  const clips: HL.HighlightClip[] = (lines ?? [])
+    .filter((l: Record<string, unknown>) => !(l.x_feed_clips as { hidden?: boolean } | null)?.hidden)
+    .map((l: Record<string, unknown>) => ({
+      clipId: l.clip_id as string, sourceUrl: l.source_url as string, category: (l.category_name as string) ?? null,
+      postedAt: ((l.x_feed_clips as { posted_at?: string } | null)?.posted_at) ?? new Date(0).toISOString(), quality: Number(l.quality ?? 0),
+    }));
+  const lineById = new Map((lines ?? []).map((l: Record<string, unknown>) => [l.clip_id as string, l]));
+
+  const plan: Record<string, unknown>[] = [];
+  const skips: Record<string, number> = {};
+  for (const c of coaches ?? []) {
+    const mine = (hlog ?? []).filter((h: { user_id: string }) => h.user_id === c.user_id);
+    const sentSlots: Record<string, number[]> = {};
+    for (const h of mine) (sentSlots[String(h.local_day)] ??= []).push(Number(h.slot_min));
+    const pushesToday = [
+      ...mine.map((h: { sent_at: string }) => h.sent_at),
+      ...(elog ?? []).filter((e: { user_id: string }) => e.user_id === c.user_id).map((e: { sent_at: string }) => e.sent_at),
+      ...(rlog ?? []).filter((e: { user_id: string }) => e.user_id === c.user_id).map((e: { sent_at: string }) => e.sent_at),
+    ];
+    const state: HL.CoachState = {
+      userId: c.user_id, tz: c.tz, hasToken: true, highlightsOn: c.highlights !== false, lastActiveAt: c.last_active_at,
+      coachName: c.coach_name, sentSlots, pushesToday,
+      pushedClipIds: mine.map((h: { clip_id: string }) => h.clip_id),
+      savedSourceUrls: (saved ?? []).filter((s: { user_id: string }) => s.user_id === c.user_id).map((s: { source_url: string }) => s.source_url),
+    };
+    const arms = HL.assignArms(c.user_id);
+    const d = HL.decide(state, now, arms);
+    if (!d.send) { skips[d.reason] = (skips[d.reason] ?? 0) + 1; continue; }
+    const clip = HL.pickClip(clips, state, now, d.slot);
+    if (!clip) { skips.no_clip = (skips.no_clip ?? 0) + 1; continue; }
+    const l = lineById.get(clip.clipId) as Record<string, string>;
+    const k = d.copy.toLowerCase();
+    const msg = HL.fillCoach({ title: l[k + "_title"], body: l[k + "_body"] }, c.coach_name);
+    plan.push({ user_id: c.user_id, slot: d.slot, local_day: d.localDay, freq: d.freq, copy: d.copy, clip_id: clip.clipId, source_url: clip.sourceUrl, ...msg });
+  }
+  if (dryRun) return json({ dry_run: true, coaches: ids.length, clips_available: clips.length, planned: plan.length, skips,
+    plan: plan.map((p) => ({ ...p, user_id: String(p.user_id).slice(0, 8) })) });
+
+  const out: unknown[] = [];
+  for (const p of plan) {
+    // Claim first: unique (user, clip) and (user, day, slot) stop repeats even if two runs overlap.
+    const { data: row, error: claimErr } = await admin.from("push_highlight_log").insert({
+      user_id: p.user_id, clip_id: p.clip_id, source_url: p.source_url, freq_arm: p.freq, copy_arm: p.copy,
+      local_day: p.local_day, slot_min: p.slot, title: p.title, body: p.body,
+    }).select("id").maybeSingle();
+    if (claimErr || !row) continue;
+    const res = await sendToUsers([p.user_id as string], {
+      title: p.title as string, body: p.body as string,
+      data: HL.highlightPayload({ clipId: p.clip_id as string, sourceUrl: p.source_url as string }, p.freq as HL.FreqArm, p.copy as HL.CopyArm, String(row.id)),
+    });
+    await admin.from("push_highlight_log").update({ delivered: res.sent, failed: res.failed }).eq("id", row.id);
+    await admin.from("notification_prefs").upsert({ user_id: p.user_id, last_any_push_at: new Date().toISOString() }, { onConflict: "user_id" });
+    out.push({ user_id: String(p.user_id).slice(0, 8), variant: HL.variantLabel(p.freq as HL.FreqArm, p.copy as HL.CopyArm), ...res });
+  }
+  return json({ sent: out.length, skips, results: out });
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   const payload = await req.json().catch(() => ({}));
@@ -431,6 +514,19 @@ Deno.serve(async (req) => {
     }
     if (!auth && !cronOk) return json({ error: "forbidden" }, 403);
     return await runReturnReminders(payload.dry_run === true);
+  }
+
+  if (payload.type === "play_highlights") {
+    // Service role, or the cron secret header (same check as return_reminders).
+    const auth = req.headers.get("Authorization") === "Bearer " + serviceKey;
+    let cronOk = false;
+    const cronHeader = req.headers.get("x-cron-secret") ?? "";
+    if (!auth && cronHeader) {
+      const { data: secret } = await admin.rpc("x_feed_cron_secret");
+      cronOk = !!secret && String(secret) === cronHeader;
+    }
+    if (!auth && !cronOk) return json({ error: "forbidden" }, 403);
+    return await runPlayHighlights(payload.dry_run === true, typeof payload.now === "string" ? payload.now : undefined);
   }
 
   if (["staff_play", "join_request", "join_approved", "staff_saved_yours"].includes(payload.type)) {

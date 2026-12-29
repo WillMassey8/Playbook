@@ -15,6 +15,7 @@ import { supabase } from "./lib/supabase";
 import { ingestPlayToAccount, fetchRemotePlays, fetchRemoteCategories, fetchGlobalFeed, readCachedFeedPool, saveErrorMessage, type FeedPlayRow, updatePlayCategoryInAccount, deletePlayFromAccount } from "./lib/plays";
 import { searchPlays } from "./lib/searchPlays";
 import { parsePlaySaveLink, type DeepLink } from "./lib/deepLinks";
+import { installHighlightDeepLinks, peekHighlightTarget, clearHighlightTarget, clipMatches, noteFeedClipShown, noteHighlightClipMissing, noteSaveAfterHighlight, HIGHLIGHT_OPEN_EVENT, trackHighlightOptOut } from "./lib/playHighlight";
 import { canonicalLikeUrl, fetchLikeCounts, fetchOwnLikedUrls, setRemoteLike } from "./lib/likesRemote";
 import { canonicalizeSourceUrl } from "./lib/urls";
 import { installPushBridge, refreshPushRegistration, onPushStatus, loadPrefs, savePrefs, DEFAULT_PREFS, type PushStatus, type NotificationPrefs } from "./lib/push";
@@ -2972,6 +2973,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
 
   return (
     <div ref={hold.rootRef} data-testid={isActive ? "feed-card-active" : undefined}
+      data-play-id={play.id} data-source-url={play.sourceUrl}
       style={{ width:"100%", height:"100%", position:"relative",
       overflow:"hidden", background:"#0d0d0f",
       WebkitTouchCallout:"none", WebkitUserSelect:"none", userSelect:"none" }}
@@ -3397,6 +3399,54 @@ function FeedScreen() {
       if (p) prefetchClipAssets(p);
     }
   }, [activeIdx, feedOrder]);
+  // PLA-67: a play highlight push opens the feed on its exact clip. Put that clip where the
+  // coach is looking (replacing the clip on screen), keep the rest of the order, and scroll there.
+  useEffect(() => {
+    let missingTimer = 0;
+    const apply = () => {
+      const t = peekHighlightTarget();
+      if (!t) return;
+      const order = orderRef.current;
+      const pool = (playsRef.current ?? []) as unknown as FeedPlay[];
+      let next = order;
+      let idx = order.findIndex(p => clipMatches(t, p));
+      if (idx < 0) {
+        const hit = pool.find(p => clipMatches(t, p));
+        if (!hit) {
+          // Feed pool may still be loading; give up (and record it) after 12 s.
+          if (!missingTimer) missingTimer = window.setTimeout(() => { missingTimer = 0; const tt = peekHighlightTarget(); if (tt === t) { clearHighlightTarget(); noteHighlightClipMissing(tt); } }, 12000);
+          return;
+        }
+        const cur = activeIdxRef.current;
+        next = order.length ? [...order.slice(0, cur), hit, ...order.slice(cur).filter(p => p.id !== hit.id)] : [hit];
+        idx = Math.min(cur, next.length - 1);
+        orderRef.current = next;
+        setFeedOrder(next);
+      }
+      if (missingTimer) { window.clearTimeout(missingTimer); missingTimer = 0; }
+      clearHighlightTarget();
+      const target = idx;
+      const land = () => {
+        const el = scrollRef.current;
+        if (el && el.clientHeight) el.scrollTop = target * el.clientHeight;
+        activeIdxRef.current = target;
+        setActiveIdx(target);
+        noteFeedClipShown(orderRef.current[target]);
+      };
+      window.requestAnimationFrame(() => { land(); window.setTimeout(land, 120); });
+    };
+    apply();
+    window.addEventListener(HIGHLIGHT_OPEN_EVENT, apply);
+    window.addEventListener("pb-feed-loaded", apply);
+    return () => {
+      window.removeEventListener(HIGHLIGHT_OPEN_EVENT, apply);
+      window.removeEventListener("pb-feed-loaded", apply);
+      if (missingTimer) window.clearTimeout(missingTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plays]);
+  // Report the clip on screen so a push open that lands on its clip is counted.
+  useEffect(() => { noteFeedClipShown(feedOrder[activeIdx]); }, [activeIdx, feedOrder]);
   // Nudge playback immediately whenever the active index advances on swipe.
   useEffect(() => {
     const t = window.setTimeout(() => unlockVideos(), 30);
@@ -6407,7 +6457,9 @@ function NotificationsGroup() {
   if (status === "unavailable") return null;
   const enabled = status === "authorized" || status === "provisional";
   const flip = (k: keyof NotificationPrefs) => {
-    const next = { ...prefs, [k]: !prefs[k] };
+    const cur = k === "highlights" ? prefs.highlights !== false : !!prefs[k];
+    const next = { ...prefs, [k]: !cur };
+    if (k === "highlights" && cur) { try { trackHighlightOptOut("toggle_off"); } catch { /* ignore */ } }
     setPrefs(next);
     void savePrefs(next).catch(() => toast("Couldn't save. Try again."));
   };
@@ -6429,12 +6481,14 @@ function NotificationsGroup() {
             label="Saved clips" value={prefs.saves ? "On" : "Off"} onPress={() => flip("saves")} />
           <SettingsRow iconBg="rgba(92,156,255,0.18)" iconEl={bell("#5c9cff")}
             label="New plays in feed" value={prefs.feed ? "On" : "Off"} onPress={() => flip("feed")} />
-          <SettingsRow iconBg="rgba(181,107,255,0.18)" iconEl={bell("#b56bff")} last
+          <SettingsRow iconBg="rgba(181,107,255,0.18)" iconEl={bell("#b56bff")}
             label="PlaySave updates" value={prefs.updates ? "On" : "Off"} onPress={() => flip("updates")} />
+          <SettingsRow iconBg="rgba(255,154,60,0.18)" iconEl={bell("#ff9a3c")} last
+            label="Play highlights" value={prefs.highlights !== false ? "On" : "Off"} onPress={() => flip("highlights")} />
         </>
       )}
       <div style={{ padding:"2px 16px 10px", fontSize:12, color:"rgba(128,128,128,0.9)" }}>
-        {coachL}, we'll tell you when a play is saved and when new plays hit the feed.
+        {coachL}, we'll tell you when a play is saved, when your staff adds a play, and send play highlights: standout plays from the feed worth watching and saving. Turn any of these off here anytime.
       </div>
     </SettingsGroup>
   );
@@ -11466,6 +11520,17 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, authed]);
 
+  // PLA-67: highlight push opens -> show the feed; FeedScreen then lands on the exact clip.
+  useEffect(() => {
+    installHighlightDeepLinks();
+    const go = () => { if (peekHighlightTarget()) setScreen({ id: "feed" }); };
+    go();
+    window.addEventListener(HIGHLIGHT_OPEN_EVENT, go);
+    const onSave = () => noteSaveAfterHighlight();
+    window.addEventListener("pb-free-saved", onSave);
+    return () => { window.removeEventListener(HIGHLIGHT_OPEN_EVENT, go); window.removeEventListener("pb-free-saved", onSave); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const tabId = ["feed","playbook","profile"].includes(screen.id) ? screen.id : screen.id === "search" ? "playbook" : null;
   // Sign-in / welcome / session-restore screens are always light (chalk), so
   // they need dark status-bar text even though `screen` defaults to the feed.

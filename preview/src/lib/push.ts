@@ -2,8 +2,8 @@ import { supabase } from "./supabase";
 import { NativeBridge } from "./nativeBridge";
 
 export type PushStatus = "authorized" | "denied" | "notDetermined" | "provisional" | "unavailable";
-export type NotificationPrefs = { saves: boolean; feed: boolean; updates: boolean };
-export const DEFAULT_PREFS: NotificationPrefs = { saves: true, feed: true, updates: true };
+export type NotificationPrefs = { saves: boolean; feed: boolean; updates: boolean; highlights?: boolean };
+export const DEFAULT_PREFS: NotificationPrefs = { saves: true, feed: true, updates: true, highlights: true };
 
 // Stays "unavailable" until the native shell answers, so older app builds (no push support) hide the settings.
 let lastStatus: PushStatus = "unavailable";
@@ -44,15 +44,23 @@ export function onPushStatus(fn: (s: PushStatus) => void) {
 }
 
 export async function loadPrefs(): Promise<NotificationPrefs> {
-  const { data } = await supabase.from("notification_prefs").select("saves, feed, updates").maybeSingle();
-  return data ? { saves: data.saves, feed: data.feed, updates: data.updates } : DEFAULT_PREFS;
+  const { data, error } = await supabase.from("notification_prefs").select("saves, feed, updates, highlights").maybeSingle();
+  // highlights only exists once the PLA-67 draft migration is applied; fall back to the old columns.
+  if (error) {
+    const { data: d2 } = await supabase.from("notification_prefs").select("saves, feed, updates").maybeSingle();
+    return d2 ? { saves: d2.saves, feed: d2.feed, updates: d2.updates, highlights: true } : DEFAULT_PREFS;
+  }
+  return data ? { saves: data.saves, feed: data.feed, updates: data.updates, highlights: data.highlights !== false } : DEFAULT_PREFS;
 }
 
 export async function savePrefs(prefs: NotificationPrefs) {
   const { data: u } = await supabase.auth.getUser();
   if (!u.user) return;
-  await supabase.from("notification_prefs").upsert(
-    { user_id: u.user.id, ...prefs, updated_at: new Date().toISOString() },
-    { onConflict: "user_id" },
-  );
+  const row = { user_id: u.user.id, ...prefs, updated_at: new Date().toISOString() };
+  const { error } = await supabase.from("notification_prefs").upsert(row, { onConflict: "user_id" });
+  if (error && "highlights" in row) {
+    const { highlights: _h, ...rest } = row;
+    void _h;
+    await supabase.from("notification_prefs").upsert(rest, { onConflict: "user_id" });
+  }
 }
