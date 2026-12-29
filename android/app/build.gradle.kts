@@ -20,7 +20,7 @@ android {
         applicationId = "com.wymas.playbook"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
+        versionCode = 3
         versionName = "1.0.0"
 
         buildConfigField("String", "APP_URL", "\"https://playbook-pink.vercel.app\"")

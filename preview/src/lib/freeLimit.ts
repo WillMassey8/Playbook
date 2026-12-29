@@ -16,6 +16,7 @@
  * app_settings.entitlement_mode = 'legacy'). Restore lifts the block at once.
  */
 import { supabase } from "./supabase";
+import { isAndroidShell } from "./nativeBridge";
 import { canonicalizeSourceUrl } from "./urls";
 
 export const FREE_ACTION_LIMIT = 5;
@@ -104,6 +105,10 @@ function shellEntitlementJWS(): string[] | undefined {
 export function syncEntitlement(isPro: boolean): Promise<FreeUsage | null> {
   const run = async () => {
     if (!(await signedIn())) return null;
+    // Android shell: the Play purchase tokens are checked by Google on the
+    // server (verify-play-subscription). Never fall back to the legacy
+    // sync_entitlement(true) mirror here, which would trust the client.
+    if (isAndroidShell()) return syncPlayEntitlement();
     const signedTransactions = shellEntitlementJWS();
     if (signedTransactions) {
       try {
@@ -125,6 +130,43 @@ export function syncEntitlement(isPro: boolean): Promise<FreeUsage | null> {
   const p = entitlementSync.catch(() => undefined).then(run);
   entitlementSync = p;
   return p;
+}
+
+type PlayPurchaseToken = { productId: string; purchaseToken: string };
+
+/**
+ * Google Play purchase tokens set by the Android shell right before it fires
+ * pb-entitlement (undefined until the shell's first Play Billing check ends).
+ */
+function shellPlayPurchaseTokens(): PlayPurchaseToken[] | undefined {
+  if (typeof window === "undefined") return undefined;
+  const v = (window as unknown as { __pbPlayPurchaseTokens?: unknown }).__pbPlayPurchaseTokens;
+  if (!Array.isArray(v)) return undefined;
+  return v
+    .filter((p): p is Record<string, unknown> => !!p && typeof p === "object")
+    .filter(p => typeof p.purchaseToken === "string" && (p.purchaseToken as string).length > 0)
+    .map(p => ({ productId: typeof p.productId === "string" ? p.productId : "", purchaseToken: p.purchaseToken as string }))
+    .slice(0, 10);
+}
+
+/**
+ * Android: ask verify-play-subscription to check the device's Play purchases
+ * with Google and to re-check purchases already stored for this account
+ * (renewals, expiries, refunds). On any error, report the server's current
+ * usage instead of trusting the device.
+ */
+async function syncPlayEntitlement(): Promise<FreeUsage | null> {
+  const purchases = shellPlayPurchaseTokens() ?? [];
+  try {
+    const { data, error } = await supabase.functions.invoke("verify-play-subscription", {
+      body: { purchases },
+    });
+    if (!error) {
+      const u = parseUsage(data);
+      if (u) return emitUsage(u);
+    }
+  } catch { /* fall through to the read-only usage fetch */ }
+  return fetchFreeUsage();
 }
 
 /** True when an edge-function error body says the free limit is used up. */
