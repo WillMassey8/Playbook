@@ -208,7 +208,10 @@ export function appleRevokeAuth(timeoutMs = 120_000): Promise<AppleRevokeAuth | 
 
 /** What the native shell build supports (window.__pbShell is injected at
  *  document start by build 11+; older builds have no capabilities list). */
-export type ShellInfo = { version?: string; build?: string; caps?: string[] };
+export type ShellInfo = { version?: string; build?: string; env?: string; platform?: "ios" | "android"; caps?: string[] };
+export function isAndroidShell(): boolean {
+  return shellInfo()?.platform === "android";
+}
 export function shellInfo(): ShellInfo | null {
   if (typeof window === "undefined") return null;
   return (window as unknown as { __pbShell?: ShellInfo }).__pbShell ?? null;

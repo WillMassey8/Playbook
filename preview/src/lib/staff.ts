@@ -169,7 +169,20 @@ export type SaveStaffPlayResult = {
   play?: StaffPlay;
 };
 
+export type StaffMembership = Pick<StaffMember, "staff_id" | "user_id">;
+
+/** True only when the signed-in coach and at least one other coach belong to the same staff. */
+export function hasStaffWithOthers(uid: string | null | undefined, staffs: Pick<Staff, "id">[], members: StaffMembership[]): boolean {
+  if (!uid) return false;
+  return staffs.some(s => {
+    const rows = members.filter(m => m.staff_id === s.id);
+    return rows.some(m => m.user_id === uid) && rows.some(m => !!m.user_id && m.user_id !== uid);
+  });
+}
+
 type StaffContextValue = {
+  /** Known staff memberships across the coach's staffs; empty while unknown. */
+  allStaffMemberships?: StaffMembership[];
   staffs: Staff[];
   activeStaff: Staff | null;
   setActiveStaffId: (id: string) => void;
@@ -230,6 +243,8 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     try { return localStorage.getItem(ACTIVE_STAFF_KEY) || ""; } catch { return ""; }
   });
   const [members, setMembers] = useState<StaffMember[]>([]);
+  const [memberships, setMemberships] = useState<{ uid: string; rows: StaffMembership[] } | null>(null);
+  const membershipRequest = React.useRef(0);
   const [staffPlays, setStaffPlays] = useState<StaffPlay[]>([]);
   const [pendingJoinRequests, setPendingJoinRequests] = useState<StaffJoinRequest[]>([]);
   const [myPendingRequests, setMyPendingRequests] = useState<MyPendingJoinRequest[]>([]);
@@ -248,7 +263,9 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
   }, []);
 
   const loadDetails = useCallback(async (staffId: string | null) => {
+    const request = ++membershipRequest.current;
     if (!staffId) {
+      setMemberships(null);
       setMembers([]);
       setStaffPlays([]);
       setPendingJoinRequests([]);
@@ -258,7 +275,8 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       supabase
         .from("staff_members")
         .select("staff_id, user_id, role, coach_name, joined_at")
-        .eq("staff_id", staffId)
+        // RLS returns only members of staffs the signed-in coach belongs to.
+        // The same single query serves the active Staff page and notification copy.
         .order("joined_at", { ascending: true }),
       supabase
         .from("staff_plays")
@@ -275,12 +293,19 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     if (!mRes.error && mRes.data) {
       // Count each coach once, even if a membership row were ever repeated.
       const seen = new Set<string>();
-      const unique = (mRes.data as StaffMember[]).filter(m => {
+      const rows = mRes.data as StaffMember[];
+      const unique = rows.filter(m => {
+        if (m.staff_id !== staffId) return false;
         if (seen.has(m.user_id)) return false;
         seen.add(m.user_id);
         return true;
       });
       setMembers(unique);
+      const { data: sessionData } = await supabase.auth.getSession();
+      const uid = sessionData.session?.user?.id ?? null;
+      if (request === membershipRequest.current) setMemberships(uid ? { uid, rows } : null);
+    } else if (request === membershipRequest.current) {
+      setMemberships(null);
     }
     if (!pRes.error && pRes.data) setStaffPlays(pRes.data as StaffPlay[]);
     if (!rRes.error && rRes.data) setPendingJoinRequests(rRes.data as StaffJoinRequest[]);
@@ -290,6 +315,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
   const refresh = useCallback(async () => {
     const { data: sessionData } = await supabase.auth.getSession();
     const uid = sessionData.session?.user?.id ?? null;
+    setMemberships(prev => prev && prev.uid !== uid ? null : prev);
     setCurrentUserId(uid);
     setCurrentUserCreatedAt(sessionData.session?.user?.created_at ?? null);
     if (!uid) {
@@ -329,6 +355,8 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         });
       }
       if (error || !data) {
+        ++membershipRequest.current;
+        setMemberships(null);
         setStaffs([]);
         setMembers([]);
         setStaffPlays([]);
@@ -352,6 +380,8 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
     if (!authed) {
       setCurrentUserId(null);
       setCurrentUserCreatedAt(null);
+      ++membershipRequest.current;
+      setMemberships(null);
       setStaffs([]);
       setMembers([]);
       setStaffPlays([]);
@@ -498,6 +528,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
       await refresh();
     } else {
       setMembers(prev => prev.filter(m => m.user_id !== targetUserId));
+      setMemberships(prev => prev ? { ...prev, rows: prev.rows.filter(m => !(m.staff_id === staffId && m.user_id === targetUserId)) } : null);
     }
     return { ok: true };
   }, [currentUserId, refresh]);
@@ -572,6 +603,7 @@ export function StaffProvider({ authed, children }: { authed: boolean; children:
         activeStaff,
         setActiveStaffId,
         members,
+        allStaffMemberships: authed && currentUserId && memberships?.uid === currentUserId ? memberships.rows : [],
         staffPlays,
         pendingJoinRequests,
         myPendingRequests,

@@ -23,6 +23,7 @@ import {
   openExternal,
   typingHaptic,
   type AppleSessionDetail,
+  isAndroidShell,
 } from "../lib/nativeBridge";
 import {
   coachDisplayName,
@@ -129,7 +130,8 @@ export default function SignUpGateSheet({
 }: SignUpGateSheetProps) {
   const swallowGhostTap = useGhostTapGuard();
   const [mode, setMode] = useState<"signup" | "login">("signup");
-  const [view, setView] = useState<"options" | "email" | "checkEmail">("options");
+  const androidShell = isAndroidShell();
+  const [view, setView] = useState<"options" | "email" | "checkEmail">(androidShell ? "email" : "options");
   const [name, setName] = useState(() => getCoachName());
   const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
@@ -569,12 +571,16 @@ export default function SignUpGateSheet({
                 style={{ ...pillBtn, background: C.orange, color: C.white, opacity: loading ? 0.75 : 1 }}>
                 {loading ? "Please wait…" : "Continue"}
               </button>
-              <div style={{ textAlign: "center", fontSize: 17, color: C.sub, margin: "-2px 0" }}>or</div>
-              <button type="button" data-testid="sg-apple-email" className="sg-press" disabled={loading} onClick={startAppleSignIn}
-                style={{ ...pillBtn, background: C.pill, color: C.ink, border: "1px solid " + C.pillBorder }}>
-                <AppleLogo fill={C.ink} />
-                <span>Continue with Apple</span>
-              </button>
+              {!androidShell && (
+                <>
+                  <div style={{ textAlign: "center", fontSize: 17, color: C.sub, margin: "-2px 0" }}>or</div>
+                  <button type="button" data-testid="sg-apple-email" className="sg-press" disabled={loading} onClick={startAppleSignIn}
+                    style={{ ...pillBtn, background: C.pill, color: C.ink, border: "1px solid " + C.pillBorder }}>
+                    <AppleLogo fill={C.ink} />
+                    <span>Continue with Apple</span>
+                  </button>
+                </>
+              )}
               <button type="button" onClick={() => void sendPasswordReset()}
                 style={{ minHeight: 44, background: "none", border: "none", color: C.sub, fontSize: 15, fontWeight: 500, cursor: "pointer" }}>
                 Forgot password?
