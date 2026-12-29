@@ -78,9 +78,22 @@
           "value": "/"
         }
       ]
+    },
+    {
+      "source": "/delete-account.html",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, must-revalidate"
+        }
+      ]
     }
   ],
   "rewrites": [
+    {
+      "source": "/delete-account",
+      "destination": "/delete-account.html"
+    },
     {
       "source": "/privacy",
       "destination": "/privacy.html"
