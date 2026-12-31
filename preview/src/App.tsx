@@ -41,6 +41,12 @@ import { CategoryArt } from "./CategoryArt";
 import { consumeNudgeSaveTap } from "./firstrun/saveNudgeState";
 import { markTourPending, tourDone } from "./firstrun/flags";
 import SignUpGateSheet, { type SignUpTrigger } from "./firstrun/SignUpGateSheet";
+import FirstSaveConfirmation from "./firstrun/FirstSaveConfirmation";
+import {
+  getSignupGateVariant, noteGuestSave, forgetGuestSave, guestSaves, guestSaveCount,
+  playbookAskDone, markPlaybookAskDone, tagSignupGateVariant, trackSignupGate,
+  trackSignupGateFunnel, exposeSignupGate, excludeSignedInCoach,
+} from "./lib/signupGateExperiment";
 import { track, trackScreen, trackClipSaved, trackClipShared, trackCategoryCreated, trackPaywallViewed, trackPlanSelected, trackLimitReached, trackSaveBlockedByLimit, trackFeedClipViewed } from "./lib/analytics";
 import { FREE_ACTION_LIMIT, FREE_LIMIT_EVENT, FREE_SAVED_EVENT, FREE_USAGE_EVENT, fetchFreeUsage, syncEntitlement, type FreeUsage } from "./lib/freeLimit";
 // PLA-38: recordFreeShare also signals a completed share to the review prompt.
@@ -2833,7 +2839,7 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
   const { openPicker }                  = usePicker();
   const toast                           = useToast();
   const { plays: libraryPlays, addPlay: addLibraryPlay, removePlay: removeLibraryPlay, movePlay: moveLibraryPlay } = usePlays();
-  const { tryConsumeSave: gateSave, requireAuth } = useSaveGate();
+  const { tryConsumeSave: gateSave, requireAuth, authed: useSaveGateAuthed } = useSaveGate();
   const { activeStaff, saveToStaff } = useStaff();
   const ownCopy = libraryPlays.find(p => isOwnLibraryPlay(p) && !isInboxPlay(p) && p.sourceUrl === play.sourceUrl);
   useEffect(() => { setSavedTo(ownCopy?.savedAt ?? (play.id.startsWith("user-") || play.id.startsWith("remote-") ? play.savedAt : null)); },
@@ -2851,7 +2857,15 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     const runSavePicker = () => {
       // Over the free limit: show the limit paywall instead of the picker.
       if (!gateSave()) return;
+      const pickerVariant = getSignupGateVariant();
       openPicker({ mode: "save", plays: [play as UserPlayItem],
+      silent: !!requireAuth && !useSaveGateAuthed && pickerVariant !== "A",
+      onPicked: (cat) => {
+        if (!requireAuth || useSaveGateAuthed) return;
+        const v = pickerVariant;
+        if (v === "A") return;
+        window.dispatchEvent(new CustomEvent("pb-guest-first-save", { detail: { folder: cat.name, variant: v } }));
+      },
       onPick: async (_p, cat, dest = "personal") => {
         if (!gateSave()) return { ok: false };
         const wantPersonal = dest === "personal" || dest === "both" || !activeStaff;
@@ -2864,6 +2878,12 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
           created = { ...makeCategorizedPlay(play.sourceUrl, cat.id, cat.name), title: play.title };
           addLibraryPlay(created);
           setSavedTo(cat.name);
+          // PLA-70 arms B/C: a logged-out save lives on this device until the coach signs in.
+          if (!remote.ok && remote.error === "Not signed in" && pickerVariant !== "A") {
+            noteGuestSave({ sourceUrl: play.sourceUrl, title: play.title ?? null, categoryName: cat.name });
+            trackSignupGate("guest_clip_saved", { category: cat.name });
+            trackSignupGateFunnel("anon_save");
+          }
         }
         markLikedOnSave(play.sourceUrl);
         if (wantStaff && activeStaff) {
@@ -2913,6 +2933,15 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
         duration: 5000,
       });
     };
+    // PLA-70 arms B/C: let a logged-out coach save first.
+    if (requireAuth && !useSaveGateAuthed) exposeSignupGate("save");
+    const sgVariant = getSignupGateVariant();
+    if (requireAuth && sgVariant !== "A" && !useSaveGateAuthed) {
+      tagSignupGateVariant();
+      trackSignupGate("guest_save_picker_opened");
+      runSavePicker();
+      return;
+    }
     if (requireAuth && !requireAuth("save", autoSaveAfterAuth)) return;
     runSavePicker();
   }
@@ -10783,6 +10812,10 @@ export default function App() {
   })();
   const bootWaitingForQa = import.meta.env.DEV && !!new URLSearchParams(window.location.search).get("qaLogin");
   const [authed, setAuthed]       = useState(bootSignedIn);
+  // A coach who signs in before receiving an assignment is not enrolled.
+  useEffect(() => {
+    if (authed && !skipAuth) excludeSignedInCoach();
+  }, [authed, skipAuth]);
   const [authReady, setAuthReady] = useState(skipAuth || (!bootWaitingForQa));
   // Native splash hand-off: tell the shell once the first real screen has painted.
   useEffect(() => {
@@ -10894,14 +10927,59 @@ export default function App() {
   // PLA-52: no first-open screens. A new coach lands straight on the Feed (works signed out),
   // gets the original FirstRunTour once, and signs in on the first Save/Share.
   useState(() => { armFirstTourForNewCoach(skipAuth); return true; });
-    const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void | Promise<void>; hero: string | null } | null>(null);
+    const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void | Promise<void>; hero: string | null; playSaved?: boolean } | null>(null);
   const [postAuthBusy, setPostAuthBusy] = useState(false);
+  // PLA-70 arms B/C: confirmation after a logged-out first save.
+  const [firstSaveConfirm, setFirstSaveConfirm] = useState<{ folder: string; variant: "B" | "C" } | null>(null);
+  const guestSyncDone = useRef(false);
   const requireAuth = useCallback((trigger: SignUpTrigger, onAuthed?: () => void | Promise<void>) => {
     if (authed || skipAuth) return true;
+    exposeSignupGate(trigger);
     track("signin_sheet_opened", { source: trigger === "save" && consumeNudgeSaveTap() ? "nudge" : trigger });
     setAuthGate({ trigger, onAuthed, hero: captureFeedHero() });
     return false;
   }, [authed, skipAuth]);
+  // PLA-70: a logged-out save in arm B/C finished → show the playbook confirmation.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent).detail as { folder?: string; variant?: "B" | "C" } | undefined;
+      if (!d || (d.variant !== "B" && d.variant !== "C")) return;
+      trackSignupGate("first_save_confirmation_shown", { folder: d.folder ?? null });
+      setFirstSaveConfirm({ folder: d.folder || "Playbook", variant: d.variant });
+    };
+    window.addEventListener("pb-guest-first-save", on);
+    return () => window.removeEventListener("pb-guest-first-save", on);
+  }, []);
+
+  // PLA-70 arm C: the sign-up sheet waits until the coach opens the Playbook (once per session).
+  useEffect(() => {
+    if (screen.id !== "playbook" || authed || skipAuth) return;
+    if (getSignupGateVariant() !== "C" || guestSaveCount() === 0 || playbookAskDone() || authGate) return;
+    markPlaybookAskDone();
+    tagSignupGateVariant();
+    trackSignupGate("signup_gate_deferred_shown", { place: "playbook" });
+    track("signin_sheet_opened", { source: "playbook" });
+    setAuthGate({ trigger: "playbook", hero: null, playSaved: true });
+  }, [screen.id, authed, skipAuth, authGate]);
+
+  // PLA-70: once the coach signs in, upload plays saved on this device while logged out.
+  useEffect(() => {
+    if (!authed || guestSyncDone.current) return;
+    const pending = guestSaves();
+    if (!pending.length) return;
+    guestSyncDone.current = true;
+    void (async () => {
+      let synced = 0;
+      for (const g of pending) {
+        const res = await ingestPlayToAccount(g.sourceUrl, null, g.title, g.categoryName);
+        if (res.ok || res.error === "duplicate") { forgetGuestSave(g.sourceUrl); synced++; }
+        if (res.limitReached) break;
+      }
+      trackSignupGate("guest_saves_synced", { synced, pending: pending.length });
+      if (synced > 0) trackSignupGateFunnel("anon_saves_migrated", { count: synced, pending: pending.length - synced });
+    })();
+  }, [authed]);
+
   // Analytics: $pageview + screen_name per in-app screen (no ids, no clip data).
   useEffect(() => {
     if (authed || skipAuth) trackScreen(screen.id === "share-ext" ? "how_it_works" : screen.id);
@@ -12006,9 +12084,36 @@ export default function App() {
       />
     )}
 
+    {firstSaveConfirm && (
+      <FirstSaveConfirmation
+        folder={firstSaveConfirm.folder}
+        onContinue={() => {
+          const v = firstSaveConfirm.variant;
+          trackSignupGate("first_save_confirmation_continue");
+          setFirstSaveConfirm(null);
+          if (v === "B" && !authed) {
+            trackSignupGate("signup_gate_after_save_shown");
+            track("signin_sheet_opened", { source: "save" });
+            setAuthGate({ trigger: "save", hero: captureFeedHero(), playSaved: true });
+          }
+        }}
+        onShowInPlaybook={() => {
+          const v = firstSaveConfirm.variant;
+          trackSignupGate("first_save_confirmation_show_playbook");
+          setFirstSaveConfirm(null);
+          navigate({ id: "playbook" });
+          if (v === "B" && !authed) {
+            trackSignupGate("signup_gate_after_save_shown", { via: "show_in_playbook" });
+            track("signin_sheet_opened", { source: "save" });
+            setAuthGate({ trigger: "save", hero: null, playSaved: true });
+          }
+        }}
+      />
+    )}
     {authGate && (
       <SignUpGateSheet
         trigger={authGate.trigger}
+        playSaved={!!authGate.playSaved || (getSignupGateVariant() !== "A" && guestSaveCount() > 0)}
         hero={authGate.hero}
         termsUrl={LEGAL_URLS.terms}
         privacyUrl={LEGAL_URLS.privacy}

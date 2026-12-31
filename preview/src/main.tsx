@@ -7,6 +7,7 @@ import ShareSetupMirror from "./ShareSetupMirror";
 import { supabase } from "./lib/supabase";
 import { warmFeedPool } from "./lib/plays";
 import { initAnalytics } from "./lib/analytics";
+import { initSignupGateExperiment } from "./lib/signupGateExperiment";
 import { initTextSize } from "./lib/textSize";
 import { installGlobalHaptics } from "./lib/haptics";
 import { installInputGuard } from "./lib/inputGuard";
@@ -15,6 +16,7 @@ import { installInputGuard } from "./lib/inputGuard";
 // Start fetching the public play feed immediately in parallel with React boot.
 warmFeedPool(1000);
 initAnalytics(supabase);
+const signupGateReady = initSignupGateExperiment();
 // Follow the iPhone Text Size setting (ease-of-use item 10).
 initTextSize();
 // A haptic on every tap, app-wide (scaled by what was tapped), and no input ever small enough to make iOS zoom.
@@ -23,11 +25,13 @@ installInputGuard();
 
 // PLA-42: /?preview=share-setup renders the web mirror of the native share-bar setup sheet (review / QA only).
 const mirror = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("preview") === "share-setup";
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    {mirror ? <ShareSetupMirror /> : <App />}
-  </StrictMode>
-);
+void signupGateReady.then(() => {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      {mirror ? <ShareSetupMirror /> : <App />}
+    </StrictMode>
+  );
+});
 
 // PLA-58: offline fallback page only (see public/sw.js). Page loads stay network-first.
 if (typeof window !== "undefined" && "serviceWorker" in navigator

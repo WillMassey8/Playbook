@@ -33,6 +33,7 @@ import {
 } from "../lib/coachName";
 import { friendlyEmailAuthError } from "../lib/emailAuth";
 import { tagExperiment, track } from "../lib/analytics";
+import { exposeSignupGate, trackSignupGateFunnel } from "../lib/signupGateExperiment";
 
 export type SignUpTrigger = "save" | "share" | "like" | "playbook" | "profile";
 
@@ -94,6 +95,8 @@ function metaPending(v?: boolean): boolean {
 
 export interface SignUpGateSheetProps {
   trigger: SignUpTrigger;
+  /** PLA-70 arms B/C: the play is already saved on this device; the coach signs up to keep it. */
+  playSaved?: boolean;
   /** Still of the play on screen (video frame or thumbnail), shown as the hero. */
   hero?: string | null;
   termsUrl: string;
@@ -122,6 +125,7 @@ function useGhostTapGuard() {
 
 export default function SignUpGateSheet({
   trigger,
+  playSaved = false,
   hero = null,
   termsUrl,
   privacyUrl,
@@ -146,7 +150,13 @@ export default function SignUpGateSheet({
   const [pendingEmail, setPendingEmail] = useState("");
   const doneRef = useRef(false);
 
+  const trackedGate = useRef<SignUpTrigger | null>(null);
   useEffect(() => {
+    if (trackedGate.current !== trigger) {
+      trackedGate.current = trigger;
+      exposeSignupGate(trigger);
+      trackSignupGateFunnel("gate_shown", { trigger, play_saved: playSaved });
+    }
     track("signup_gate_viewed", { trigger });
     if (trigger === "save") {
       tagExperiment("experiment_exp03_signin_copy", "continuity_v1");
@@ -165,6 +175,7 @@ export default function SignUpGateSheet({
     const isNew = newUser || confirmedLater || (await isNewAccount());
     track("signup_gate_completed", { trigger, method, new_account: isNew });
     track("signin_completed", { method, trigger });
+    trackSignupGateFunnel("signup_completed", { trigger, method, new_account: isNew });
     if (isNew) NativeBridge.metaEvent("CompletedRegistration", { method });
     if (confirmedLater || isNew) metaPending(false);
     void pushCoachNameToAccount();
@@ -347,6 +358,8 @@ export default function SignUpGateSheet({
   const handleClose = () => {
     if (leaving) return;
     haptic("selection");
+    exposeSignupGate(trigger);
+    trackSignupGateFunnel("gate_dismissed", { trigger, play_saved: playSaved });
     track("signup_gate_dismissed", { trigger });
     track("signin_sheet_closed", { trigger });
     setLeaving(true);
@@ -360,7 +373,9 @@ export default function SignUpGateSheet({
     setView("options");
   };
 
-  const copy = COPY[trigger];
+  const copy = playSaved
+    ? { ...COPY[trigger], sub: "Create your account to keep this play and every play you save." }
+    : COPY[trigger];
   const title =
     view === "checkEmail" ? "Check your email" : mode === "login" ? "Log in" : view === "email" ? "Sign up with email" : copy.title;
   const subtitle =
