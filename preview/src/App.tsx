@@ -10919,7 +10919,7 @@ export default function App() {
   // PLA-52: no first-open screens. A new coach lands straight on the Feed (works signed out),
   // gets the original FirstRunTour once, and signs in on the first Save/Share.
   useState(() => { armFirstTourForNewCoach(skipAuth); return true; });
-    const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void | Promise<void>; hero: string | null } | null>(null);
+    const [authGate, setAuthGate] = useState<{ trigger: SignUpTrigger; onAuthed?: () => void | Promise<void>; hero: string | null; playSaved?: boolean } | null>(null);
   const [postAuthBusy, setPostAuthBusy] = useState(false);
   // PLA-70 arms B/C: confirmation after a logged-out first save.
   const [firstSaveConfirm, setFirstSaveConfirm] = useState<{ folder: string; variant: "B" | "C" } | null>(null);
@@ -10950,7 +10950,7 @@ export default function App() {
     tagSignupGateVariant();
     trackSignupGate("signup_gate_deferred_shown", { place: "playbook" });
     track("signin_sheet_opened", { source: "playbook" });
-    setAuthGate({ trigger: "playbook", hero: null });
+    setAuthGate({ trigger: "playbook", hero: null, playSaved: true });
   }, [screen.id, authed, skipAuth, authGate]);
 
   // PLA-70: once the coach signs in, upload plays saved on this device while logged out.
@@ -12084,7 +12084,7 @@ export default function App() {
           if (v === "B" && !authed) {
             trackSignupGate("signup_gate_after_save_shown");
             track("signin_sheet_opened", { source: "save" });
-            setAuthGate({ trigger: "save", hero: captureFeedHero() });
+            setAuthGate({ trigger: "save", hero: captureFeedHero(), playSaved: true });
           }
         }}
         onShowInPlaybook={() => {
@@ -12095,7 +12095,7 @@ export default function App() {
           if (v === "B" && !authed) {
             trackSignupGate("signup_gate_after_save_shown", { via: "show_in_playbook" });
             track("signin_sheet_opened", { source: "save" });
-            setAuthGate({ trigger: "save", hero: null });
+            setAuthGate({ trigger: "save", hero: null, playSaved: true });
           }
         }}
       />
@@ -12103,6 +12103,7 @@ export default function App() {
     {authGate && (
       <SignUpGateSheet
         trigger={authGate.trigger}
+        playSaved={!!authGate.playSaved || (getSignupGateVariant() !== "A" && guestSaveCount() > 0)}
         hero={authGate.hero}
         termsUrl={LEGAL_URLS.terms}
         privacyUrl={LEGAL_URLS.privacy}

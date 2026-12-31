@@ -94,6 +94,8 @@ function metaPending(v?: boolean): boolean {
 
 export interface SignUpGateSheetProps {
   trigger: SignUpTrigger;
+  /** PLA-70 arms B/C: the play is already saved on this device; the coach signs up to keep it. */
+  playSaved?: boolean;
   /** Still of the play on screen (video frame or thumbnail), shown as the hero. */
   hero?: string | null;
   termsUrl: string;
@@ -122,6 +124,7 @@ function useGhostTapGuard() {
 
 export default function SignUpGateSheet({
   trigger,
+  playSaved = false,
   hero = null,
   termsUrl,
   privacyUrl,
@@ -360,7 +363,9 @@ export default function SignUpGateSheet({
     setView("options");
   };
 
-  const copy = COPY[trigger];
+  const copy = playSaved
+    ? { ...COPY[trigger], sub: "Create your account to keep this play and every play you save." }
+    : COPY[trigger];
   const title =
     view === "checkEmail" ? "Check your email" : mode === "login" ? "Log in" : view === "email" ? "Sign up with email" : copy.title;
   const subtitle =
