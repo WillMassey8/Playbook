@@ -42,6 +42,7 @@ import { consumeNudgeSaveTap } from "./firstrun/saveNudgeState";
 import { markTourPending, tourDone } from "./firstrun/flags";
 import SignUpGateSheet, { type SignUpTrigger } from "./firstrun/SignUpGateSheet";
 import FirstSaveConfirmation from "./firstrun/FirstSaveConfirmation";
+import { useSaveButtonExperiment } from "./lib/saveButtonExperiment";
 import {
   getSignupGateVariant, noteGuestSave, forgetGuestSave, guestSaves, guestSaveCount,
   playbookAskDone, markPlaybookAskDone, tagSignupGateVariant, trackSignupGate,
@@ -2974,6 +2975,9 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
     const t = window.setTimeout(() => setNoSoundTip(false), 1600);
     return () => window.clearTimeout(t);
   }, [noSoundTip]);
+  // EXP-04: feed Save button appearance A/B (new coaches only).
+  const exp04SaveButton = useSaveButtonExperiment(isActive, !savedTo);
+
   // ── Seen (PLA-37): 1.5 s on screen counts as watched, so the next open leads with new plays.
   useEffect(() => {
     if (!isActive) return;
@@ -3416,20 +3420,20 @@ const FeedCard = memo(function FeedCard({ play, isActive, warm = false, warmRank
             </span>
           </button>
         ) : (
-          <button type="button" onClick={openSavePicker} data-testid="feed-save"
-            style={{ width:"100%", border:"none", borderRadius:14, minHeight:50,
+          <button type="button" onClick={openSavePicker} data-testid="feed-save" data-save-style={exp04SaveButton ?? undefined}
+            style={{ width:"100%", border:"none", borderRadius:exp04SaveButton === "accent" ? 999 : 14, minHeight:50,
               padding:"14px 16px", cursor:"pointer",
-              background: STEEP.white,
+              background: exp04SaveButton === "accent" ? "#B84400" : STEEP.white,
               boxShadow:"0 4px 24px rgba(0,0,0,0.3)",
               display:"flex", alignItems:"center", justifyContent:"center", gap:8,
               fontFamily: STEEP.sans }}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 1v10M4 7l4 4 4-4" stroke={STEEP.ink} strokeWidth="1.6"
+              <path d="M8 1v10M4 7l4 4 4-4" stroke={exp04SaveButton === "accent" ? "#F3F8F1" : STEEP.ink} strokeWidth="1.6"
                 strokeLinecap="round" strokeLinejoin="round"/>
-              <path d="M2 13h12" stroke={STEEP.ink} strokeWidth="1.6"
+              <path d="M2 13h12" stroke={exp04SaveButton === "accent" ? "#F3F8F1" : STEEP.ink} strokeWidth="1.6"
                 strokeLinecap="round"/>
             </svg>
-            <span style={{ fontSize:15, fontWeight:600, color: STEEP.ink,
+            <span style={{ fontSize:15, fontWeight:600, color: exp04SaveButton === "accent" ? "#F3F8F1" : STEEP.ink,
               letterSpacing:"-0.01em" }}>Save to Playbook</span>
           </button>
         )}
