@@ -8,6 +8,7 @@ import { supabase } from "./lib/supabase";
 import { warmFeedPool } from "./lib/plays";
 import { initAnalytics } from "./lib/analytics";
 import { initSignupGateExperiment } from "./lib/signupGateExperiment";
+import { initTourSaveStepExperiment } from "./lib/tourSaveStepExperiment";
 import { initTextSize } from "./lib/textSize";
 import { installGlobalHaptics } from "./lib/haptics";
 import { installInputGuard } from "./lib/inputGuard";
@@ -17,6 +18,7 @@ import { installInputGuard } from "./lib/inputGuard";
 warmFeedPool(1000);
 initAnalytics(supabase);
 const signupGateReady = initSignupGateExperiment();
+initTourSaveStepExperiment(); // PLA-73: staged tour Save step A/B (flag off → control)
 // Follow the iPhone Text Size setting (ease-of-use item 10).
 initTextSize();
 // A haptic on every tap, app-wide (scaled by what was tapped), and no input ever small enough to make iOS zoom.

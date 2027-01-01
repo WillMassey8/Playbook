@@ -27,6 +27,7 @@ import { useWelcomeOpen } from "./welcomeState";
 import { tagExperiment, track } from "../lib/analytics";
 import { haptic } from "../lib/nativeBridge";
 import { SocialShareVisual } from "./ShareGuideArt";
+import { exposeTourSaveStep, getTourSaveStepVariant, trackTourSaveStep, type TourSaveStepVariant } from "../lib/tourSaveStepExperiment";
 
 const C = { chalk: "#F3F8F1", ink: "#0B2414", orange: "#B84400", field: "#1A7338", sub: "#55705E" };
 const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif";
@@ -89,6 +90,9 @@ export default function FirstRunTour({ active, onShareSetup, onFinished }: { act
   // EXP-02: reveal the Save-step Next button after 3.5 s (Skip stays reachable immediately).
   const [saveNextVisible, setSaveNextVisible] = useState(false);
   const saveStepShownAt = useRef<number>(0);
+  // PLA-73: tour Save step A/B (playsave-tour-save-step-ab, staged). Read once per Save-step visit so
+  // the step never changes look while the coach is on it. Control = the current step, unchanged.
+  const [saveStepVariant, setSaveStepVariant] = useState<TourSaveStepVariant>("control");
 
   const ready = active && !welcomeOpen;
   const step: Step | null = steps ? steps[i] ?? null : null;
@@ -134,6 +138,8 @@ export default function FirstRunTour({ active, onShareSetup, onFinished }: { act
     if (step !== "save" || !ready) { setSaveNextVisible(false); return; }
     saveStepShownAt.current = Date.now();
     tagExperiment("experiment_exp02_tour_save_step", "delayed_next_v1");
+    setSaveStepVariant(getTourSaveStepVariant());
+    exposeTourSaveStep();
     setSaveNextVisible(false);
     const timer = window.setTimeout(() => setSaveNextVisible(true), 3500);
     return () => window.clearTimeout(timer);
@@ -166,7 +172,10 @@ export default function FirstRunTour({ active, onShareSetup, onFinished }: { act
     if (step !== "save") return;
     const onClick = (e: MouseEvent) => {
       const t = e.target as Element | null;
-      if (t?.closest(SAVE_SEL)) awaitingPicker.current = true;
+      if (t?.closest(SAVE_SEL)) {
+        awaitingPicker.current = true;
+        trackTourSaveStep("tour_save_step_save_tapped", { elapsed_ms: Math.max(0, Date.now() - saveStepShownAt.current) });
+      }
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
@@ -256,7 +265,7 @@ export default function FirstRunTour({ active, onShareSetup, onFinished }: { act
   const { root, save, tab } = rects;
   const n = steps!.length, k = i + 1;
   const skip = (
-    <button type="button" data-testid="tour-skip" onClick={() => { tap("light"); finish("skipped"); onFinished?.("skipped", false); }}
+    <button type="button" data-testid="tour-skip" onClick={() => { tap("light"); if (step === "save") trackTourSaveStep("tour_save_step_skip_tapped", { elapsed_ms: Math.max(0, Date.now() - saveStepShownAt.current) }); finish("skipped"); onFinished?.("skipped", false); }}
       style={{ position: "absolute", pointerEvents: "auto", top: "calc(10px + var(--pb-safe-top, env(safe-area-inset-top, 0px)))", right: 14, zIndex: 5,
         minHeight: 36, padding: "0 16px", borderRadius: 999, border: "none", background: "rgba(255,255,255,0.18)", color: "#fff",
         fontFamily: SANS, fontSize: 15, fontWeight: 600, cursor: "pointer", backdropFilter: "blur(12px)", WebkitBackdropFilter: "blur(12px)" }}>
@@ -289,14 +298,35 @@ export default function FirstRunTour({ active, onShareSetup, onFinished }: { act
     const pad = 6, hole = { x: save.x - pad, y: save.y - pad, w: save.w + pad * 2, h: save.h + pad * 2 };
     const cardW = Math.min(root.w - 32, 340);
     const cardBottom = root.h - hole.y + 14;
+    const variantB = saveStepVariant === "variant";
+    const onSaveNext = () => {
+      track("tour_save_next_tapped", { saved: !!document.querySelector('[data-testid="feed-saved-pill"]'), elapsed_ms: Math.max(0, Date.now() - saveStepShownAt.current) });
+      trackTourSaveStep("tour_save_step_continue_tapped", { saved: !!document.querySelector('[data-testid="feed-saved-pill"]'), elapsed_ms: Math.max(0, Date.now() - saveStepShownAt.current) });
+      next("light");
+    };
+    // Variant: tap hand + press ring from the tour's own speed step, landing on the right end of the
+    // real Save to Playbook button. pointer-events none, so the tap still reaches the real button.
+    const handX = hole.x + hole.w - 78, handY = hole.y + hole.h / 2 - 22;
+    // White hand on the burnt-orange EXP-04 pill; forest-ink hand on the white control button, so it shows on both.
+    const accentPill = visibleSave(rootRef.current ?? document.body)?.getAttribute("data-save-style") === "accent";
+    const handInk = accentPill ? "#fff" : C.ink;
     body = (
-      <div data-testid="tour-save" className="frt-fade" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+      <div data-testid="tour-save" data-save-step-variant={saveStepVariant} className="frt-fade" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
         <Blockers root={root} hole={hole} />
         <div aria-hidden="true" className="frt-glow" style={{ position: "absolute", left: hole.x, top: hole.y, width: hole.w, height: hole.h, borderRadius: 20,
           boxShadow: "0 0 0 9999px rgba(0,0,0,0.7)", pointerEvents: "none" }} />
+        {variantB && (
+          <div aria-hidden="true" data-testid="tour-save-hand" style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+            <span className="frt-ring" style={{ position: "absolute", left: handX - 6, top: handY - 6, width: 52, height: 52, borderRadius: 26, border: `2px solid ${accentPill ? "rgba(255,255,255,0.9)" : "rgba(11,36,20,0.75)"}` }} />
+            <span className="frt-hand-press" style={{ position: "absolute", left: handX + 14, top: handY + 16, filter: accentPill ? "drop-shadow(0 2px 6px rgba(0,0,0,0.55))" : "drop-shadow(0 1px 2px rgba(255,255,255,0.9))" }}>{HAND(44, handInk)}</span>
+          </div>
+        )}
         <Card k={k} n={n} bottom={cardBottom} left={(root.w - cardW) / 2} width={cardW} arrowX={hole.x + hole.w / 2 - (root.w - cardW) / 2}
-          title="Save your first play" body="Tap the glowing Save button below. It goes straight to your playbook."
-          action={saveNextVisible ? <button type="button" data-testid="tour-next" className="frt-fade" onClick={() => { track("tour_save_next_tapped", { saved: !!document.querySelector('[data-testid="feed-saved-pill"]'), elapsed_ms: Math.max(0, Date.now() - saveStepShownAt.current) }); next("light"); }} style={quietBtn}>Next</button> : null} />
+          title="Save your first play"
+          body={variantB ? "Tap the Save to Playbook button below. It goes straight to your playbook." : "Tap the glowing Save button below. It goes straight to your playbook."}
+          action={saveNextVisible ? (variantB
+            ? <button type="button" data-testid="tour-next" className="frt-fade" onClick={onSaveNext} style={nextPill}>Next</button>
+            : <button type="button" data-testid="tour-next" className="frt-fade" onClick={onSaveNext} style={quietBtn}>Next</button>) : null} />
         {skip}
       </div>
     );
@@ -359,6 +389,8 @@ export default function FirstRunTour({ active, onShareSetup, onFinished }: { act
   );
 }
 
+/** PLA-73 variant: the same delayed Next, drawn as a visible secondary pill (Binance / MD Vinyl tour cards). */
+const nextPill: React.CSSProperties = { minHeight: 36, margin: "4px 0 6px", padding: "0 20px", borderRadius: 999, border: "1.5px solid rgba(11,36,20,0.22)", background: "rgba(11,36,20,0.06)", color: C.ink, fontFamily: SANS, fontSize: 16, fontWeight: 700, cursor: "pointer" };
 const quietBtn: React.CSSProperties = { minHeight: 44, padding: "0 4px 0 16px", background: "none", border: "none", color: C.ink, fontFamily: SANS, fontSize: 16, fontWeight: 700, cursor: "pointer" };
 
 /** Four transparent rects around the hole: taps outside are swallowed, taps inside reach the real control. */
