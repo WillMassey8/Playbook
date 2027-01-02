@@ -28,6 +28,7 @@
  *  - Everything else: small track() calls in App.tsx.
  */
 import type { PostHog } from "posthog-js";
+import { purchaseFailure, type PurchaseResultDetail } from "./storeProducts";
 
 export const POSTHOG_KEY =
   (import.meta.env?.VITE_POSTHOG_KEY as string | undefined) || "phc_sV4c4RE8hgk5mSfPevgBZnNRyuqBet4PJHxYPDyBn3RA";
@@ -404,11 +405,24 @@ let lastPurchasePlan = "unknown";
 export function rememberPurchasePlan(plan: string) { lastPurchasePlan = plan; }
 
 function onPurchaseResult(e: Event) {
-  const d = (e as CustomEvent<{ success?: boolean; plan?: string }>).detail ?? {};
-  if (d.plan === "restore") { track("restore_completed", { success: !!d.success }); return; }
+  const d = (e as CustomEvent<PurchaseResultDetail>).detail ?? {};
+  if (d.plan === "restore") {
+    // PLA-80: newer shells add why a restore found nothing (older shells send only success).
+    track("restore_completed", { success: !!d.success, ...(d.success ? {} : { reason: purchaseFailure(d).reason }) });
+    return;
+  }
   const p = d.plan || lastPurchasePlan;
-  if (d.success) track("purchase_completed", { plan: p });
-  else track("purchase_failed", { plan: p });
+  if (d.success) { track("purchase_completed", { plan: p }); return; }
+  // PLA-80: keep the StoreKit reason / error code / message when the shell sends them.
+  const f = purchaseFailure(d);
+  track("purchase_failed", {
+    plan: p,
+    reason: f.reason,
+    cancelled: f.cancelled,
+    products_loaded: f.products_loaded,
+    ...(f.error_code !== undefined ? { error_code: f.error_code } : {}),
+    ...(f.error_message !== undefined ? { error_message: f.error_message } : {}),
+  });
 }
 
 /** EXP-01: tag a coach who saw the save nudge (super property on every later event + person property). */

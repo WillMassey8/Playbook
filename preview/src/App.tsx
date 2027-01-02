@@ -79,6 +79,7 @@ import {
   JoinStaffSheet,
   StaffMembersSheet,
 } from "./StaffPlaybook";
+import { useStoreProducts, purchaseFailure, purchaseFailureMessage, PRODUCTS_RETRY_MESSAGE, type PurchaseResultDetail } from "./lib/storeProducts";
 import { NativeBridge, applyAppleSession, openExternal, type AppleSessionDetail, type PendingShareItem, haptic, typingHaptic, offerCodeRedeemUrl, shareNative, shellInfo, shellCan } from "./lib/nativeBridge";
 import { PinGuideVisual, PinStepList, SocialShareVisual, useStepLoop, PIN_STEPS, PIN_STEP_MS } from "./firstrun/ShareGuideArt";
 
@@ -157,21 +158,30 @@ function useSaveGate() { return useContext(SaveGateCtx); }
 function UpgradeSheet({ onClose }: { onClose: () => void }) {
   const [plan, setPlan] = useState<"annual" | "weekly">("annual");
   const [busy, setBusy] = useState(false);
+  // PLA-80: wait for StoreKit prices, and tell the coach when a purchase fails.
+  const products = useStoreProducts();
+  const [failNote, setFailNote] = useState<string | null>(null);
   useEffect(() => { trackPaywallViewed("profile"); }, []);
   const { savedCount = 0 } = useSaveGate();
   useEffect(() => {
     const onResult = (e: Event) => {
       setBusy(false);
-      if ((e as CustomEvent).detail?.success) onClose();
+      const d = (e as CustomEvent<PurchaseResultDetail>).detail;
+      if (d?.success) onClose();
+      else if (d?.plan !== "restore") setFailNote(purchaseFailureMessage(purchaseFailure(d)));
     };
     window.addEventListener("pb-purchase-result", onResult as EventListener);
     return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
   }, [onClose]);
   const buy = () => {
     if (!NativeBridge.available) { onClose(); return; }
+    if (!products.ready) return;
+    setFailNote(null);
     setBusy(true);
     NativeBridge.purchase(plan);
   };
+  const buyLabel = busy ? "Opening App Store…" : products.loading ? "Loading App Store…" : products.timedOut ? "Try again" : "Upgrade";
+  const statusNote = failNote ?? (products.timedOut ? PRODUCTS_RETRY_MESSAGE : null);
   const Row = ({ id, name, price, sub }: { id: typeof plan; name: string; price: string; sub: string }) => (
     <button type="button" onClick={() => { if (plan !== id) trackPlanSelected(id, "profile"); setPlan(id); }} style={{
       width:"100%", textAlign:"left", cursor:"pointer", borderRadius:14, padding:"13px 15px",
@@ -199,9 +209,10 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
           <Row id="annual" name="Annual" price={`${nativePrice("annual", "$49.99")}/year`} sub="Unlimited saves · Best value · Save 81%" />
           <Row id="weekly" name="Weekly" price={`${nativePrice("weekly", "$4.99")}/wk`} sub="Unlimited saves · billed weekly" />
         </div>
-        <button type="button" onClick={buy} disabled={busy} style={{ width:"100%", marginTop:16,
+        <button type="button" onClick={buy} disabled={busy || !products.ready} data-loading={products.loading ? "1" : undefined} style={{ width:"100%", marginTop:16,
           padding:15, borderRadius:999, border:"none", background:STEEP.ink, color:"#fff",
-          fontSize:16, fontWeight:600, cursor:"pointer" }}>{busy ? "Opening App Store…" : "Upgrade"}</button>
+          fontSize:16, fontWeight:600, cursor:"pointer", opacity: products.loading ? 0.6 : 1 }}>{buyLabel}</button>
+        {statusNote && <div role="status" data-testid="upgrade-purchase-note" style={{ marginTop:8, fontSize:13, color:STEEP.graphite, textAlign:"center" }}>{statusNote}</div>}
         <button type="button" onClick={onClose} style={{ width:"100%", background:"none", border:"none",
           padding:"12px 0 4px", fontSize:14, color:STEEP.graphite, cursor:"pointer" }}>Not now</button>
         <div style={{ display:"flex", justifyContent:"center", gap:8, fontSize:13 }}>
@@ -225,14 +236,18 @@ function UpgradeSheet({ onClose }: { onClose: () => void }) {
  */
 function LimitPaywall({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
+  // PLA-80: wait for StoreKit prices, and tell the coach when a purchase fails.
+  const products = useStoreProducts();
+  const [failNote, setFailNote] = useState<string | null>(null);
   const toast = useToast();
   useEffect(() => { trackPaywallViewed("limit"); }, []);
   useEffect(() => {
     const onResult = (e: Event) => {
       setBusy(false);
-      const d = (e as CustomEvent<{ success?: boolean; plan?: string }>).detail;
+      const d = (e as CustomEvent<PurchaseResultDetail>).detail;
       if (d?.success) onClose();
       else if (d?.plan === "restore") toast("No active subscription found for this Apple ID");
+      else setFailNote(purchaseFailureMessage(purchaseFailure(d)));
     };
     window.addEventListener("pb-purchase-result", onResult as EventListener);
     return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
@@ -242,9 +257,14 @@ function LimitPaywall({ onClose }: { onClose: () => void }) {
       annualPrice={nativePrice("annual", "$49.99")}
       weeklyPrice={nativePrice("weekly", "$4.99")}
       busy={busy}
+      ctaLoading={products.loading}
+      ctaRetry={products.timedOut}
+      statusNote={failNote ?? (products.timedOut ? PRODUCTS_RETRY_MESSAGE : null)}
       onSelectPlan={(p) => trackPlanSelected(p, "limit")}
       onSubscribe={(plan) => {
         if (!NativeBridge.available) { toast("Subscribe from the PlaySave iPhone app"); return; }
+        if (!products.ready) return;
+        setFailNote(null);
         setBusy(true);
         NativeBridge.purchase(plan);
       }}
@@ -9491,6 +9511,8 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
   const [plan, setPlanState] = useState<"annual" | "weekly">("annual");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // PLA-80: wait for StoreKit prices before the buy button can start a purchase.
+  const products = useStoreProducts();
   // PLA-43: the top X no longer leaves straight away. It opens a free-plan confirmation
   // sheet (Superwall/RevenueCat "exit drawer" container + Duolingo quit-confirm button order).
   const [freeAsk, setFreeAsk] = useState(false);
@@ -9501,8 +9523,10 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
   useEffect(() => {
     const onResult = (e: Event) => {
       setBusy(false);
-      const d = (e as CustomEvent).detail as { success?: boolean } | undefined;
-      if (d?.success) { haptic("success"); onDone("purchased"); }
+      const d = (e as CustomEvent).detail as PurchaseResultDetail | undefined;
+      if (d?.success) { haptic("success"); onDone("purchased"); return; }
+      // PLA-80: a failed purchase used to fail silently. Say so, unless the coach cancelled.
+      if (d?.plan !== "restore") setNote(purchaseFailureMessage(purchaseFailure(d)));
     };
     window.addEventListener("pb-purchase-result", onResult as EventListener);
     return () => window.removeEventListener("pb-purchase-result", onResult as EventListener);
@@ -9519,6 +9543,8 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
   const buy = () => {
     if (busy) return;
     if (!NativeBridge.available) { setNote("Subscribe from the PlaySave iPhone app."); return; }
+    if (!products.ready && !deviceSubscribed) return;
+    setNote(null);
     setBusy(true);
     if (deviceSubscribed) { haptic("light"); NativeBridge.restore(); return; }
     NativeBridge.purchase(plan);
@@ -9530,7 +9556,8 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
     { t: "Anytime", d: "Cancel in your App Store settings.", icon: qi(<><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.3 2.3 4.7-5"/></>) },
   ];
   const link: React.CSSProperties = { minHeight: 44, padding: "0 6px", background: "none", border: "none", color: QS.sub, fontSize: 13, fontFamily: QS.sans, cursor: "pointer" };
-  const cta = busy ? "Opening App Store…" : deviceSubscribed ? "Restore my subscription" : "Continue";
+  const waitingForProducts = products.loading && !deviceSubscribed;
+  const cta = busy ? "Opening App Store…" : deviceSubscribed ? "Restore my subscription" : waitingForProducts ? "Loading App Store…" : products.timedOut ? "Try again" : "Continue";
   return (
     <div data-testid="qs-paywall" data-plan={plan} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: "relative" }}>
       <div style={{ padding: "calc(6px + var(--pb-safe-top, env(safe-area-inset-top))) 18px 0" }}>
@@ -9571,8 +9598,8 @@ function QsPaywall({ onDone, coach }: { onDone: (how: "purchased" | "free") => v
             Your Apple ID already has PlaySave Pro. Restore it to this account.
           </div>
         )}
-        <QsPrimary label={cta} onPress={buy} disabled={busy} testId="qs-subscribe" />
-        {note && <div style={{ marginTop: 6, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note}</div>}
+        <QsPrimary label={cta} onPress={buy} disabled={busy || waitingForProducts} testId="qs-subscribe" />
+        {(note ?? (products.timedOut && !deviceSubscribed ? PRODUCTS_RETRY_MESSAGE : null)) && <div role="status" data-testid="qs-purchase-note" style={{ marginTop: 6, fontSize: 14, color: QS.sub, textAlign: "center" }}>{note ?? PRODUCTS_RETRY_MESSAGE}</div>}
         <div data-testid="qs-paywall-disclosure" style={{ marginTop: 8, minHeight: 17, fontSize: 12, lineHeight: 1.4, color: QS.sub, textAlign: "center" }}>
           {(plan === "annual" ? yearly + " per year. Billed yearly." : weekly + " per week. Billed weekly.") + " Renews until you cancel in the App Store."}
         </div>

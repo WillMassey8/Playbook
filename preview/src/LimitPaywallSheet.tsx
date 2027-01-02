@@ -32,6 +32,12 @@ export interface LimitPaywallSheetProps {
   weeklyPrice?: string;
   initialPlan?: LimitPlan;
   busy?: boolean;
+  /** PLA-80: StoreKit prices not delivered yet → show loading and block the tap. */
+  ctaLoading?: boolean;
+  /** PLA-80: prices never arrived → label the button "Try again". */
+  ctaRetry?: boolean;
+  /** PLA-80: short message under the button after a failed purchase or a load timeout. */
+  statusNote?: string | null;
   onSelectPlan?: (p: LimitPlan) => void;
   onSubscribe: (plan: LimitPlan) => void;
   onKeepBrowsing: () => void;
@@ -76,6 +82,7 @@ function PlanRow({ id, name, price, per, tag, selected, onSelect }: {
 
 export default function LimitPaywallSheet({
   annualPrice = "$49.99", weeklyPrice = "$4.99", initialPlan = "annual", busy = false,
+  ctaLoading = false, ctaRetry = false, statusNote = null,
   onSubscribe, onKeepBrowsing, onRestore, onTerms, onPrivacy, onSelectPlan,
 }: LimitPaywallSheetProps) {
   const { label: coach } = useCoachName();
@@ -147,14 +154,17 @@ export default function LimitPaywallSheet({
           <PlanRow id="weekly" name="Weekly" price={weeklyPrice} per="week" selected={plan} onSelect={setPlan} />
         </div>
 
-        <button type="button" data-testid="lp-subscribe" disabled={busy}
-          onClick={() => { haptic("medium"); onSubscribe(plan); }}
+        <button type="button" data-testid="lp-subscribe" disabled={busy || ctaLoading}
+          onClick={() => { if (ctaLoading) return; haptic("medium"); onSubscribe(plan); }}
           style={{
             width: "100%", height: 56, marginTop: 22, borderRadius: 28, border: "none", cursor: "pointer",
             background: C.rust, color: C.white, fontSize: 17, fontWeight: 600, fontFamily: C.sans,
-            opacity: busy ? 0.7 : 1 }}>
-          {busy ? "Opening App Store…" : "Upgrade"}
+            opacity: busy || ctaLoading ? 0.7 : 1 }}>
+          {busy ? "Opening App Store…" : ctaLoading ? "Loading App Store…" : ctaRetry ? "Try again" : "Upgrade"}
         </button>
+        {statusNote && (
+          <div role="status" data-testid="lp-purchase-note" style={{ marginTop: 8, textAlign: "center", fontSize: 14, color: C.ash }}>{statusNote}</div>
+        )}
         <div style={{ marginTop: 8, textAlign: "center", fontSize: 14, color: C.ash }}>
           Renews automatically. Cancel anytime.
         </div>
