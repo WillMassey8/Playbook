@@ -14,6 +14,7 @@ import { tourPending } from "./flags";
 import { useWelcomeOpen } from "./welcomeState";
 import { track, tagExperiment } from "../lib/analytics";
 import { nudgeState } from "./saveNudgeState";
+import { exposeNudgeExperiment, nudgeVariant, type NudgeVariant } from "../lib/saveNudgeExperiment";
 
 const C = { ink: "#0B2414", sub: "#55705E" };
 const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif";
@@ -43,6 +44,7 @@ function lsGet(k: string): string | null { try { return localStorage.getItem(k);
 function lsSet(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
 function shownTotal(): number { const n = Number(lsGet(COUNT_KEY) ?? "0"); return Number.isFinite(n) ? n : 0; }
 
+let directAction = false;
 function markActed() { lsSet(ACTED_KEY, "1"); }
 
 /** The coach has saved or shared a play (now or earlier on this device). */
@@ -101,7 +103,7 @@ function clipIndex(sc: HTMLElement): number {
 export default function SaveNudge({ active }: { active: boolean }) {
   const welcomeOpen = useWelcomeOpen();
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const [shown, setShown] = useState<{ index: number; save: R; root: R } | null>(null);
+  const [shown, setShown] = useState<{ index: number; save: R; root: R; variant: NudgeVariant | null } | null>(null);
   const shownRef = useRef(shown);
   useEffect(() => { shownRef.current = shown; }, [shown]);
 
@@ -117,7 +119,7 @@ export default function SaveNudge({ active }: { active: boolean }) {
   const dismiss = (reason: string) => {
     if (!shownRef.current) return;
     nudgeState.onScreen = false;
-    track("save_nudge_dismissed", { reason, clip_index: shownRef.current.index });
+    track("save_nudge_dismissed", { reason, clip_index: shownRef.current.index, ...(shownRef.current.variant ? { exp06_variant: shownRef.current.variant } : {}) });
     shownRef.current = null;
     setShown(null);
   };
@@ -140,6 +142,7 @@ export default function SaveNudge({ active }: { active: boolean }) {
 
       // Tour still to come or running: don't count yet; start fresh when it ends.
       if (tourRunning()) {
+        nudgeVariant();
         counting.current = false; swipes.current = 0; lastIdx.current = null;
         watchIdx.current = null; watched.current = 0; lastTime.current = null;
         if (shownRef.current) dismissRef.current("tour");
@@ -191,26 +194,29 @@ export default function SaveNudge({ active }: { active: boolean }) {
           const s = shownRef.current;
           const nr = { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height };
           if (Math.abs(nr.y - s.save.y) > 0.5 || Math.abs(nr.x - s.save.x) > 0.5 || Math.abs(b.height - s.root.h) > 0.5) {
-            setShown({ index: s.index, save: nr, root: { x: 0, y: 0, w: b.width, h: b.height } });
+            setShown({ ...s, index: s.index, save: nr, root: { x: 0, y: 0, w: b.width, h: b.height } });
           }
         }
         return;
       }
 
       // Decide whether to show.
-      if (!onFeed || shownThisSession || swipes.current < MIN_SWIPES || watched.current <= WATCH_MS) return;
+      if (!onFeed || shownThisSession || watched.current <= WATCH_MS) return;
       if (shownTotal() >= MAX_TOTAL || hasSavedOrShared() || overlayOpen()) return;
       if (save!.getAttribute("data-testid") !== "feed-save") return;
+      // Both arms are enrolled at the same point, before the control arm waits for swipes.
+      const variant = exposeNudgeExperiment();
+      if (variant !== "early_action" && swipes.current < MIN_SWIPES) return;
       const root = rootRef.current;
       if (!root) return;
       const a = save!.getBoundingClientRect(), b = root.getBoundingClientRect();
       shownThisSession = true;
       lsSet(COUNT_KEY, String(shownTotal() + 1));
       nudgeState.onScreen = true;
-      track("save_nudge_shown", { clip_index: idx, swipes: swipes.current });
-      tagExperiment("experiment_exp01_save_nudge", "shown");
+      track("save_nudge_shown", { clip_index: idx, swipes: swipes.current, ...(variant ? { exp06_variant: variant } : {}) });
+      if (!variant) tagExperiment("experiment_exp01_save_nudge", "shown");
       tap("light");
-      setShown({ index: idx, save: { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height }, root: { x: 0, y: 0, w: b.width, h: b.height } });
+      setShown({ index: idx, save: { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height }, root: { x: 0, y: 0, w: b.width, h: b.height }, variant });
     }, TICK_MS);
     return () => window.clearInterval(iv);
   }, [active, welcomeOpen]);
@@ -227,7 +233,7 @@ export default function SaveNudge({ active }: { active: boolean }) {
         nudgeState.onScreen = false;
         nudgeState.saveTap = true;
         window.setTimeout(() => { nudgeState.saveTap = false; }, 1500);
-        track("save_nudge_tapped", { clip_index: shownRef.current.index });
+        track("save_nudge_tapped", { clip_index: shownRef.current.index, ...(shownRef.current.variant ? { exp06_variant: shownRef.current.variant, source: directAction ? "card_action" : "feed_save" } : {}) });
         shownRef.current = null;
         setShown(null);
         return;
@@ -259,11 +265,30 @@ export default function SaveNudge({ active }: { active: boolean }) {
       <div aria-hidden="true" className="psn-glow" style={{ position: "absolute", left: hole.x, top: hole.y, width: hole.w, height: hole.h,
         borderRadius: 20, pointerEvents: "none" }} />
       {/* Cal AI-style coach card with an arrow pointing at Save */}
-      <div data-testid="save-nudge-card" className="psn-card" style={{ position: "absolute", pointerEvents: "auto", left: cardLeft, width: cardW,
+      <div data-testid="save-nudge-card" data-variant={shown.variant ?? undefined} className="psn-card" style={{ position: "absolute", pointerEvents: "auto", left: cardLeft, width: cardW,
         bottom: root.h - hole.y + 14, background: "#fff", borderRadius: 16, padding: "14px 16px 14px",
         boxShadow: "0 10px 32px rgba(0,0,0,0.28)", fontFamily: SANS }}>
-        <div style={{ fontSize: 18, lineHeight: "23px", fontWeight: 700, color: C.ink, letterSpacing: "-0.01em" }}>Save this play</div>
-        <div style={{ marginTop: 4, fontSize: 15, lineHeight: "21px", color: C.sub }}>Tap Save to keep it in your playbook.</div>
+        {shown.variant === "early_action" ? (
+          <>
+            <div style={{ fontSize: 18, lineHeight: "23px", fontWeight: 700, color: C.ink, letterSpacing: "-0.01em" }}>Save your favorites in one place</div>
+            <div style={{ marginTop: 4, fontSize: 15, lineHeight: "21px", color: C.sub }}>Save plays as you browse to keep them in your playbook.</div>
+            <button type="button" data-testid="save-nudge-action" onClick={() => {
+              const target = visibleSave();
+              if (!target || target.getAttribute("data-testid") !== "feed-save") return;
+              tap("light");
+              directAction = true;
+              try { (target as HTMLElement).click(); } finally { directAction = false; }
+            }} style={{ marginTop: 12, width: "100%", minHeight: 44, border: "none", borderRadius: 12,
+              background: "#0B2414", color: "#F3F8F1", fontFamily: SANS, fontSize: 16, fontWeight: 600, cursor: "pointer" }}>
+              Save to Playbook
+            </button>
+          </>
+        ) : (
+          <>
+            <div style={{ fontSize: 18, lineHeight: "23px", fontWeight: 700, color: C.ink, letterSpacing: "-0.01em" }}>Save this play</div>
+            <div style={{ marginTop: 4, fontSize: 15, lineHeight: "21px", color: C.sub }}>Tap Save to keep it in your playbook.</div>
+          </>
+        )}
         <span aria-hidden="true" style={{ position: "absolute", bottom: -7, left: Math.max(18, Math.min(cardW - 18, arrowX)) - 8, width: 16, height: 16,
           background: "#fff", transform: "rotate(45deg)", borderRadius: 3 }} />
       </div>
