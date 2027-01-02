@@ -10793,6 +10793,7 @@ function PostTourSchoolGate({
 
   return (
     <PostTourSchoolOnboarding
+      inviteEligible={armedAfterTour}
       onDone={() => {
         setDismissed(true);
         onDone();

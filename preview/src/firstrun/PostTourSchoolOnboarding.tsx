@@ -9,6 +9,8 @@ import {
 } from "../lib/schools";
 import { markSchoolOnboardingDone, saveCoachLevel } from "./flags";
 import { OnboardingSchoolStep } from "./OnboardingSchoolStep";
+import { StaffInviteStep } from "./StaffInviteStep";
+import { exposeStaffInviteStep, getStaffInviteVariant } from "../lib/staffInviteExperiment";
 
 const LEVELS = [
   "Youth",
@@ -63,8 +65,14 @@ function LevelIcon({ level, selected }: { level: string; selected: boolean }) {
  * 2. For Middle school / High school / College: "What school do you coach at?" + full-screen "Is this your team?" confirm (skippable)
  * Runs once after FirstRunTour finishes (and once for existing signed-in users with no staff & no saved level).
  */
-export function PostTourSchoolOnboarding({ onDone }: { onDone: () => void }) {
-  const [step, setStep] = useState<"level" | "school">("level");
+/**
+ * PLA-79 (staged A/B, flag playsave-staff-invite-step-ab, missing flag = control): variant adds a
+ * "Who else do you coach with?" invite step after the level/school steps, for new coaches only.
+ */
+export function PostTourSchoolOnboarding({ onDone, inviteEligible = false }: { onDone: () => void; inviteEligible?: boolean }) {
+  const [step, setStep] = useState<"level" | "school" | "invite">("level");
+  // Decided once, when the level/school steps finish.
+  const [inviteArm, setInviteArm] = useState<"control" | "variant" | null>(null);
   const [level, setLevel] = useState<string | null>(null);
   const [pickedSchool, setPickedSchool] = useState<SchoolSearchResult | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -72,6 +80,19 @@ export function PostTourSchoolOnboarding({ onDone }: { onDone: () => void }) {
   const finishFlow = () => {
     markSchoolOnboardingDone();
     onDone();
+  };
+
+  /** End of the level/school steps. Variant (new coaches only) shows the invite step first. */
+  const afterSchoolSteps = (from: "level" | "school_confirm" | "school_skip") => {
+    if (!inviteEligible) { finishFlow(); return; }
+    const arm = getStaffInviteVariant();
+    exposeStaffInviteStep({ after: from, step_shown: arm === "variant" });
+    if (arm === "variant") {
+      setInviteArm(arm);
+      setStep("invite");
+      return;
+    }
+    finishFlow();
   };
 
   const handleLevelContinue = () => {
@@ -83,7 +104,7 @@ export function PostTourSchoolOnboarding({ onDone }: { onDone: () => void }) {
       setStep("school");
     } else {
       clearPendingSchoolStaff();
-      finishFlow();
+      afterSchoolSteps("level");
     }
   };
 
@@ -93,6 +114,7 @@ export function PostTourSchoolOnboarding({ onDone }: { onDone: () => void }) {
     <div
       data-testid="post-tour-school-onboarding"
       data-step={confirmOpen ? "school-confirm" : step}
+      data-invite-arm={inviteArm ?? undefined}
       role="dialog"
       aria-modal="true"
       style={{
@@ -108,7 +130,7 @@ export function PostTourSchoolOnboarding({ onDone }: { onDone: () => void }) {
       }}
     >
       {/* Top progress bar (hidden during full-screen team confirm) */}
-      {!confirmOpen && (
+      {!confirmOpen && step !== "invite" && (
         <div
           style={{
             display: "flex",
@@ -162,7 +184,9 @@ export function PostTourSchoolOnboarding({ onDone }: { onDone: () => void }) {
         </div>
       )}
 
-      {step === "level" ? (
+      {step === "invite" ? (
+        <StaffInviteStep onDone={() => finishFlow()} />
+      ) : step === "level" ? (
         <div
           data-testid="post-tour-level-screen"
           style={{
@@ -289,13 +313,13 @@ export function PostTourSchoolOnboarding({ onDone }: { onDone: () => void }) {
             setPickedSchool(school);
             savePendingSchoolStaff(school);
             track("onboarding_answer", { question: "school", answer: school.id });
-            finishFlow();
+            afterSchoolSteps("school_confirm");
           }}
           onSkip={() => {
             setPickedSchool(null);
             clearPendingSchoolStaff();
             track("onboarding_answer", { question: "school", answer: "skipped" });
-            finishFlow();
+            afterSchoolSteps("school_skip");
           }}
         />
       )}
